@@ -2,7 +2,7 @@
 # Always rebuilds: macOS make compares times to the second, so quick edits can look up to date.
 CC ?= cc
 CFLAGS = -std=c11 -Wall -Wextra -Werror -pedantic -g -fsanitize=address,undefined
-SRCS = frame.c
+SRCS = frame.c ptt.c
 
 test:
 	$(CC) $(CFLAGS) -o test_core $(SRCS) test_core.c
