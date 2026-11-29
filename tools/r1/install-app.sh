@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Install the Pop's Radio app on a flashed R1, name it, make its two-button home
 # screen (Pop's Radio, Zello) the R1's home app, and turn off the lock screen and
-# LineageOS's "Discover Trust" hint.
+# LineageOS's "Discover Trust" hint, and stop it waking itself after screen-off.
+# Restart the R1 afterwards to clear any Trust alert already showing.
 #
 # Usage: install-app.sh <adb serial> "<name>" [channel]     e.g. install-app.sh 9191... "R1 B" family
 # Build the APK first: cd android && ./gradlew assembleDebug
@@ -25,6 +26,15 @@ pkg=nz.chrisbarlow.popsradio
 # after the next restart; Trust's security checks stay on.
 "${adb[@]}" shell content insert --uri content://lineagesettings/system --bind name:s:trust_interface_hinted --bind value:s:1
 "${adb[@]}" shell content insert --uri content://lineagesettings/secure --bind name:s:trust_notifications --bind value:s:0
+# Let it sleep. Without these, it woke 5 s after every screen-off: SystemUI woke from
+# "dozing" (WAKE_REASON_GESTURE, BOUNCER_DOZING), apparently to show Trust's
+# "This build was signed with public keys" warning. Trust's warnings off, dozing off,
+# and no staying awake on charge.
+"${adb[@]}" shell content insert --uri content://lineagesettings/secure --bind name:s:trust_warnings --bind value:s:0
+for k in doze_enabled doze_always_on doze_pulse_on_pick_up doze_tap_gesture doze_double_tap_gesture doze_wake_screen_gesture doze_wake_display_gesture; do
+  "${adb[@]}" shell settings put secure "$k" 0
+done
+"${adb[@]}" shell settings put global stay_on_while_plugged_in 0
 "${adb[@]}" shell input keyevent KEYCODE_WAKEUP
 "${adb[@]}" shell wm dismiss-keyguard
 # The name and channel are remembered by the app. Spaces must be escaped for adb's shell.
