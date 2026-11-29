@@ -51,4 +51,33 @@ What we learned on the first deploy:
 
 - **The account needs a `workers.dev` subdomain** before Cloudflare runs any Worker, even one served only at a custom domain (error 10063). Ours is `popsradio.workers.dev`, registered through the API. The service doesn't answer there, because `workers_dev` is `false`.
 - **The custom domain** `pops-api.chrisbarlow.nz` is set in `wrangler.jsonc`. Cloudflare made the DNS record and certificate on deploy. It must be one level under `chrisbarlow.nz`, so the free certificate covers it.
-- **Don't look the name up before it exists.** We checked `pops-api.chrisbarlow.nz` before deploying. The home router then cached "no such name" for up to 30 minutes, because the zone's negative-cache time is 1800 s. Public resolvers had the new record straight away. If the router still says the name doesn't exist, test with `curl --resolve`, or wait it out.
+- **Don't look the name up before it exists.** We checked `pops-api.chrisbarlow.nz` before deploying. The home router then cached "no such name" for up to 30 minutes, because the zone's negative-cache time is 1800 s. Public resolvers had the new record straight away. To get round it, ask Cloudflare's resolver over HTTPS for the address (`dig` isn't installed on Omarchy) and add a temporary hosts line. Remove the line once the cache clears:
+  ```
+  curl -s -H 'accept: application/dns-json' 'https://cloudflare-dns.com/dns-query?name=pops-api.chrisbarlow.nz&type=A' | grep -oE '"data":"[0-9.]+"'
+  echo "<one of those addresses> pops-api.chrisbarlow.nz" | sudo tee -a /etc/hosts
+  sudo sed -i '/pops-api.chrisbarlow.nz/d' /etc/hosts   # afterwards
+  ```
+  Check the line has an address before adding it. A command that comes back empty leaves a broken line behind.
+
+## Checked by hand with websocat (29 November 2026)
+
+Two terminals on this laptop, both joined to channel `test` on the live service:
+
+```
+websocat 'wss://pops-api.chrisbarlow.nz/channel/test/ws?token=<token>&name=Chris'
+```
+
+What each saw:
+
+| Step | Left (id 1) | Right (id 2) |
+|---|---|---|
+| Both connect | `{"t":"joined","v":1,"you":1,"members":[{"id":1,...}],"talking":null}`, then `{"t":"member","id":2,...,"present":true}` | `{"t":"joined","v":1,"you":2,"members":[{"id":1,...},{"id":2,...}],"talking":null}` |
+| Left types `{"t":"floor"}` | `{"t":"granted"}` | `{"t":"talking","who":1}` |
+| 1.5 s with no audio | `{"t":"end","who":1,"reason":"silence"}` | the same |
+| Right types `{"t":"floor"}` | `{"t":"talking","who":2}` | `{"t":"granted"}` |
+| 1.5 s with no audio | `{"t":"end","who":2,"reason":"silence"}` | the same |
+| Ctrl+C on the right | `{"t":"member","id":2,...,"present":false}` | closed |
+
+All of it matches [protocol v0.1](../docs/protocol.md). Right got `granted`, not `denied`, because left's turn had already ended on silence. With no audio, a turn lasts only 1.5 s, which is too quick to see `denied` by hand. `test/smoke.mjs` checks that case.
+
+`websocat` is in Arch's `extra` repository (`sudo pacman -S websocat`, version 1.14.1). If it says `WebSocketError: I/O failure` straight away, the name didn't resolve or the token was wrong. A 401 shows as a failed connection, with no status code.
