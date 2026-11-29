@@ -2,6 +2,7 @@ package nz.chrisbarlow.popsradio
 
 import android.app.Activity
 import android.content.Intent
+import android.media.AudioManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -23,6 +24,7 @@ class HomeActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyVolumes()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.rgb(0x1C, 0x1C, 0x1C))
@@ -37,6 +39,23 @@ class HomeActivity : Activity() {
             else Toast.makeText(this, "Zello isn't installed", Toast.LENGTH_SHORT).show()
         }, weighted(2f).apply { topMargin = 24 })
         setContentView(root)
+    }
+
+    /**
+     * The same sound levels on every R1, set each time the home screen starts (so at
+     * every boot). The ringer must not be on vibrate or silent: Zello then sets itself
+     * to Busy and skips incoming messages ("Skip message ... (busy mode)" in its log).
+     */
+    private fun applyVolumes() {
+        val audio = getSystemService(AudioManager::class.java)
+        try {
+            if (audio.ringerMode != AudioManager.RINGER_MODE_NORMAL) audio.ringerMode = AudioManager.RINGER_MODE_NORMAL
+        } catch (e: SecurityException) {
+            // Changing the ringer while Do Not Disturb is on needs extra permission; leave it.
+        }
+        for ((stream, level) in VOLUMES) {
+            audio.setStreamVolume(stream, level.coerceIn(audio.getStreamMinVolume(stream), audio.getStreamMaxVolume(stream)), 0)
+        }
     }
 
     // Home is the bottom of the stack: Back does nothing here.
@@ -59,5 +78,15 @@ class HomeActivity : Activity() {
 
     companion object {
         const val ZELLO = "com.loudtalks"
+
+        /** Stream to level. Media 19 of 25 was tested as clear and loud enough for Zello. */
+        val VOLUMES = listOf(
+            AudioManager.STREAM_MUSIC to 19,        // of 25: Zello and our app
+            AudioManager.STREAM_RING to 5,          // of 7: never 0, or Android switches to vibrate
+            AudioManager.STREAM_NOTIFICATION to 5,  // of 7
+            AudioManager.STREAM_ALARM to 5,         // of 7
+            AudioManager.STREAM_VOICE_CALL to 3,    // of 5
+            // No STREAM_SYSTEM: on the R1 it is linked to ring, so setting it moves ring too.
+        )
     }
 }
