@@ -93,7 +93,7 @@
       <p>Four screws hold the back panel. Behind it the boards are labelled, there is room to spare, and nothing you plug in needs a soldering iron.</p>
     </div>
     <div class="notes rules">
-      <div><h4>A base, and cards</h4><p>Every radio has Talk, FM, Wi-Fi and Bluetooth for keyboards. The mesh radio and 4G are cards you add, when you want them.</p></div>
+      <div><h4>A base, and cards</h4><p>Every radio has Talk, FM, Wi-Fi and Bluetooth for keyboards. The mesh radio, 4G and a ham radio are cards you add, when you want them.</p></div>
       <div><h4>Room to work</h4><p>The case is 220 × 125 × 80 mm, far bigger than the boards need. There are screw points inside for whatever you add.</p></div>
       <div><h4>Pop never sees it</h4><p>The sockets are inside. On the outside there is one new thing: a second USB-C port.</p></div>
     </div>
@@ -127,11 +127,11 @@
         <thead><tr><th>Socket</th><th>What it is</th><th>What plugs in</th></tr></thead>
         <tbody>
           <tr><td>Card bay 1</td><td>mikroBUS: a push-in card on two rows of pins</td><td>The mesh card. Or any of about 1,700 "Click" cards</td></tr>
-          <tr><td>Card bay 2</td><td>The same, with a battery feed beside it</td><td>The 4G card. Or any Click card</td></tr>
+          <tr><td>Card bay 2</td><td>The same, with a battery feed beside it</td><td>The 4G card or the ham radio card. Or any Click card</td></tr>
           <tr><td>Two sensor sockets</td><td>Qwiic and STEMMA QT: a small 4-pin plug on a cable</td><td>Sensors and small displays from SparkFun, Adafruit and others. Grove boards with an adapter cable</td></tr>
           <tr><td>Badge socket</td><td>The 2 × 3 pin add-on plug from hacker conference badges</td><td>Badge add-on cards, bought or home-made</td></tr>
           <tr><td>Pin header</td><td>Spare pins, 3.3 V and 5 V</td><td>Jumper wires, for anything else</td></tr>
-          <tr><td>Antenna socket</td><td>A threaded socket on the outside of the case</td><td>The 4G card's antenna, or a bigger one for weak coverage</td></tr>
+          <tr><td>Two aerial sockets</td><td>Two holes on the back, MESH and 4G / HAM, plugged until a card's socket goes in. Each card comes with its own SMA socket</td><td>The card's small aerial, a bigger one, or a cable to a window or the roof</td></tr>
           <tr><td>USB-C, marked Data</td><td>The chip's own USB, as a host or a device</td><td>A keyboard, a USB stick, a computer, MIDI and serial gadgets</td></tr>
           <tr><td>USB-C, marked Power</td><td>Charging only</td><td>The stand, or any USB-C charger</td></tr>
         </tbody>
@@ -146,18 +146,23 @@
   <div class="wrap">
     <div class="section-head">
       <h2>The first cards</h2>
-      <p>Two cards from us to begin with, and a set of plug-in sensors. Which sensors come first isn't decided.</p>
+      <p>Two cards from us to begin with, plans for a third, and a set of plug-in sensors. Which sensors come first isn't decided.</p>
     </div>
-    <div class="modes three">
+    <div class="modes four">
       <div class="mode plan">
         <span class="tag">About NZ$29</span>
         <div class="big">MESH</div>
-        <p>A Meshtastic radio on 915 MHz, on its own chip. Short text messages, radio to radio, with no internet. The radio updates it for you.</p>
+        <p>A Meshtastic radio on 915 MHz, on its own chip. Short text messages, radio to radio, with no internet. The radio updates it for you. Its aerial socket fits the back, for a bigger aerial.</p>
       </div>
       <div class="mode">
         <span class="tag">About NZ$45 to 55</span>
         <div class="big">4G</div>
         <p>A modem and a SIM holder, for homes without Wi-Fi. A bigger antenna screws on outside for weak coverage, and the radio can share its data as a Wi-Fi hotspot. 5G can follow in the same bay.</p>
+      </div>
+      <div class="mode">
+        <span class="tag">Plans first</span>
+        <div class="big">HAM</div>
+        <p>A 2 m ham radio, for card bay 2. Hold the orange button to talk, radio to radio, with no internet. For licensed amateurs: Ham mode appears once you enter your callsign. It never links to the family's channels.</p>
       </div>
       <div class="mode">
         <span class="tag">A few dollars each</span>
@@ -191,6 +196,8 @@
           <li><b>Use any screen in the house.</b> The radio serves a page on your Wi-Fi. Open it on a phone, a tablet, a laptop or a TV.</li>
           <li><b>Cast.</b> Send internet radio to a Chromecast or a Google TV from the knobs. Planned second, after the page.</li>
           <li><b>Be a hotspot.</b> With the 4G card, it shares mobile data over Wi-Fi: enough for messages, email and Wi-Fi calling from a phone with no signal. Not for video.</li>
+          <li><b>Take a bigger aerial.</b> Each card comes with a socket for the back and a small aerial. Swap it for a bigger one, or run a cable to a window or the roof. Best for a radio that stays on its stand.</li>
+          <li><b>Be a ham radio.</b> With the ham card and your callsign, it talks on 2 m, radio to radio, direct or through a local repeater. Open on air, as ham radio is.</li>
           <li><b>Run your code.</b> Arduino, ESP-IDF, MicroPython or CircuitPython. The web flasher puts the official firmware back.</li>
         </ul>
       </div>
@@ -204,6 +211,7 @@
           <li><b>Watch over someone.</b> No fall detection, no listening, no camera, no location. Sensors report the room, not the person.</li>
           <li><b>Be a cell tower.</b> Rebroadcasting mobile signal needs the network's approval. The hotspot is Wi-Fi only.</li>
           <li><b>Carry voice over the mesh.</b> Text only.</li>
+          <li><b>Put the family on air.</b> The ham card never links to the family's channels, and Ham mode only appears once a callsign is entered.</li>
         </ul>
       </div>
     </div>
