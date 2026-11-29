@@ -1,0 +1,226 @@
+package nz.chrisbarlow.popsradio
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.os.Bundle
+import android.provider.Settings
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+
+/**
+ * The R1 app skeleton (Hack Day plan, task 7): one big state word, an on-screen
+ * talk button, and the side button (F9, from our Magisk remap), connected to the
+ * channel service. No real audio yet: while talking it sends silent frames.
+ *
+ * Name and channel can be set once over adb, and are remembered:
+ *   adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es name "R1 A" --es channel family
+ */
+class MainActivity : Activity(), ChannelClient.Events {
+
+    private enum class State(val word: String, val colour: Int) {
+        CONNECTING("CONNECTING", Color.rgb(0x55, 0x55, 0x55)),
+        NOT_CONNECTED("NOT CONNECTED", Color.rgb(0xC7, 0x7C, 0x02)),
+        READY("READY", Color.rgb(0x4A, 0x4A, 0x4A)),
+        ASKING("…", Color.rgb(0x6A, 0x6A, 0x6A)),
+        TALKING("TALKING", Color.rgb(0xC6, 0x28, 0x28)),
+        WAIT("WAIT", Color.rgb(0xC7, 0x7C, 0x02)),
+        LISTENING("LISTENING", Color.rgb(0x2E, 0x7D, 0x32)),
+    }
+
+    private lateinit var root: LinearLayout
+    private lateinit var word: TextView
+    private lateinit var detail: TextView
+    private lateinit var talk: Button
+    private var client: ChannelClient? = null
+
+    private var name = ""
+    private var channel = ""
+    private var you = 0
+    private val members = mutableMapOf<Int, String>()
+    private var talker: Int? = null
+    private var framesHeard = 0
+    private var buttonDown = false
+    private var lastReason = ""
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyExtras(intent)
+        buildUi()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (applyExtras(intent)) restart()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        restart()
+    }
+
+    override fun onStop() {
+        client?.stop()
+        client = null
+        super.onStop()
+    }
+
+    /** Reads name/channel extras, remembers them, and says whether anything changed. */
+    private fun applyExtras(i: Intent): Boolean {
+        val prefs = getSharedPreferences("radio", MODE_PRIVATE)
+        val before = name to channel
+        i.getStringExtra("name")?.let { prefs.edit().putString("name", it).apply() }
+        i.getStringExtra("channel")?.let { prefs.edit().putString("channel", it).apply() }
+        @SuppressLint("HardwareIds")
+        val fallback = "R1-" + (Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: "0000").takeLast(4)
+        name = prefs.getString("name", null) ?: fallback
+        channel = prefs.getString("channel", null) ?: BuildConfig.DEFAULT_CHANNEL
+        return before != (name to channel)
+    }
+
+    private fun restart() {
+        client?.stop()
+        members.clear(); talker = null; you = 0
+        client = ChannelClient(BuildConfig.SERVICE_URL, BuildConfig.TEST_TOKEN, channel, name, this).also { it.start() }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildUi() {
+        root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(24, 24, 24, 24)
+        }
+        word = TextView(this).apply {
+            textSize = 40f
+            maxLines = 2
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+        }
+        detail = TextView(this).apply {
+            textSize = 14f
+            maxLines = 3
+            setTextColor(Color.argb(0xDD, 0xFF, 0xFF, 0xFF))
+            gravity = Gravity.CENTER
+            setPadding(0, 8, 0, 16)
+        }
+        talk = Button(this).apply {
+            text = "HOLD TO TALK"
+            textSize = 22f
+            setOnTouchListener { _, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> pressed()
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> released()
+                }
+                true
+            }
+        }
+        root.addView(word, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(detail)
+        root.addView(talk, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 170))
+        setContentView(root)
+        show(State.CONNECTING)
+    }
+
+    // The side button sends F9 (tools/r1/magisk-module-ptt). Ignore key repeats.
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_F9) { if (event.repeatCount == 0) pressed(); return true }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_F9) { released(); return true }
+        return super.onKeyUp(keyCode, event)
+    }
+
+    private fun pressed() {
+        if (buttonDown) return
+        buttonDown = true
+        val c = client
+        if (c == null || you == 0) { show(State.NOT_CONNECTED, "Press again once connected"); return }
+        show(State.ASKING)
+        c.requestFloor()
+    }
+
+    private fun released() {
+        if (!buttonDown) return
+        buttonDown = false
+        if (you != 0) client?.endTurn()
+        if (talker == null) show(State.READY)
+    }
+
+    private fun show(state: State, extra: String? = null) {
+        val label = if (state == State.LISTENING) "${state.word}\n${members[talker] ?: "?"}" else state.word
+        word.text = label
+        root.setBackgroundColor(state.colour)
+        val who = members.entries.sortedBy { it.key }.joinToString(", ") { (id, n) -> if (id == you) "$n (you)" else n }
+        detail.text = buildString {
+            append("#$channel · $name")
+            if (who.isNotEmpty()) append("\n$who")
+            if (extra != null) append("\n$extra")
+        }
+    }
+
+    // ChannelClient.Events, all on the main thread.
+
+    override fun onConnecting() = show(State.CONNECTING)
+
+    override fun onDisconnected(why: String) {
+        you = 0; talker = null; members.clear()
+        show(State.NOT_CONNECTED, why)
+    }
+
+    override fun onJoined(you: Int, members: Map<Int, String>, talking: Int?) {
+        this.you = you
+        this.members.clear(); this.members.putAll(members)
+        talker = talking
+        if (talking != null) show(State.LISTENING) else show(State.READY)
+    }
+
+    override fun onMember(id: Int, name: String, present: Boolean) {
+        if (present) members[id] = name else members.remove(id)
+        refresh()
+    }
+
+    override fun onGranted() {
+        if (!buttonDown) return // released before the grant: endTurn has already gone
+        talker = you
+        client?.startFrames()
+        show(State.TALKING)
+    }
+
+    override fun onDenied(who: Int) = show(State.WAIT, "${members[who] ?: "Someone"} is talking")
+
+    override fun onTalking(who: Int) {
+        talker = who
+        framesHeard = 0
+        show(State.LISTENING)
+    }
+
+    override fun onEnd(who: Int, reason: String) {
+        lastReason = reason
+        if (talker == who) talker = null
+        show(State.READY, if (who == you) "Your turn ended ($reason)" else "${members[who] ?: "Turn"} ended ($reason)")
+    }
+
+    override fun onFrame(sender: Int, spurt: Int, seq: Int, bytes: Int) {
+        framesHeard++
+        if (framesHeard % 10 == 1) show(State.LISTENING, "$framesHeard frames · seq $seq")
+    }
+
+    private fun refresh() = when {
+        talker == you -> show(State.TALKING)
+        talker != null -> show(State.LISTENING)
+        else -> show(State.READY)
+    }
+}
