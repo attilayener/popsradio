@@ -67,7 +67,9 @@ That gives `app/build/outputs/apk/debug/app-debug.apk`, about 4 MB. The first bu
 tools/r1/install-app.sh <adb serial> "R1 B"      # channel defaults to family
 ```
 
-This installs the APK, makes the two-button screen the home app, turns off the lock screen and LineageOS's "Discover Trust" hint, names the R1, and opens the radio screen to check it joins. To change the name or channel later:
+This installs the APK, makes the two-button screen the home app, turns off the lock screen and LineageOS's "Discover Trust" hint, and stops the R1 waking itself after screen-off (Trust warnings and dozing off). It then names the R1 and opens the radio screen to check it joins. Restart the R1 afterwards to clear any Trust alert already showing.
+
+**While the radio screen is open, the R1 stays awake on purpose,** because the skeleton disconnects when its screen turns off. On the home buttons it sleeps after the normal 60 seconds. To change the name or channel later:
 
 ```
 adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es name "'R1 A'" --es channel family
