@@ -245,12 +245,13 @@ adb shell pm disable-user --user 0 com.android.launcher3   # undo: adb shell pm 
 
 The R1 then shows Android's placeholder home, "Device is starting…", which is fine. Open anything else over adb, for example `adb shell am start -a android.settings.SETTINGS`. If `adb devices` goes empty while the R1 is still on USB, run `adb kill-server` and try again.
 
-**A home screen until our app replaces it.** `tools/r1/home-launcher.sh <serial>` installs [Olauncher](https://f-droid.org/packages/app.olauncher/) v6.10.27 from F-Droid, checking the APK's SHA-256. It makes Olauncher the home app (`cmd role add-role-holder android.app.role.HOME app.olauncher 0`), and writes its settings with root, so the home screen is just a clock, the date and **Zello**. Nothing needs tapping, and it took about 20 seconds per R1.
+**The home screen: our app's two big buttons.** `tools/r1/install-app.sh <serial> "R1 A"` installs the [R1 app](../android), and makes its home screen the R1's home app. That screen has two big buttons: **Pop's Radio** (orange) and **Zello** (grey, the fallback). The script also turns off the lock screen and LineageOS's "Discover Trust" hint, and names the R1. See the [app's README](../android/README.md).
 
-- Olauncher has no widgets, so it doesn't hit the missing AppWidgetService. Neither R1 logged a crash.
 - **Everything else is in Quick Settings: swipe down twice.** That gives Wi-Fi, Bluetooth, brightness, a gear for Settings, and a **power button**, which switches the R1 off or restarts it without adb.
-- Swipe up on the home screen for all apps. Undo with `adb shell pm uninstall app.olauncher`.
-- `cmd package set-home-activity` alone wasn't enough: Home still opened Android's "choose a home app" screen. The role command fixed it.
+- **No lock screen** (`locksettings set-disabled true`, with no PIN set), so waking the R1 goes straight to the buttons.
+- **"Discover Trust"** is LineageOS's one-time hint, posted on the `TrustInterface` channel. It sat on the lock screen until it was dismissed. Setting `trust_interface_hinted` to 1 and `trust_notifications` to 0 in `lineagesettings`, then restarting, removed it.
+- **Making an app the home app takes `cmd role add-role-holder android.app.role.HOME <package> 0`.** `cmd package set-home-activity` alone left Home opening Android's "choose a home app" screen.
+- **Before the app existed, we used [Olauncher](https://f-droid.org/packages/app.olauncher/) for a few hours,** a text-only launcher with no widgets, so it didn't crash like Trebuchet. It's still installed as a fallback home app: `adb shell cmd role add-role-holder android.app.role.HOME app.olauncher 0`. It was replaced because it can only show text, and it left a large gap at the top of the R1's small screen.
 
 **Buttons and wheel, read on R1 "A" with `adb shell getevent -lt`:**
 

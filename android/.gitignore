@@ -1,0 +1,7 @@
+.gradle/
+build/
+app/build/
+.kotlin/
+local.properties
+# Holds the shared test token: never commit it.
+secrets.properties

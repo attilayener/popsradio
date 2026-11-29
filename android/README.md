@@ -1,0 +1,87 @@
+# Pop's Radio R1 app
+
+The app for the flashed Rabbit R1s. It talks to the [channel service](../service) using [protocol v0.1](../docs/protocol.md). This is the skeleton from task 7 of the [Hack Day plan](../docs/Hack%20Day%20Action%20Plan.md), built and installed on both R1s on 29 November 2026. **It has no real audio yet:** that's the hack day's job.
+
+## What it does
+
+- **The radio screen** (`MainActivity`) shows one big state word, with the colours from the protocol doc's "What clients show and play" table:
+  - grey **READY**
+  - red **TALKING**
+  - green **LISTENING** and who's talking
+  - amber **WAIT** and **NOT CONNECTED**
+
+  Under it are the channel and the members.
+- **Talking:** hold the **side button** (F9, from our [Magisk module](../tools/r1/magisk-module-ptt)) or the on-screen **HOLD TO TALK**. That sends `floor`. Once `granted`, it sends a **silent 20 ms frame** (header, then 640 zero bytes) every 20 ms until release, then `end`. The silent frames keep the turn alive, because the service ends a turn after 1.5 s with no frames, and they test the frame path from end to end.
+- **Listening:** shows the talker's name and counts their frames.
+- **Connection:** follows the protocol. It pings every 30 s exactly as `{"t":"ping"}`, so the service's automatic reply answers. It treats the link as down if no pong arrives within 10 s, and reconnects after 1 s, doubling up to 30 s, with up to 1 s of jitter.
+- **The home screen** (`HomeActivity`) has two big buttons: **Pop's Radio** (orange) and **Zello** (grey, the hack-day fallback). It replaces Olauncher as the R1's home app. Settings and the power menu stay in Quick Settings: swipe down twice.
+
+**Known limit:** the radio screen is only connected while it's open. Pressing Home disconnects it, so an R1 only hears the channel with Pop's Radio on screen. Staying connected in the background needs a foreground service, which is later work.
+
+## Build
+
+The toolchain needs no Android Studio and no sudo:
+
+| Piece | Version | Where from |
+|---|---|---|
+| JDK | Temurin 21.0.13 | `mise install` in this folder (`mise.toml`) |
+| Android SDK | Platform 37.0, Build-Tools 37.0.0 | Google's command-line tools in `~/Android/Sdk` |
+| Gradle | 9.9.3 | the wrapper, `./gradlew` |
+| Android Gradle Plugin | 9.5.3 | `build.gradle.kts`. Kotlin is built in, so no Kotlin plugin is applied |
+| OkHttp | 5.5.1 | the only library, for the WebSocket |
+
+`compileSdk` and `targetSdk` are 37. `minSdk` is 29, so the same app can become the family app on phones later. The R1 runs Android 14 (API 34).
+
+First time on a new laptop:
+
+```
+cd android
+mise install                                   # JDK 21
+mkdir -p ~/Android/Sdk/cmdline-tools && cd ~/Android/Sdk
+curl -fLO https://dl.google.com/android/repository/commandlinetools-linux-9862592_latest.zip
+#   check its SHA-1 against https://dl.google.com/android/repository/repository2-3.xml
+unzip commandlinetools-linux-*_latest.zip && mv cmdline-tools cmdline-tools/latest 2>/dev/null || true
+cd -
+JAVA_HOME=$(mise where java) ~/Android/Sdk/cmdline-tools/latest/bin/sdkmanager --licenses   # you accept Google's licences
+JAVA_HOME=$(mise where java) ~/Android/Sdk/cmdline-tools/latest/bin/sdkmanager --install "platforms;android-37.0" "build-tools;37.0.0"
+echo "sdk.dir=$HOME/Android/Sdk" > local.properties
+echo "popsradio.token=<the shared test token>" > secrets.properties   # ask Chris; never commit it
+```
+
+- **Accepting the SDK licences** is agreeing to Google's terms, so the owner of the laptop does that step.
+- **The newer `sdkmanager`** now calls itself the "Android CLI" (`android sdk`). It still works.
+- **If `sdkmanager` updates itself into `cmdline-tools/latest-2`,** move that over `latest`.
+- **`local.properties` and `secrets.properties` are gitignored.** The token is baked into the APK at build time, so the R1s never need it typed in.
+
+Then build:
+
+```
+JAVA_HOME=$(mise where java) ANDROID_HOME=~/Android/Sdk ./gradlew assembleDebug
+```
+
+That gives `app/build/outputs/apk/debug/app-debug.apk`, about 4 MB. The first build downloads Gradle and the plugin. After that it takes about 30 s.
+
+## Install on an R1
+
+```
+tools/r1/install-app.sh <adb serial> "R1 B"      # channel defaults to family
+```
+
+This installs the APK, makes the two-button screen the home app, turns off the lock screen and LineageOS's "Discover Trust" hint, names the R1, and opens the radio screen to check it joins. To change the name or channel later:
+
+```
+adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es name "'R1 A'" --es channel family
+```
+
+The R1 needs Wi-Fi first. To add a network without the password passing through adb, open the Wi-Fi settings on its screen with `adb shell am start -a android.settings.WIFI_SETTINGS`, then type the password on the R1.
+
+## Checked on 29 November 2026
+
+- **Side button to the laptop.** A laptop client listened on `#family` while R1 "A"'s side button was held for 2 s. The press was injected at the kernel with `sendevent`, so it went through the Magisk remap. The laptop got:
+  - `talking` from R1 A
+  - frames of 648 bytes, header `01 00 0001 0000 0000` onward, with `spurt` and `seq` counting
+  - `end` with reason `end`, 2.0 s later
+
+  A second press on the on-screen button came through as the next turn (`spurt` 1).
+- **R1 to R1.** Both R1s in `#family` on the live service saw each other. Holding a button on one turned the other green, with **LISTENING** and a rising frame count. Releasing it brought both back to **READY**.
+- **The home screen,** on both R1s: the buttons open the radio and Zello, Home returns to the buttons, and there's no lock screen.

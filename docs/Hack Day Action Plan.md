@@ -16,8 +16,8 @@ That fits in one day only if the slow, risky setup is done beforehand. So the ne
 > **Update, 29 November.** The plan is now in three parts, matching the README:
 >
 > - **Stage 1a, done 28 November:** tasks 2 and 3 (both R1s ready, Zello fallback) and task 4 (protocol v0.1 draft).
-> - **Stage 1b, before the day:** the backend. Task 5 (Cloudflare and Wrangler) and task 6 (channel service v0, deployed and checked from the laptop). Doing these first keeps the day for app work, as the plan intended.
-> - **Stage 1c, the day:** the app. Task 7 (app skeleton) and task 8 (dry run) move onto the day, followed by audio and the side button. Zello stays the fallback.
+> - **Stage 1b, done 29 November:** the backend and the app skeleton. Task 5 (Cloudflare and Wrangler), task 6 (channel service v0, deployed and checked from the laptop) and task 7 (the app skeleton on both R1s, which was brought forward from the day).
+> - **Stage 1c, the day:** real audio. Task 8 (the dry run over the phone hotspot), then capture, playback, the chirp and roger beep, and the delay measurement. The side button already works as push-to-talk in our app, so that "Should" is done. Zello stays the fallback.
 
 Deliberately left out of the day: the ESP32 radio, end-to-end encryption, kiosk lock-down, automatic updates, key-pair sign-in and the family app. They all come later, as planned in the R1 doc and service design.
 
@@ -57,13 +57,13 @@ This is a plan, not sourced research. Effort figures are my estimates.
 | # | Task | Owner | Effort |
 |---|---|---|---|
 | 6 | **Channel service v0.** One Worker and one Durable Object per channel: join, fan out binary frames unchanged, floor control, "who is talking", and a shared test token. Deploy it. Check it with `websocat` or a small script from the laptop **Stage 1b: before the day. Done 29 November:** live at `wss://pops-api.chrisbarlow.nz/channel/<channel>/ws`, and passes all 37 checks of `service/test/smoke.mjs` there. Also checked by hand with `websocat` from two terminals (presence, floor, silence, leave), as this task asked. See [`service/README.md`](../service/README.md). | Chris | 2 evenings |
-| 7 | **App skeleton on both R1s.** A Kotlin project that installs on the flashed R1, shows one big state word and an on-screen talk button, and opens the WebSocket to the service. No audio yet **Stage 1c: on the day.** | Chris | 1 to 2 evenings |
+| 7 | **App skeleton on both R1s.** A Kotlin project that installs on the flashed R1, shows one big state word and an on-screen talk button, and opens the WebSocket to the service. No audio yet **Done 29 November, before the day (brought forward into Stage 1b):** the [R1 app](../android/README.md) is on both R1s. It shows the state word, talks with the on-screen button **and the side button (F9)**, and sends silent frames while talking. R1 to R1 through `pops-api.chrisbarlow.nz` works. It also has a two-button home screen (Pop's Radio, Zello) | Chris | 1 to 2 evenings |
 
 ### Week 3: 30 November to 3 December
 
 | # | Task | Owner | Effort |
 |---|---|---|---|
-| 8 | **Dry run.** Both R1s join the deployed service over the phone hotspot and show each other's join and leave **Stage 1c: on the day.** | Chris | 1 hour |
+| 8 | **Dry run.** Both R1s join the deployed service over the phone hotspot and show each other's join and leave **Stage 1c: on the day.** Half done: on 29 November both R1s joined the live service over home Wi-Fi and saw each other join and leave. The phone hotspot is still to try. | Chris | 1 hour |
 | 9 | **Pack.** Android Studio and adb on both laptops, with the R1s authorised for adb. Hotspot tested at 2.4 GHz. Both R1s charged, with cables. Bench night notes and scancodes in the repo | Both | 1 hour |
 | 10 | **Push everything,** and give your teammate write access to the repo | Chris | 10 minutes |
 

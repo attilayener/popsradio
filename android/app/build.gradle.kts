@@ -1,0 +1,41 @@
+import java.util.Properties
+
+plugins {
+    id("com.android.application")
+}
+
+// The shared test token (hack-day shortcut, see docs/protocol.md) comes from the
+// gitignored secrets.properties, so it never lands in the repo.
+val secrets = Properties().apply {
+    val f = rootProject.file("secrets.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+
+android {
+    namespace = "nz.chrisbarlow.popsradio"
+    compileSdk = 37
+
+    defaultConfig {
+        applicationId = "nz.chrisbarlow.popsradio"
+        minSdk = 29
+        targetSdk = 37
+        versionCode = 1
+        versionName = "0.1-skeleton"
+        buildConfigField("String", "SERVICE_URL", "\"wss://pops-api.chrisbarlow.nz\"")
+        buildConfigField("String", "TEST_TOKEN", "\"${secrets.getProperty("popsradio.token", "")}\"")
+        buildConfigField("String", "DEFAULT_CHANNEL", "\"family\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
+}
