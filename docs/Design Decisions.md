@@ -1,6 +1,6 @@
 # Design Decisions
 
-Nov 16, 2026 · @Chris Barlow · updated with decisions 11 to 27
+Nov 16, 2026 · @Chris Barlow · updated with decisions 11 to 29
 
 **The ideas are now decisions.** Until today the platform radio, the custom board and the mesh were explorations sitting beside a simpler Stage 2 build. This page locks them, so there is one radio to draw, price and build. Where another document disagrees with this page, this page wins.
 
@@ -33,10 +33,12 @@ Locked means the design work stops going round in circles. It does not mean test
 | 21 | **Two audiences, two rooms.** The front page is Pop's. Tinkering has its own page. The line: the radio his younger self would have opened | One audience | [Research](../reports/Modular%20platform%20and%20base%20unit%20cost.md#brand) |
 | 22 | **Open hardware, with the promises kept in hardware.** The red light is wired to the microphone's power and is never optional. Built radios have their firmware locked to our key; kits do not. The kids' mini phone has no sockets | Promises kept by firmware | [Research](../reports/Modular%20platform%20and%20base%20unit%20cost.md#safety-and-trust) |
 | 23 | **Open to add to, not open to copy.** The socket page is published for anyone to make and sell cards. The radio's own design and firmware stay non-commercial | Everything non-commercial | [Research](../reports/Modular%20platform%20and%20base%20unit%20cost.md#licence) |
-| 24 | **A 4G hotspot, with a screw-on antenna.** With the 4G card fitted, the radio can share its mobile data over Wi-Fi, and a bigger antenna screws onto a socket on the case for homes with weak coverage. 5G comes later, in the same bay | 4G for the radio's own use only | [Below](#the-4g-hotspot) |
+| 24 | **A 4G hotspot, with a screw-on antenna.** With the 4G card fitted, the radio can share its mobile data over Wi-Fi, and a bigger antenna screws onto a socket on the case for homes with weak coverage. 5G comes later, in the same bay. Revised by 29: the socket comes with the card | 4G for the radio's own use only | [Below](#the-4g-hotspot) |
 | 25 | **"Up and about": a daily sign of life, in software.** The radio tells the family when it has first been used each day, and nudges them if it has not. Off until Pop agrees, switched on at the radio, and shared both ways | Battery, online and last seen only | [Below](#looking-out-for-pop) |
 | 26 | **Sensors as plug-ins.** On the table: tilt, temperature and humidity, light, air quality, and a presence radar. Which are released first is not decided. The presence radar only if a trial with Pop says it is welcome | No sensors beyond tilt | [Below](#looking-out-for-pop) |
 | 27 | **Sensing the body is a different device.** Pop's Radio will not detect falls, measure breathing or heart rate, listen, watch, or send a location | Not stated | [Below](#looking-out-for-pop) |
+| 28 | **A ham radio card, for tinkerers with a licence.** A 2 m card for card bay 2: hold the orange button to talk, radio to radio, with no internet. Fits any Pop's Radio, kit or built. Ham mode appears only once a callsign is entered, and it is never bridged to the family's channels | Not planned | [Below](#the-ham-radio-card) |
+| 29 | **Space for two aerial sockets on the back:** MESH and 4G / HAM, one per card bay. Each hole is plugged until a card's socket goes in. The SMA socket, its lead and a small aerial come with each card, so a bigger aerial, or a cable to a window or the roof, can be screwed on | One threaded socket on the case, for 4G | [Below](#aerial-sockets) |
 
 Not changed: the [service design](Walkie-Talkie%20Service%20Design.md), Stage 1 on the two R1s, hold to talk, PUSH / OPEN, encryption, no subscription for the hardware, and "this is not an emergency alarm".
 
@@ -49,6 +51,7 @@ Not changed: the [service design](Walkie-Talkie%20Service%20Design.md), Stage 1 
 | **Base kit:** Talk, FM, Wi-Fi, Bluetooth keyboards, three knobs, screen, two USB-C | about NZ$33 | about NZ$44 | NZ$59 to 69 |
 | Mesh card | about NZ$15 | about NZ$19 | NZ$29 |
 | 4G card | about NZ$26 | not costed | NZ$45 to 55 |
+| Ham radio card | not costed | not costed | Plans first |
 | Base with the mesh card fitted | about NZ$48 | about NZ$62 | |
 | Built radio, hardware (estimate) | about NZ$105 to 115 | about NZ$120 to 130 | Not set |
 | Built radio, with one channel paid for life | about NZ$130 to 140 | about NZ$145 to 155 | Not set |
@@ -64,8 +67,9 @@ Including GST, before the case, speaker and cell for the kit lines. List prices 
 | Socket | What plugs in |
 |---|---|
 | **Card bay 1** (mikroBUS shape) | The mesh card. Or any of the 1,700 or so "Click" cards |
-| **Card bay 2** (mikroBUS shape, with a battery feed) | The 4G card, or a later 5G one. Or any Click card |
+| **Card bay 2** (mikroBUS shape, with a battery feed) | The 4G card, or a later 5G one. Or the ham radio card. Or any Click card |
 | **Two sensor sockets** (Qwiic / STEMMA QT) | Sensors and small displays, on a cable. Which sensors come first is not decided |
+| **Two aerial positions** on the back | MESH and 4G / HAM. Each card comes with its own socket |
 | **Badge socket and pin header** | Badge add-on cards, and jumper wires for experiments |
 | **Screw points in the case** | Somewhere to fix what was added |
 | **USB-C: Data** | A keyboard, a USB stick, a computer |
@@ -176,13 +180,72 @@ Including GST, before the case, speaker and cell for the kit lines. List prices 
 
 **For homes where a phone gets little or no signal.** With the 4G card in, the radio becomes a small Wi-Fi hotspot, and a stronger antenna screws on outside the case to pull in a signal a phone cannot.
 
-- **A threaded socket on the case.** The 4G card's antenna lead runs to it. A small antenna comes with the card; a bigger one, or one on a cable to a window or the roof, screws on in its place.
+- **A threaded socket on the case.** It comes with the 4G card and fits the 4G / HAM position on the back (decision 29). A small antenna comes with the card; a bigger one, or one on a cable to a window or the roof, screws on in its place.
 - **A light hotspot.** Enough for messages, email and calls. Not for video: the modem and the main chip are both slow by broadband standards.
 - **The point is Wi-Fi calling.** A phone with no signal joins the radio's Wi-Fi and makes ordinary calls over it.
 - **It is not a cell base station.** Anything that rebroadcasts mobile signal needs the network operator's approval in New Zealand, because the operators hold the licences ([RSM](https://www.rsm.govt.nz/business-individuals/buying-electrical-and-electronic-products-in-new-zealand/mobile-phone-boosters), [TCF](https://www.tcf.org.nz/digital-living/mobile-boosters)). The radio only uses the network as any phone does.
 - **The family switches it on,** from their phones. Pop does nothing, and Talk always comes first.
 - **It needs a bigger mobile plan.** The radio alone uses about 200 MB a month. A hotspot uses whatever is connected to it.
 - **5G later.** The bay is generic, so a 5G card can replace the 4G one when the modems are cheap.
+
+## Aerial sockets
+
+**Space for two sockets on the back; each card brings its own.** The case has two marked positions, **MESH** and **4G / HAM**, one for each card bay. Each is a hole with a plug in it until a card's socket goes in. The socket, its short lead to the card and a small aerial come in the box with the card. A bare base has two plugged holes and no sockets. Once a socket is fitted, an aerial is always on it: the plug is for the hole, never for the socket.
+
+**Each socket takes the small aerial or a bigger one.** Unscrew one and screw on the other: the small aerial from the box, a bigger aerial, or a cable to one in a window or on the roof. The FM aerial stays in the strap, and Wi-Fi uses the aerial on the main chip, inside the case.
+
+- **One connector: SMA.** The usual one for 4G and 915 MHz aerials. Not RP-SMA, the Wi-Fi look-alike that does not mate properly; the parts list says so.
+- **Both case plans have the positions.** A hole with a printed plug in the printed case, and a drilled hole with a plug in the plywood one, each sized for an SMA bulkhead socket.
+- **One aerial per band.** 915 MHz, 4G and 2 m each need their own, which is why the positions are labelled.
+- **Built radios come with the MESH socket and its small aerial fitted,** since every built radio has the mesh card. The small aerials sit on the back, so choose short, flexible ones: a knock at the bedside should bend the aerial, not the socket.
+- **Why not one socket for everything.** New Zealand's mesh band, 915 to 928 MHz, overlaps the receive side of the 900 MHz 4G band from 925 MHz, so no small filter can split the two onto one aerial. One socket per bay keeps it simple. 4G and ham share theirs because they never go in together.
+- **Pop does nothing.** The family or an installer fits a bigger aerial. Nothing changes on the screen or the knobs.
+
+**Why the mesh gets one.** A radio by the bed reaches a few houses. The same radio with an aerial in a window or on the roof could reach across the suburb, and every radio is a link in the chain, so one good aerial helps the whole neighbourhood. It stays legal: the mesh chip puts out 21 dBm, so a modest 3 to 6 dBi aerial is well under the 1 W EIRP the 915 MHz band allows.
+
+**Choosing an outside aerial.**
+
+| Option | Who fits it | Note |
+|---|---|---|
+| The small aerial from the box, on the back | Comes fitted | The default |
+| A window aerial on a suction cup, on a short cable | The family | No ladder and no earthing, and most of the gain |
+| A roof aerial | An installer | Needs earthing and a surge arrester |
+
+- **Keep cables short.** Thin cable such as RG-58 loses roughly 0.5 dB a metre at 900 MHz, and more at 4G frequencies, so a long thin run can undo what a roof aerial gains. Use low-loss cable, such as LMR-240, for anything longer than a few metres.
+- **For a radio that stays on its stand.** The strap means Pop can pick the radio up, and a cable ties it down. Route the cable behind furniture so it is never a trip hazard and cannot pull the radio off the table.
+- **Never leave a socket empty.** When an outside cable comes off, screw the small aerial back on. A mesh or ham card transmitting with nothing on its socket can damage its radio chip. Wi-Fi still carries voice meanwhile.
+- **Take the strain off the socket.** Fix an outside cable at the radio end with a right-angle plug and a clip, so a tug never lands on the socket.
+- **Not costed.** The socket and lead add a little to each card.
+
+## The ham radio card
+
+**For tinkerers with an amateur licence.** A card for card bay 2 that makes the radio a 2 m ham radio: hold the orange button to talk, radio to radio, with no internet, no server and no mesh. It fits any Pop's Radio, kit or built, and is for an owner who has a callsign. This is a design proposal and hasn't been tested.
+
+- **What is on it.** A ready-made 1 W VHF walkie-talkie module, such as NiceRF's SA818S, a filter after it, and a lead to the antenna socket. The module is set up over a serial line and keyed by one pin ([NiceRF](https://nicerf.com/walkie-talkie-module/walkie-talkie-module-sa818s-ce.html)). Its audio goes in and out on the bay's analog and PWM pins, so the card needs nothing a mikroBUS bay does not already have, as long as the bay's analog pin reaches one of the main chip's analog inputs.
+- **Bay 2, because of the current.** NiceRF gives 650 to 750 mA while transmitting at full power. Bay 2 has the battery feed beside it, built for the 4G modem's bursts. So a radio takes the ham card or 4G, not both. The mesh stays in bay 1.
+- **Its own socket.** The socket, lead and a short aerial come with the card and fit the 4G / HAM position on the back, which is free when there is no 4G card. A bigger aerial, or a cable to one on the roof, screws on in its place.
+- **A 70 cm version.** The same card with the UHF module, the SA818S-U, covers the 70 cm band.
+- **Clean on air.** Check the module's harmonics on the bench before it goes on air, and plan for a low-pass filter on the card.
+- **Not costed.**
+
+**The owner's licence.** New Zealand amateurs work under the amateur radio general user licence, which needs a General Amateur Operator's Certificate of Competency and a callsign, both through an Approved Radio Examiner ([RSM](https://www.rsm.govt.nz/licensing/frequencies-for-anyone/amateur-radio-operators), [RSM](https://www.rsm.govt.nz/licensing/how-do-i/get-a-certificate-callsign)). The 2 m band is 144 to 148 MHz.
+
+| On the radio | With the ham card |
+|---|---|
+| The Mode knob | A **Ham** mode, shown only once a callsign is entered on the radio's web page. The family's own modes do not change |
+| The orange button | Hold to transmit, let go to listen, as in Talk |
+| The Select knob | A list of channels the owner sets: simplex frequencies and local repeaters, each with its offset and tone |
+| The screen | The channel's name and frequency, and the owner's callsign |
+| PUSH / OPEN | Stays on PUSH. OPEN does nothing in Ham mode, so the radio never transmits unless the button is held |
+| A stuck button | Transmitting stops after three minutes, and starts again only when the button is let go and pressed |
+| The red light | On whenever the microphone can hear, as always |
+
+**The lines it does not cross.**
+
+- **Any Pop's Radio, kit or built.** The licence belongs to the person, not the radio, so the callsign is the gate: without one, Ham mode never appears. A built radio sold with the card fitted is probably its own declaration, as with 4G.
+- **No bridge to the family's channels.** Ham mode talks to other ham radios only. Nothing heard on air goes to the family's channels, and nothing from the family goes on air. A bridge would put people without a licence on air, and take the family's voices out of encryption.
+- **Open on air.** Anyone in range can hear ham radio, and the card does not encrypt. Talk on the family's channels stays encrypted.
+- **Plans first.** The card's design is published for anyone to build. Whether we sell it is a question for RSM, with the other cards.
 
 ## Looking out for Pop
 
@@ -250,10 +313,11 @@ Locking a decision does not make it true. Each of these could reopen one.
 | The printed cap over a tactile switch, under Pop's palm | Decision 6 |
 | The HT-CT62 serial link on a breadboard | Decision 7 |
 | Battery life with the mesh always on | Decision 8 |
-| Mesh range from inside the case, and inside a house | Decision 8, and whether the antenna can stay inside |
+| Mesh range from the small aerial on the back, inside a house | Decision 8, and how many homes need a bigger aerial |
 | FM reception with the wire in the strap | Whether FM stays |
 | A plywood box built from the plan, with the boards in it | Decision 11: panel thickness, the joints, whether the knob shafts and the screen reach through, and how the speaker sounds in wood |
-| A 4G board in a radio, on battery, in a house with weak signal | Decision 12: the power feed, whether the antenna works inside the case, and battery life |
+| A 4G board in a radio, on battery, in a house with weak signal | Decision 12: the power feed, whether the small aerial on the back is enough, and battery life |
+| The mesh and 4G together in one radio: does 4G still work on the 900 MHz band while the mesh transmits? | Decision 12, and how far apart the two sockets need to be |
 | RSM's view on a 4G board the family plugs in | Decision 12, and whether it can be sold as an add-on |
 | RSM's view on radio cards the owner fits | Decisions 13 and 14: whether cards can be sold separately |
 | Pins and power counted on paper, with both bays, the sockets and a keyboard | Decision 15 |
@@ -268,3 +332,8 @@ Locking a decision does not make it true. Each of these could reopen one.
 | A real quote from JLCPCB and Heltec | Every price here |
 | RSM's view on kits, and testing in the 915 MHz band | Decision 9, and when kits can be sold |
 | Legal advice on Meshtastic's GPL protobufs | Direct messages and voice clips over the mesh |
+| The ham card on a breadboard, with a licensed operator: audio through the bay's pins, harmonics on a spectrum analyser, and range from inside the case | Decision 28 |
+| Whether bay 2's analog pin can reach one of the main chip's analog inputs | Decision 28, and the pin count for decision 15 |
+| RSM's view on selling a card for amateurs | Decision 28: plans only, or a card from us |
+| Mesh range with its aerial on the back, in a window and on the roof | Decision 29: how much an outside aerial is worth |
+| Both case plans with the two positions, plugged and with sockets fitted | Decision 29 |
