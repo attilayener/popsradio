@@ -1,0 +1,205 @@
+// One Durable Object per channel: presence, the floor, and audio fan-out,
+// as protocol v0.1 (docs/protocol.md) sets out.
+//
+// It uses hibernating WebSockets, so an idle channel costs nothing, and an
+// automatic ping -> pong reply that doesn't wake the object. Each socket's
+// member id and name live in its attachment, so they survive hibernation.
+// The floor is kept in storage too, with an alarm for the 60-second limit.
+
+import { DurableObject } from "cloudflare:workers";
+import { readHeader } from "./frame";
+
+const PROTOCOL_VERSION = 1;
+const MAX_MEMBERS = 10;
+export const SILENCE_MS = 1500;
+export const LIMIT_MS = 60_000;
+
+interface Member {
+  id: number;
+  name: string;
+}
+
+interface Floor {
+  who: number;
+  grantedAt: number;
+}
+
+type EndReason = "end" | "silence" | "limit" | "left";
+
+export class Channel extends DurableObject<Env> {
+  private floor: Floor | null = null;
+  private silenceTimer: number | null = null;
+  private left = new WeakSet<WebSocket>();
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"t":"ping"}', '{"t":"pong"}'));
+    ctx.blockConcurrencyWhile(async () => {
+      // Waking from hibernation: restore the floor if its holder is still here.
+      const saved = await ctx.storage.get<Floor>("floor");
+      if (saved && this.socketOf(saved.who)) {
+        this.floor = saved;
+        this.armSilence();
+      } else if (saved) {
+        await ctx.storage.delete("floor");
+        await ctx.storage.deleteAlarm();
+      }
+    });
+  }
+
+  // A new client. The Worker has already checked the token, channel and name.
+  async fetch(request: Request): Promise<Response> {
+    const name = new URL(request.url).searchParams.get("name") ?? "";
+    const members = this.members();
+    if (members.length >= MAX_MEMBERS) return new Response("Channel full\n", { status: 409 });
+
+    const taken = new Set(members.map((m) => m.id));
+    let id = 1;
+    while (taken.has(id)) id++; // lowest free id, reused after someone leaves
+
+    const { 0: client, 1: server } = new WebSocketPair();
+    this.ctx.acceptWebSocket(server);
+    const me: Member = { id, name };
+    server.serializeAttachment(me);
+
+    send(server, {
+      t: "joined",
+      v: PROTOCOL_VERSION,
+      you: id,
+      members: [...members, me],
+      talking: this.floor?.who ?? null,
+    });
+    this.broadcast({ t: "member", id, name, present: true }, server);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const me = memberOf(ws);
+    if (!me) return;
+    if (typeof message !== "string") return this.onFrame(ws, me, message);
+
+    let msg: { t?: unknown };
+    try {
+      msg = JSON.parse(message);
+    } catch {
+      return; // not JSON: ignore
+    }
+    switch (msg?.t) {
+      case "floor":
+        return this.onFloor(ws, me);
+      case "end":
+        if (this.floor?.who === me.id) await this.endTurn("end");
+        return;
+      case "ping": // a ping that isn't byte-for-byte {"t":"ping"} reaches here
+        send(ws, { t: "pong" });
+        return;
+      default:
+        return; // unknown types are ignored, so later versions can add them
+    }
+  }
+
+  async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    await this.onLeave(ws);
+    try {
+      ws.close(code, reason);
+    } catch {
+      // already closed
+    }
+  }
+
+  async webSocketError(ws: WebSocket): Promise<void> {
+    await this.onLeave(ws);
+  }
+
+  // The 60-second limit.
+  async alarm(): Promise<void> {
+    if (this.floor && Date.now() - this.floor.grantedAt >= LIMIT_MS - 100) await this.endTurn("limit");
+  }
+
+  private async onFloor(ws: WebSocket, me: Member): Promise<void> {
+    if (this.floor === null) {
+      this.floor = { who: me.id, grantedAt: Date.now() };
+      // granted goes out before any of the turn's frames are accepted
+      send(ws, { t: "granted" });
+      this.broadcast({ t: "talking", who: me.id }, ws);
+      this.armSilence(); // silence is counted from the grant
+      await this.ctx.storage.put("floor", this.floor);
+      await this.ctx.storage.setAlarm(this.floor.grantedAt + LIMIT_MS);
+    } else if (this.floor.who === me.id) {
+      send(ws, { t: "granted" });
+    } else {
+      send(ws, { t: "denied", who: this.floor.who });
+    }
+  }
+
+  private onFrame(ws: WebSocket, me: Member, frame: ArrayBuffer): void {
+    const header = readHeader(frame);
+    // Dropped silently: short, oversized or wrong-version frames, frames claiming
+    // another sender, and frames from anyone who doesn't hold the floor.
+    if (!header || header.sender !== me.id || this.floor?.who !== me.id) return;
+    this.broadcast(frame, ws); // the exact bytes, never back to the talker
+    this.armSilence();
+  }
+
+  private async onLeave(ws: WebSocket): Promise<void> {
+    if (this.left.has(ws)) return; // close and error can both fire
+    this.left.add(ws);
+    const me = memberOf(ws);
+    if (!me) return;
+    if (this.floor?.who === me.id) await this.endTurn("left");
+    this.broadcast({ t: "member", id: me.id, name: me.name, present: false }, ws);
+  }
+
+  private async endTurn(reason: EndReason): Promise<void> {
+    if (!this.floor) return;
+    const who = this.floor.who;
+    this.floor = null;
+    this.clearSilence();
+    this.broadcast({ t: "end", who, reason }); // everyone, the talker included
+    await this.ctx.storage.delete("floor");
+    await this.ctx.storage.deleteAlarm();
+  }
+
+  private armSilence(): void {
+    this.clearSilence();
+    this.silenceTimer = setTimeout(() => void this.endTurn("silence"), SILENCE_MS) as unknown as number;
+  }
+
+  private clearSilence(): void {
+    if (this.silenceTimer !== null) clearTimeout(this.silenceTimer);
+    this.silenceTimer = null;
+  }
+
+  private openSockets(except?: WebSocket): WebSocket[] {
+    return this.ctx
+      .getWebSockets()
+      .filter((ws) => ws !== except && !this.left.has(ws) && ws.readyState === WebSocket.OPEN);
+  }
+
+  private members(): Member[] {
+    return this.openSockets()
+      .map(memberOf)
+      .filter((m): m is Member => m !== null)
+      .sort((a, b) => a.id - b.id);
+  }
+
+  private socketOf(id: number): WebSocket | undefined {
+    return this.openSockets().find((ws) => memberOf(ws)?.id === id);
+  }
+
+  private broadcast(message: object | ArrayBuffer, except?: WebSocket): void {
+    for (const ws of this.openSockets(except)) send(ws, message);
+  }
+}
+
+function memberOf(ws: WebSocket): Member | null {
+  return (ws.deserializeAttachment() as Member | null) ?? null;
+}
+
+function send(ws: WebSocket, message: object | ArrayBuffer): void {
+  try {
+    ws.send(message instanceof ArrayBuffer ? message : JSON.stringify(message));
+  } catch {
+    // the socket closed under us; its close handler deals with it
+  }
+}
