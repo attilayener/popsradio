@@ -68,6 +68,20 @@ The whole setup can be driven over adb: `adb exec-out screencap -p` to see the s
 - **Media volume was 0,** left over from turning the sliders down by hand. It went to 19/25 with volume-key presses, as on R1 "B".
 - **Keep it awake while testing on USB:** `adb shell settings put global stay_on_while_plugged_in 7`. This only applies while the R1 is on USB power. Undo it with `0`.
 
+### Why Zello kept going Busy (fixed 29 November)
+
+**Zello sets itself to Busy whenever the phone's ringer is off (vibrate or silent), and Busy throws incoming messages away.** R1 "A"'s Zello log showed it after every restart:
+
+```
+(RINGER) Off
+(SN) Update status to busy
+(MESSAGE) Skip message from [user pops-r1-b] (busy mode)
+```
+
+R1 "A"'s ring volume had been turned down to 0, and **a ring volume of 0 makes Android switch the ringer to vibrate.** Setting `mode_ringer` back to normal didn't last a restart, and neither the volume keys nor `cmd media_session` would raise ring on this build. So our app's home screen now sets the ringer back to normal and applies the same volumes on every start (see the [app README](../android/README.md)). After a restart, Zello's log on R1 "A" showed `(RINGER) On`, then `(SN) Update status to online`.
+
+**Before a Zello demo, check both R1s show Available (a green dot) in Zello.** If one shows Busy, check its ringer isn't on vibrate.
+
 ### Pairing the two R1s
 
 On one R1, go to **Contacts → Add a contact**, search for the other R1's username, open it and tap **Add**. It shows "Awaiting authorization" until the other R1 accepts the request in Zello. Then both show each other as **Available**, and either side button talks to the other.
