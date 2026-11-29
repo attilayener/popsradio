@@ -1,0 +1,14 @@
+{
+  "name": "popsradio-service",
+  "private": true,
+  "description": "Pop's Radio channel service (Cloudflare Workers and Durable Objects)",
+  "scripts": {
+    "wrangler": "wrangler"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "devDependencies": {
+    "wrangler": "4.169.0"
+  }
+}

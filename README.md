@@ -85,6 +85,7 @@ It is not an emergency alarm. In an emergency, call 111.
 | [`prompts/`](prompts) | The prompts used to make the pictures |
 | [`images/`](images) | The pictures and drawings |
 | [`models/`](models) | 3D models of the radio: the Blender file and an STL export |
+| [`service/`](service) | The channel service: a Cloudflare Worker with one Durable Object per channel. Wrangler is set up; the service itself is task 6 |
 | [`tools/`](tools) | Scripts for the build. `tools/r1/` backs up, unlocks, reflashes and roots the R1s, remaps the side button, sets up a home screen, and shows progress live |
 
 | File | What it is |
