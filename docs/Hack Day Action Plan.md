@@ -56,7 +56,7 @@ This is a plan, not sourced research. Effort figures are my estimates.
 
 | # | Task | Owner | Effort |
 |---|---|---|---|
-| 6 | **Channel service v0.** One Worker and one Durable Object per channel: join, fan out binary frames unchanged, floor control, "who is talking", and a shared test token. Deploy it. Check it with `websocat` or a small script from the laptop **Stage 1b: before the day.** | Chris | 2 evenings |
+| 6 | **Channel service v0.** One Worker and one Durable Object per channel: join, fan out binary frames unchanged, floor control, "who is talking", and a shared test token. Deploy it. Check it with `websocat` or a small script from the laptop **Stage 1b: before the day. Done 29 November:** live at `wss://pops-api.chrisbarlow.nz/channel/<channel>/ws`, and passes all 37 checks of `service/test/smoke.mjs` there. See [`service/README.md`](../service/README.md). | Chris | 2 evenings |
 | 7 | **App skeleton on both R1s.** A Kotlin project that installs on the flashed R1, shows one big state word and an on-screen talk button, and opens the WebSocket to the service. No audio yet **Stage 1c: on the day.** | Chris | 1 to 2 evenings |
 
 ### Week 3: 30 November to 3 December

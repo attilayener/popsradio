@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "popsradio-channel",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-20",
+  "observability": { "enabled": true },
+  // Served only at our own domain. Cloudflare creates the DNS record and
+  // certificate on deploy. One level under chrisbarlow.nz, so the free
+  // *.chrisbarlow.nz certificate covers it.
+  "routes": [{ "pattern": "pops-api.chrisbarlow.nz", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [{ "name": "CHANNEL", "class_name": "Channel" }]
+  },
+  // Free-plan Durable Objects must be SQLite-backed.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Channel"] }]
+  // TEST_TOKEN is a secret: `wrangler secret put TEST_TOKEN` for the deployed
+  // service, and a gitignored .dev.vars file for `wrangler dev`.
+}
