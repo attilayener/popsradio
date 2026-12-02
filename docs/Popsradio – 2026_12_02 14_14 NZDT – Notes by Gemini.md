@@ -67,7 +67,7 @@ Games cut from initial demo to maintain design discipline.
 
 * **GitHub issues for agent communication** The participants agreed to utilize GitHub issues for coding agents to communicate their active tasks.
 
-* **Architecture scaffolding via Matt Pco skills** Chris will use Matt Pco skills to generate architecture specifications and GitHub issues prior to the Friday session.
+* **Architecture scaffolding via Matt Pocock skills** Chris will use Matt Pocock skills to generate architecture specifications and GitHub issues prior to the Friday session.
 
 ### **Next steps**
 
@@ -83,7 +83,7 @@ Games cut from initial demo to maintain design discipline.
 
 ### **Details**
 
-**Friday Session Goals and Architecture Setup**: Richard F and Chris Barlow caught up to outline goals for their upcoming Friday session, planning to test a common communication protocol between their respective devices. Richard F noted that their setup will require a gateway, and Richard F's local environment features a built-in gateway ([00:01:08](#00:01:08)). The primary demonstration objective is to show Pops Radio communicating with an offsite endpoint over the web ([00:02:02](#00:02:02)).
+**Friday Session Goals and Architecture Setup**: Richard F and Chris Barlow caught up to outline goals for their uPocockming Friday session, planning to test a common communication protocol between their respective devices. Richard F noted that their setup will require a gateway, and Richard F's local environment features a built-in gateway ([00:01:08](#00:01:08)). The primary demonstration objective is to show Pops Radio communicating with an offsite endpoint over the web ([00:02:02](#00:02:02)).
 
 ---
 
@@ -311,7 +311,7 @@ Dec 2, 2026
 
 **Richard F:** I think we'll just I'll see if our one of our agents can figure out what would be a good way for us to collaborate and manage that.
 
-**Chris Barlow:** So, just so let me tell you how I work. Do do you um are you familiar with the Matt PCO skills?
+**Chris Barlow:** So, just so let me tell you how I work. Do do you um are you familiar with the Matt Pocock skills?
 
 **Richard F:** Yep. Yep.
 
