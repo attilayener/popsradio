@@ -2,7 +2,7 @@
 
 ## 
 
-## **Popsradio**
+## **Popsradio Pre-Hack Day Team Sync**
 
 Dec 2, 2026  
 [Chris Barlow](mailto:me@chrisbarlow.nz) [richard.fortune@gmail.com](mailto:richard.fortune@gmail.com)
