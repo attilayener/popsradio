@@ -35,6 +35,11 @@
   .card { display: flex; flex-direction: column; gap: 6px; min-height: 104px; padding: 12px; border-radius: 8px; background: var(--card); color: inherit; text-decoration: none;
     box-shadow: 0 1px 2px rgba(0,0,0,.08), 0 6px 16px rgba(0,0,0,.04); transition: transform .2s var(--ease), box-shadow .2s; }
   .card:hover { transform: translateY(-2px); box-shadow: 0 2px 4px rgba(0,0,0,.1), 0 12px 24px rgba(0,0,0,.07); }
+  .card a.link { display: flex; flex-direction: column; gap: 6px; flex: 1; color: inherit; text-decoration: none; }
+  /* A snapshot: the page as it stood after this change, drawn small. Click it to compare with before. */
+  .snap { position: relative; display: block; width: 100%; aspect-ratio: 16 / 10; padding: 0; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; background: #fff; }
+  .snap iframe { position: absolute; left: 0; top: 0; width: 1280px; height: 800px; border: 0; transform-origin: 0 0; pointer-events: none; }
+  .snap span { position: absolute; right: 6px; bottom: 6px; padding: 2px 8px; border-radius: 99px; background: rgba(29,28,26,.82); color: #fff; font: 11px system-ui, sans-serif; }
   .card .top { display: flex; justify-content: space-between; font: 12px ui-monospace, Menlo, monospace; color: var(--quiet); }
   .card .title { font-size: .875rem; line-height: 1.35; flex: 1; }
   .card img { width: 100%; height: 86px; object-fit: cover; border-radius: 4px; background: var(--paper); }
@@ -117,6 +122,13 @@ function areaOf(pr, labelsByIssue) {
   return (AREAS.find(a => a.label && closes.includes(a.label)) || AREAS.find(a => a.title.test(pr.title)) || { name: 'Other' }).name;
 }
 const imagesIn = body => [...(body || '').matchAll(/!\[[^\]]*\]\((https:\/\/[^)\s]+)\)|<img[^>]+src="(https:\/\/[^"]+)"/g)].map(m => m[1] || m[2]).slice(0, 2);
+/** The pages a change's files can alter the look of: an .html file itself, or the page a stylesheet or script belongs to. */
+function pagesFor(files) {
+  const html = files.filter(f => /\.html$/.test(f));
+  const viaAsset = files.filter(f => /^[^/]+\.(css|js)$/.test(f)).map(f => f.startsWith('site.') ? 'index.html' : f.replace(/[-.].*$/, '') + '.html'); // talk-player.js belongs to talk.html
+  return [...new Set([...html, ...viaAsset])];
+}
+console.assert(pagesFor(['talk-player.js', 'talk.css', 'service/src/x.ts']).join() === 'talk.html' && pagesFor(['site.css'])[0] === 'index.html' && pagesFor(['tools/soundboard.html'])[0] === 'tools/soundboard.html', 'pages a change touches');
 console.assert(areaOf({ title: 'Wheel changes Channel', body: 'Closes #57' }, new Map([[57, ['lane:r1']]])) === 'R1 app', 'area from the closed issue');
 console.assert(areaOf({ title: 'Playout buffer: play heard Frames', body: '' }, new Map()) === 'ESP32 and C core', 'area from the title');
 console.assert(imagesIn('x ![a](https://e.x/1.png) <img src="https://e.x/2.png">').length === 2, 'images in a body');
@@ -129,7 +141,7 @@ async function gh(path) {
   return r.json();
 }
 async function load(fresh) {
-  const kept = JSON.parse(localStorage.getItem('changes:' + REPO) || 'null');
+  const kept = JSON.parse(localStorage.getItem('changes2:' + REPO) || 'null');
   if (!fresh && kept && Date.now() - kept.at < 5 * 60e3) return kept.items;
   let items = [];
   for (let page = 1; page <= 4; page++) { // ponytail: the newest 400 issues and pull requests; page further if the repo outgrows that
@@ -137,7 +149,14 @@ async function load(fresh) {
     items = items.concat(got.map(i => ({ n: i.number, title: i.title, login: i.user.login, body: (i.body || '').slice(0, 4000), labels: i.labels.map(l => l.name), url: i.html_url, pr: !!i.pull_request, merged: i.pull_request?.merged_at || null, created: i.created_at, open: i.state === 'open', draft: !!i.draft })));
     if (got.length < 100) break;
   }
-  localStorage.setItem('changes:' + REPO, JSON.stringify({ at: Date.now(), items }));
+  const shas = new Map(); // each pull request's commits: where it started, and where it ended up
+  for (let page = 1; page <= 2; page++) {
+    const got = await gh(`/pulls?state=all&per_page=100&sort=updated&direction=desc&page=${page}`);
+    for (const p of got) shas.set(p.number, { before: p.base.sha, after: p.merged_at ? p.merge_commit_sha : p.head.sha });
+    if (got.length < 100) break;
+  }
+  items = items.map(i => ({ ...i, ...(shas.get(i.n) || {}) }));
+  localStorage.setItem('changes2:' + REPO, JSON.stringify({ at: Date.now(), items }));
   return items;
 }
 
@@ -167,9 +186,10 @@ function draw(from) {
     const mine = list.filter(c => c.login === p.login), areas = [...new Set(mine.map(c => c.area))];
     return `<section style="--who:${p.colour}"><h3>${esc(p.name)}</h3><div class="tally">${mine.length ? `${mine.filter(c => c.merged).length} merged${mine.some(c => !c.merged) ? `, ${mine.filter(c => !c.merged).length} in progress` : ''}` : 'Nothing on this day'}</div>` +
       (mine.length ? areas.map(a => `<h4>${esc(a)}</h4><div class="cards">` + mine.filter(c => c.area === a).sort((x, y) => x.when < y.when ? -1 : 1).map(c =>
-        `<a class="card" href="${esc(c.url)}" target="_blank" rel="noopener">${imagesIn(c.body).map(u => `<img src="${esc(u)}" alt="" loading="lazy">`).join('')}<span class="top"><span>#${c.n}</span><span>${c.isNew ? '<span class="chip new">new</span> ' : ''}${c.merged ? '<span class="chip">merged</span>' : `<span class="chip open">${c.draft ? 'draft' : 'in review'}</span>`}</span></span><span class="title">${esc(c.title)}</span></a>`).join('') + '</div>').join('') : '') + '</section>';
+        `<div class="card" data-n="${c.n}"><a class="link" href="${esc(c.url)}" target="_blank" rel="noopener">${imagesIn(c.body).map(u => `<img src="${esc(u)}" alt="" loading="lazy">`).join('')}<span class="top"><span>#${c.n}</span><span>${c.isNew ? '<span class="chip new">new</span> ' : ''}${c.merged ? '<span class="chip">merged</span>' : `<span class="chip open">${c.draft ? 'draft' : 'in review'}</span>`}</span></span><span class="title">${esc(c.title)}</span></a></div>`).join('') + '</div>').join('') : '') + '</section>';
   }).join('') + '</div>';
   $('sheet').className = from || ''; $('sheet').scrollTop = 0;
+  snapshots(key, list);
 
   // the days before this one, deepest first so each nearer one lies over the one behind
   const back = days.slice(Math.max(0, cur - 4), cur).reverse();
@@ -193,32 +213,76 @@ $('older').onclick = () => go(cur - 1); $('newer').onclick = () => go(cur + 1); 
 addEventListener('keydown', e => { if ($('cmp').open || e.target.matches('select, input')) return; if (e.key === 'ArrowLeft') go(cur - 1); if (e.key === 'ArrowRight') go(cur + 1); });
 addEventListener('pagehide', () => localStorage.setItem(seenKey, Date.now()));
 
+// ---- snapshots: for a change that touches a page, show that page as the change left it
+const filesKept = JSON.parse(localStorage.getItem('changes:files:' + REPO) || '{}'), htmlKept = new Map();
+async function filesOf(c) {
+  if (filesKept[c.n]) return filesKept[c.n];
+  const files = (await gh(`/pulls/${c.n}/files?per_page=100`)).map(f => f.filename);
+  if (c.merged) { filesKept[c.n] = files; localStorage.setItem('changes:files:' + REPO, JSON.stringify(filesKept)); }
+  return files;
+}
+// An old page runs in a sealed frame: it can't see this browser's saved data and can't open a connection,
+// so an old talk.html never finds a token and never joins a Channel. This gives it empty storage of its own
+// to read, because a page that finds no storage at all stops before it draws anything.
+const SEAL = `<script>(() => { const m = {}; const store = { getItem: k => k in m ? m[k] : null, setItem: (k, v) => { m[k] = String(v); }, removeItem: k => { delete m[k]; }, clear() { for (const k in m) delete m[k]; }, key: i => Object.keys(m)[i] ?? null, get length() { return Object.keys(m).length; } };
+  for (const n of ['localStorage', 'sessionStorage']) try { Object.defineProperty(window, n, { value: store, configurable: true }); } catch {}
+  window.WebSocket = class { constructor() { this.readyState = 3; } addEventListener() {} removeEventListener() {} send() {} close() {} }; })();<\/script>`;
+async function pageAt(file, sha) { // the page as it was: its own text from GitHub, its stylesheets, scripts and images from the same commit
+  const k = sha + file;
+  if (!htmlKept.has(k)) {
+    const r = await fetch(`https://raw.githubusercontent.com/${REPO}/${sha}/${file}`);
+    if (!r.ok) throw new Error(`${file} isn't in the repo at ${sha.slice(0, 7)}`);
+    const dir = file.includes('/') ? file.replace(/[^/]+$/, '') : '';
+    htmlKept.set(k, (await r.text()).replace(/<head[^>]*>/i, m => `${m}<base href="https://cdn.jsdelivr.net/gh/${REPO}@${sha}/${dir}">${SEAL}`));
+  }
+  return htmlKept.get(k);
+}
+async function snapshots(key, list) {
+  // ponytail: one request per change, so only changes that look like they touch a page are asked about
+  for (const c of list.filter(c => c.after && (c.area === 'Browser Radio and site' || /\.html|page|site|sound board/i.test(c.title)))) {
+    try {
+      const pages = pagesFor(await filesOf(c));
+      const card = days[cur] === key && $('sheet').querySelector(`.card[data-n="${c.n}"]`);
+      if (!pages.length || !card || card.querySelector('.snap')) continue;
+      let page, html; // the first of its pages that exists after the change
+      for (page of pages) { try { html = await pageAt(page, c.after); break; } catch {} }
+      if (!html) continue;
+      const b = document.createElement('button');
+      b.className = 'snap'; b.title = `Compare ${page} before and after #${c.n}`;
+      b.innerHTML = `<iframe sandbox="allow-scripts" tabindex="-1" title=""></iframe><span>${esc(page)}</span>`;
+      b.setAttribute('aria-label', b.title);
+      b.onclick = () => openCompare(page, { sha: c.before, label: `Before #${c.n}` }, { sha: c.after, label: `After #${c.n}` });
+      card.prepend(b);
+      b.firstChild.srcdoc = html; b.firstChild.style.transform = `scale(${b.clientWidth / 1280})`;
+    } catch { /* no snapshot for this one: the page was added or removed by the change, or GitHub's hourly limit is used up */ }
+  }
+}
+
 // ---- compare: one page of the repo at two commits, with a divider to drag between them
 const versions = new Map();
-async function pick(file) {
+async function pick(file, before, after) {
   if (!versions.has(file)) versions.set(file, (await gh(`/commits?path=${encodeURIComponent(file)}&per_page=40`)).map(c => ({ sha: c.sha, label: `${new Date(c.commit.author.date).toLocaleDateString([], { month: 'short', day: 'numeric' })} · ${c.commit.message.split('\n')[0].slice(0, 60)}` })));
   const v = versions.get(file), opts = v.map(c => `<option value="${c.sha}">${esc(c.label)}</option>`).join('');
-  $('before').innerHTML = opts; $('after').innerHTML = opts;
-  $('before').selectedIndex = Math.min(1, v.length - 1); $('after').selectedIndex = 0;
+  const extra = x => x ? `<option value="${x.sha}" selected>${esc(x.label)}</option>` : '';
+  $('before').innerHTML = extra(before) + opts; $('after').innerHTML = extra(after) + opts;
+  if (!before) $('before').selectedIndex = Math.min(1, v.length - 1);
+  if (!after) $('after').selectedIndex = 0;
   show();
 }
-async function frame(el, sha) { // the page as it was: its own text from GitHub, its stylesheets and scripts from the same commit
-  const html = await (await fetch(`https://raw.githubusercontent.com/${REPO}/${sha}/${$('file').value}`)).text();
-  const dir = $('file').value.includes('/') ? $('file').value.replace(/[^/]+$/, '') : '';
-  el.srcdoc = html.replace(/<head[^>]*>/i, m => `${m}<base href="https://cdn.jsdelivr.net/gh/${REPO}@${sha}/${dir}">`);
-}
+async function frame(el, sha) { try { el.srcdoc = await pageAt($('file').value, sha); } catch (e) { el.srcdoc = `<p style="font: 16px system-ui; padding: 2rem">${esc(e.message)}</p>`; } }
 function show() { frame($('fb'), $('before').value); frame($('fa'), $('after').value); split(); }
 function split() { const x = $('split').value; $('fb').style.clipPath = `inset(0 ${100 - x}% 0 0)`; $('edge').style.left = x + '%'; }
-const openCompare = async (want) => {
+const openCompare = async (want, before, after) => {
   $('cmp').showModal();
-  if ($('file').options.length) return;
+  if ($('file').options.length) { if (want) { addFile(want); pick(want, before, after); } return; }
   try {
     const tree = await gh('/git/trees/HEAD?recursive=1');
     $('file').innerHTML = tree.tree.filter(f => f.type === 'blob' && /\.html$/.test(f.path) && !/node_modules|managed_components/.test(f.path)).map(f => `<option>${esc(f.path)}</option>`).join('');
-    if (want && [...$('file').options].some(o => o.value === want)) $('file').value = want;
-    pick($('file').value);
+    if (want) addFile(want);
+    pick($('file').value, before, after);
   } catch (e) { $('frames').insertAdjacentHTML('beforebegin', `<p>${esc(e.message)}</p>`); }
 };
+const addFile = f => { if (![...$('file').options].some(o => o.value === f)) $('file').add(new Option(f)); $('file').value = f; }; // a page on a branch isn't in main's list yet
 $('compare').onclick = () => openCompare();
 if (location.hash.startsWith('#compare')) openCompare(decodeURIComponent(location.hash.split('=')[1] || '')); // a link straight to one page's comparison
 $('file').onchange = () => pick($('file').value); $('before').onchange = show; $('after').onchange = show; $('split').oninput = split; $('close').onclick = () => $('cmp').close();
