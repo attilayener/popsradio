@@ -31,7 +31,6 @@ object Sounds {
     const val CHIRP_TO_HZ = 2_400.0
     const val BUZZ_HZ = 150.0
     const val ROGER_HZ = 1_000.0
-    const val TICK_HZ = 2_500.0
     private const val FADE_MS = 4
 
     /** Squelch chirp: a quick rising sweep, 100 ms. */
@@ -81,11 +80,17 @@ object Sounds {
         return join(beep, silence(20), tail)
     }
 
-    /** Tick: a 40 ms bright click that dies away, for each Channel the wheel moves. */
-    fun tick(): ShortArray = render(DoubleArray(samples(40)) { i ->
-        val t = i.toDouble() / RATE
-        0.9 * sin(2 * PI * TICK_HZ * t) * exp(-t / 0.006)
-    })
+    /**
+     * Tick: a mechanical click for each Channel the wheel moves, like a detent. A burst
+     * of noise that's over in about 3 ms, so it has no pitch, padded to 40 ms.
+     */
+    fun tick(): ShortArray {
+        val rnd = Random(3)
+        return render(DoubleArray(samples(40)) { i ->
+            val t = i.toDouble() / RATE
+            (rnd.nextDouble() * 2 - 1) * exp(-t / 0.0008)
+        }, fadeMs = 0.25)
+    }
 
     /** Samples as signed 16-bit little-endian bytes, for an AudioTrack or a Frame. */
     fun toBytes(s: ShortArray): ByteArray = PreRollBuffer.toLittleEndian(s, s.size)
@@ -102,8 +107,8 @@ object Sounds {
     }
 
     /** -1..1 to 16-bit, with short raised-cosine fades so nothing clicks. */
-    private fun render(x: DoubleArray): ShortArray {
-        val fade = samples(FADE_MS)
+    private fun render(x: DoubleArray, fadeMs: Double = FADE_MS.toDouble()): ShortArray {
+        val fade = (RATE * fadeMs / 1000).toInt()
         return ShortArray(x.size) { i ->
             val edge = minOf(i, x.size - 1 - i)
             val gain = if (edge >= fade) 1.0 else 0.5 - 0.5 * cos(PI * edge / fade)

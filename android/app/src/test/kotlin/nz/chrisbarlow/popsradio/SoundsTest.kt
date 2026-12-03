@@ -77,11 +77,13 @@ class SoundsTest {
         assertTrue("the tail is heard", rms(s, tail, tail + 40) > 500)
     }
 
-    @Test fun theTickIsAShortBrightClickThatDiesAway() {
+    @Test fun theTickIsAClickNotABeep() {
         val s = Sounds.tick()
         assertTrue("short: ${ms(s)} ms", ms(s) <= 50)
-        assertTrue("bright", share(s, Sounds.TICK_HZ, 0, 20) > 0.3)
-        assertTrue("dies away", rms(s, 30, ms(s)) < rms(s, 0, 15) / 4)
+        assertTrue("all over in a few ms", rms(s, 8, ms(s)) < rms(s, 0, 4) / 20)
+        // A beep puts its power in one pitch; a click spreads it across many.
+        for (f in listOf(500.0, 1_000.0, 2_000.0, 2_500.0, 3_000.0, 4_000.0))
+            assertTrue("no pitch at $f Hz", share(s, f, 0, 8) < 0.3)
     }
 
     @Test fun pcmBytesAreLittleEndian() {
