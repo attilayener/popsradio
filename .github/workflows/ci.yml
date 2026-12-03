@@ -40,13 +40,14 @@ jobs:
 
       - run: npm ci
 
-      - run: npm run typecheck
-
+      # Before the typecheck: `wrangler types` reads .dev.vars to put TEST_TOKEN in Env.
       - name: Throwaway test token
         run: |
           token=$(openssl rand -hex 24)
           echo "::add-mask::$token"
           echo "TEST_TOKEN=$token" > .dev.vars
+
+      - run: npm run typecheck
 
       - name: Start wrangler dev
         run: |
