@@ -4,16 +4,11 @@
 //   node test/smoke.mjs                          # against `wrangler dev` on :8787
 //   BASE=https://<worker>.workers.dev node test/smoke.mjs
 //
-// The token comes from $TOKEN, or TEST_TOKEN in .dev.vars.
+// The token comes from $TOKEN, or TEST_TOKEN in .dev.vars. The test Radio it
+// uses is in radio.mjs, shared with the laptop tools.
 
-import { readFileSync } from "node:fs";
-import { writeHeader, readHeader } from "../src/frame.ts";
+import { radio, frame, writeHeader, readHeader, BASE, TOKEN, sleep, hex } from "./radio.mjs";
 
-const BASE = (process.env.BASE ?? "http://127.0.0.1:8787").replace(/\/$/, "");
-const WS_BASE = BASE.replace(/^http/, "ws");
-const TOKEN =
-  process.env.TOKEN ??
-  readFileSync(new URL("../.dev.vars", import.meta.url), "utf8").match(/^TEST_TOKEN=(.*)$/m)?.[1];
 const RUN = Math.random().toString(36).slice(2, 8); // fresh channels each run
 
 let passed = 0;
@@ -21,42 +16,6 @@ let failed = 0;
 function check(ok, what) {
   ok ? passed++ : failed++;
   console.log(`${ok ? "  ok  " : "  FAIL"} ${what}`);
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join(" ");
-
-/** A test radio: connects and records everything it receives. */
-function radio(channel, name, token = TOKEN) {
-  const url = `${WS_BASE}/channel/${channel}/ws?token=${encodeURIComponent(token)}&name=${encodeURIComponent(name)}`;
-  const ws = new WebSocket(url);
-  ws.binaryType = "arraybuffer";
-  const r = { ws, name, got: [], frames: [] };
-  ws.addEventListener("message", (e) => {
-    if (typeof e.data === "string") r.got.push(JSON.parse(e.data));
-    else r.frames.push(e.data);
-  });
-  r.opened = new Promise((ok) => {
-    ws.addEventListener("open", () => ok(true));
-    ws.addEventListener("error", () => ok(false));
-    ws.addEventListener("close", () => ok(false));
-  });
-  r.send = (m) => ws.send(typeof m === "string" ? m : JSON.stringify(m));
-  r.waitFor = async (pred, ms = 3000) => {
-    for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) {
-      const hit = r.got.find(pred);
-      if (hit) return hit;
-    }
-    return null;
-  };
-  r.close = () => new Promise((ok) => (ws.readyState === 3 ? ok() : (ws.addEventListener("close", ok), ws.close())));
-  return r;
-}
-
-function frame(sender, spurt, seq, payloadBytes = 640) {
-  const f = new Uint8Array(8 + payloadBytes);
-  f.set(writeHeader({ codec: 0, sender, spurt, seq }));
-  for (let i = 8; i < f.length; i++) f[i] = (seq * 7 + i) & 0xff; // recognisable audio bytes
-  return f;
 }
 
 console.log(`Channel service checks against ${BASE}\n`);
@@ -77,7 +36,7 @@ check((await get(`/channel/Bad_Name/ws?token=${TOKEN}&name=Pop`)) === 400, "bad 
 check((await get(`/channel/fam/ws?token=${TOKEN}&name=`)) === 400, "empty name is 400");
 check((await get(`/channel/fam/ws?token=${TOKEN}&name=${"x".repeat(33)}`)) === 400, "33-character name is 400");
 check((await get(`/channel/fam/ws?token=${TOKEN}&name=Pop`)) === 426, "a plain request (not a WebSocket) is 426");
-check(!(await radio(`t-${RUN}`, "Nope", "wrong").opened), "a WebSocket with the wrong token doesn't open");
+check(!(await radio(`t-${RUN}`, "Nope", { token: "wrong" }).opened), "a WebSocket with the wrong token doesn't open");
 
 console.log("\nJoining and presence");
 const ch = `t-${RUN}`;
