@@ -10,6 +10,7 @@
 import { Radio } from "./talk-radio.js";
 import { createPlayer } from "./talk-player.js";
 import { openMic } from "./talk-mic.js";
+import { TurnCollector, transcribe } from "./talk-transcript.js";
 
 const DEFAULT_BASE = "https://pops-api.chrisbarlow.nz";
 const params = new URLSearchParams(location.search);
@@ -26,6 +27,43 @@ let audio = null; // { ctx, player }, made on the Join tap: browsers need a tap 
 let stats = null;
 let mic = null; // the microphone, opened on the Join tap; null means listen only
 let micProblem = "";
+
+// Transcripts (#52): off unless this listener turns them on, and never remembered,
+// so nobody's voice goes to transcription without a listener asking.
+let collector = null;
+
+/** The Radio's sink: the player, and the Transcript collector while the switch is on. */
+const sink = {
+  frame(f) {
+    audio?.player.frame(f);
+    collector?.frame(f);
+  },
+  end(who) {
+    audio?.player.end(who);
+    if (who == null || !collector) return; // a dropped connection isn't a finished Turn
+    const turn = collector.end(who);
+    if (turn) showTranscript(turn);
+  },
+};
+
+async function showTranscript(turn) {
+  const li = document.createElement("li");
+  const who = document.createElement("span");
+  who.className = "who";
+  who.textContent = radio?.members.get(turn.sender) ?? "Someone";
+  const said = document.createElement("span");
+  said.className = "pending";
+  said.textContent = `… (${turn.seconds.toFixed(1)} s)`;
+  li.append(who, said);
+  $("transcripts").append(li);
+  try {
+    const text = await transcribe(base, store.get("token"), turn.wav);
+    said.textContent = text || "(nothing heard)";
+    said.className = "";
+  } catch (e) {
+    said.textContent = `(no Transcript: ${e.message})`;
+  }
+}
 
 /** Called inside the Join tap, so the browser lets audio start. */
 function startAudio() {
@@ -72,7 +110,7 @@ function join() {
   $("radio").hidden = false;
   const name = store.get("name"), channel = store.get("channel"), token = store.get("token");
   $("where").textContent = `#${channel} as ${name}`;
-  radio = new Radio({ base, token, channel, name, source: mic, sink: audio?.player, onChange: render });
+  radio = new Radio({ base, token, channel, name, source: mic, sink, onChange: render });
   radio.start();
 }
 
@@ -107,7 +145,8 @@ talk.addEventListener("pointerup", up);
 talk.addEventListener("pointercancel", up);
 talk.addEventListener("lostpointercapture", up);
 talk.addEventListener("contextmenu", (e) => e.preventDefault());
-const typing = () => ["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName);
+// Typing in a text field; the Transcripts checkbox is not typing, so space still talks.
+const typing = () => { const el = document.activeElement; return el?.tagName === "TEXTAREA" || (el?.tagName === "INPUT" && el.type !== "checkbox"); };
 addEventListener("keydown", (e) => {
   if (e.code !== "Space" || typing() || $("radio").hidden) return;
   e.preventDefault();
@@ -135,6 +174,10 @@ $("setup").addEventListener("submit", async (e) => {
 });
 // If the browser suspended audio anyway (some phones do), the next tap resumes it.
 addEventListener("pointerdown", () => { if (audio?.ctx.state === "suspended") audio.ctx.resume(); });
+$("show-transcripts").addEventListener("change", (e) => {
+  collector = e.target.checked ? new TurnCollector() : null;
+  $("transcripts").hidden = !e.target.checked;
+});
 $("change").addEventListener("click", (e) => { e.preventDefault(); showSetup(); });
 
 showSetup();

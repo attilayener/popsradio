@@ -13,6 +13,9 @@
   "durable_objects": {
     "bindings": [{ "name": "CHANNEL", "class_name": "Channel" }]
   },
+  // Workers AI, for /transcribe (#52). It runs on Cloudflare even under
+  // `wrangler dev`, so local checks make real, small, calls.
+  "ai": { "binding": "AI" },
   // Free-plan Durable Objects must be SQLite-backed.
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Channel"] }]
   // TEST_TOKEN is a secret: `wrangler secret put TEST_TOKEN` for the deployed

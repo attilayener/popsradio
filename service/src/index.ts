@@ -2,6 +2,9 @@
 // The Worker checks the request and hands the WebSocket to the channel's
 // Durable Object, one per channel.
 
+import { tokenOk } from "./token";
+import { transcribe } from "./transcribe";
+
 export { Channel } from "./channel";
 
 const CHANNEL_RE = /^[a-z0-9-]{1,32}$/;
@@ -13,10 +16,11 @@ export default {
     if (url.pathname === "/") {
       return new Response("Pop's Radio channel service, protocol v0.1\n");
     }
+    if (url.pathname === "/transcribe") return transcribe(request, env, url);
     const m = PATH_RE.exec(url.pathname);
     if (!m) return new Response("Not found\n", { status: 404 });
 
-    if (!env.TEST_TOKEN || !(await sameText(url.searchParams.get("token") ?? "", env.TEST_TOKEN))) {
+    if (!(await tokenOk(url.searchParams.get("token"), env))) {
       return new Response("Unauthorised\n", { status: 401 });
     }
     const channel = m[1];
@@ -37,14 +41,4 @@ export default {
 function validName(name: string): boolean {
   const chars = [...name];
   return chars.length >= 1 && chars.length <= 32 && !/[\u0000-\u001f\u007f]/.test(name);
-}
-
-/** Constant-time comparison, so the token can't be guessed from timing. */
-async function sameText(a: string, b: string): Promise<boolean> {
-  const enc = new TextEncoder();
-  const [ha, hb] = await Promise.all([
-    crypto.subtle.digest("SHA-256", enc.encode(a)),
-    crypto.subtle.digest("SHA-256", enc.encode(b)),
-  ]);
-  return crypto.subtle.timingSafeEqual(ha, hb);
 }
