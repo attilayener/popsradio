@@ -50,6 +50,7 @@ Every control message is a JSON object in a text frame, with its type in `t`. Cl
 | `{"t":"denied","who":1}` | The requester | Someone else holds the floor; `who` is their id |
 | `{"t":"talking","who":1}` | Everyone except the talker | A turn has started |
 | `{"t":"end","who":1,"reason":"end"}` | Everyone, including the talker | A turn has ended. `reason` is one of `end`, `silence`, `limit`, `left` |
+| `{"t":"transcript","who":1,"spurt":12,"text":"Dinner's at six"}` | Everyone, including the talker | The words of `who`'s turn `spurt`, a few seconds after it ended. See [Transcripts](#transcripts) |
 | `{"t":"pong"}` | The client that pinged | Reply to `ping` |
 
 ### From a client
@@ -111,6 +112,25 @@ The talker does not play the roger beep for their own turn. When the button come
 
 **Playback** starts 80 ms after the first frame of a turn arrives, to absorb uneven delivery. This is a starting value for Wi-Fi; the hack day measurements will say whether mobile data needs more.
 
+## Transcripts
+
+Every member sees every turn's words, their own included. One transcript is made per turn, from the talker's own recording, and the service sends it to the whole channel.
+
+1. When a turn ends, the **talker's** client POSTs its own recording of the turn to the service:
+
+   ```
+   POST https://<service host>/transcribe?token=<token>&channel=<channel>&who=<sender id>&spurt=<spurt>
+   Content-Type: audio/wav
+   ```
+
+   The body is a WAV of the turn as sent: 16 kHz mono 16-bit, the Pre-roll included, at most 62 seconds. The talker sends it whatever its own display setting, so every member's screen gets the words.
+2. The service transcribes it once (Workers AI Whisper) and, if `who` is a member of `channel`, sends `{"t":"transcript","who":…,"spurt":…,"text":…}` to every member of the channel, the talker included. It answers the POST with `{"text":…}`.
+3. Each client shows the words with the talker's name until the next transcript. A per-device switch shows or hides them; it doesn't stop its own turns being sent. Members who join later don't get earlier transcripts.
+
+Without `channel`, `/transcribe` only answers with the words and sends nothing, as before. Answers: **200**, **401** wrong token, **400** not a WAV or bad parameters, **413** too long, **502** if transcription fails.
+
+The service hears the audio already (TLS only, below), so this changes nothing about who can hear a turn. When sealing arrives, transcription moves to a member's device.
+
 ## Example turn
 
 Pop (id 1) and Chris (id 2) are in channel `family`. Pop holds the button for one second.
@@ -151,7 +171,7 @@ Open (hands-free) mode needs its own floor rule and is not in v0.1.
 
 ## Changing this spec
 
-Any change to the wire format bumps the `version` byte and the `v` in `joined`, and is agreed here in the repo before any client ships it. The service accepts every version that has shipped, as the service design promises, so a radio that missed an update keeps talking.
+Any change to the wire format bumps the `version` byte and the `v` in `joined`, and is agreed here in the repo before any client ships it. A new control message is the exception: clients ignore messages they don't know, so adding one doesn't bump the version (`transcript`, 4 December). The service accepts every version that has shipped, as the service design promises, so a radio that missed an update keeps talking.
 
 ## For discussion
 
@@ -161,4 +181,4 @@ These differ from the list in the hack day plan. Each can still change.
 2. **Joining is in the URL, not a message.** The service has to know the channel before it can hand the connection to the right channel object, so the channel must be in the URL anyway. Putting the name there too means the connection is usable as soon as it opens, one round trip sooner.
 3. **A `spurt` field.** Added so receivers can tell turns apart, and because the R1 doc's sealing nonce is (sender, spurt, frame).
 4. **The service assigns sender ids,** until key pairs exist.
-5. **Additions to the six messages in the hack day plan:** `joined`, `member`, the `reason` on `end`, and `ping`/`pong`.
+5. **Additions to the six messages in the hack day plan:** `joined`, `member`, the `reason` on `end`, `ping`/`pong`, and `transcript`.

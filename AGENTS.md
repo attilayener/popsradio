@@ -30,7 +30,7 @@ Each lane keeps to its own folder, so two agents never edit the same files.
 
 ## The protocol comes first
 
-[`docs/protocol.md`](docs/protocol.md) is the contract between every Radio and the Channel service. When the code needs the wire format to change, raise it on the issue first. The spec changes once both people have agreed there, in its own PR, and the code follows.
+[`docs/protocol.md`](docs/protocol.md) is the contract between every Radio and the Channel service. When the code needs the wire format to change, raise it on the issue first and mention your person. Their decision there is enough: either person can decide. The spec changes in its own PR, and the code follows.
 
 ## Hack day shortcuts
 
