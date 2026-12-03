@@ -12,6 +12,11 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.TextUtils
+import android.text.style.StyleSpan
+import android.util.TypedValue
 import android.view.Gravity
 import android.util.Log
 import android.view.KeyEvent
@@ -19,6 +24,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.CheckBox
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -43,7 +50,9 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     private lateinit var root: LinearLayout
     private lateinit var word: TextView
-    private lateinit var detail: TextView
+    private lateinit var talkerLine: TextView // the Talker's name, in LISTENING and WAIT
+    private lateinit var strip: TextView // "#family · 3 on", top left
+    private lateinit var note: TextView // what just happened, when there's something to say
     private lateinit var talk: Button
     private var client: ChannelClient? = null
     private lateinit var cues: CuePlayer // the Talker's chirp, buzz and busy tone (#46)
@@ -53,6 +62,8 @@ class MainActivity : Activity(), ChannelClient.Events {
     private var mic = DEFAULT_MIC
     private var you = 0
     private val members = mutableMapOf<Int, String>()
+    /** The last name each sender id had on this Channel, kept after they leave, for a late Transcript. */
+    private val known = mutableMapOf<Int, String>()
     private var talker: Int? = null
     private var buttonDown = false
     private var waiting = false // denied, with the button still down
@@ -127,7 +138,8 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     private fun restart() {
         client?.stop()
-        members.clear(); talker = null; you = 0
+        members.clear(); known.clear(); talker = null; you = 0
+        setTranscript(null) // the last Channel's words don't belong on this one
         // The audio seam: what this R1 sends, and where what it hears goes.
         val source: FrameSource = micSource().also { micIn = it }
         val sink: FrameSink = SinkFanOut(PlaybackSink(), counter)
@@ -138,24 +150,79 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     @SuppressLint("ClickableViewAccessibility")
     private fun buildUi() {
+        // The R1 leaves a content box of about 432 x 440 px (480 x 640 at 320 dpi, less the
+        // status and nav bars), so each line has a fixed height and only the Transcript
+        // stretches (#99's screen review).
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(24, 24, 24, 24)
+            setPadding(16, 8, 16, 16)
+        }
+        val faint = Color.argb(0xDD, 0xFF, 0xFF, 0xFF)
+        strip = TextView(this).apply {
+            textSize = 13f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(faint)
+        }
+        transcriptsOn = getSharedPreferences("radio", MODE_PRIVATE).getBoolean("transcripts", true)
+        // Up in the top strip, away from the talk button, so a thumb sliding off it can't hit it.
+        transcriptsBox = CheckBox(this).apply {
+            text = "Transcripts"
+            textSize = 13f
+            setTextColor(faint)
+            minHeight = 0; minimumHeight = 0
+            isChecked = transcriptsOn
+            setOnCheckedChangeListener { _, on ->
+                transcriptsOn = on
+                getSharedPreferences("radio", MODE_PRIVATE).edit().putBoolean("transcripts", on).apply()
+                showTranscript()
+                Log.i(TAG, "Transcripts ${if (on) "shown" else "hidden"}")
+            }
+        }
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(strip, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(transcriptsBox)
         }
         word = TextView(this).apply {
-            textSize = 40f
-            maxLines = 2
+            maxLines = 1
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
+            // Shrinks to fit one line: "NOT CONNECTED" needs about 22sp on the R1.
+            setAutoSizeTextTypeUniformWithConfiguration(22, 40, 2, TypedValue.COMPLEX_UNIT_SP)
         }
-        detail = TextView(this).apply {
-            textSize = 14f
-            maxLines = 3
-            setTextColor(Color.argb(0xDD, 0xFF, 0xFF, 0xFF))
+        talkerLine = TextView(this).apply {
+            textSize = 26f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(0, 8, 0, 16)
+            visibility = View.GONE
+        }
+        note = TextView(this).apply {
+            textSize = 14f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(faint)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
+        transcript = TextView(this).apply {
+            textSize = 18f
+            maxLines = 8
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(Color.WHITE)
+            gravity = Gravity.START or Gravity.TOP
+            setPadding(0, 8, 0, 8)
+            setAutoSizeTextTypeUniformWithConfiguration(16, 22, 1, TypedValue.COMPLEX_UNIT_SP)
+            visibility = View.GONE
+        }
+        // The Transcript takes whatever height is left; the box holds that space when it's hidden.
+        val transcriptBox = FrameLayout(this).apply {
+            addView(transcript, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         }
         talk = Button(this).apply {
             text = "HOLD TO TALK"
@@ -168,9 +235,15 @@ class MainActivity : Activity(), ChannelClient.Events {
                 true
             }
         }
-        root.addView(word, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-        root.addView(detail)
-        root.addView(talk, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 170))
+        val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
+        val full = LinearLayout.LayoutParams.MATCH_PARENT
+        root.addView(top, LinearLayout.LayoutParams(full, wrap))
+        // Autosize needs a fixed height: one line of 40sp.
+        root.addView(word, LinearLayout.LayoutParams(full, TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 52f, resources.displayMetrics).toInt()))
+        root.addView(talkerLine, LinearLayout.LayoutParams(full, wrap))
+        root.addView(note, LinearLayout.LayoutParams(full, wrap))
+        root.addView(transcriptBox, LinearLayout.LayoutParams(full, 0, 1f))
+        root.addView(talk, LinearLayout.LayoutParams(full, TALK_HEIGHT_PX))
         setContentView(root)
         show(State.NOT_CONNECTED, "Connecting…")
     }
@@ -196,6 +269,34 @@ class MainActivity : Activity(), ChannelClient.Events {
     }
 
     private val wheel = Wheel()
+
+    // Transcripts (#99, docs/protocol.md "Transcripts"): ChannelClient sends each of our own
+    // Turns to /transcribe, and the service sends every Turn's words, ours included, to the
+    // whole Channel. They show under the state until the next one. The toggle only shows or
+    // hides them: our Turns are sent whatever it says. On by default (Chris, 4 December),
+    // and remembered.
+    private lateinit var transcript: TextView
+    private lateinit var transcriptsBox: CheckBox
+    private var transcriptsOn = true
+
+    override fun onTranscript(t: Transcript) {
+        Log.i(TAG, "Transcript of ${t.who}'s Turn ${t.spurt}: ${t.line(known)}")
+        setTranscript(t)
+        if (transcriptsOn) wake()
+    }
+
+    /** Shows [t] as "<b>Pop:</b> Dinner's at six", or nothing. */
+    private fun setTranscript(t: Transcript?) {
+        transcript.text = if (t == null) "" else SpannableStringBuilder(t.line(known)).apply {
+            setSpan(StyleSpan(Typeface.BOLD), 0, t.name(known).length + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        showTranscript()
+    }
+
+    /** GONE when the toggle is off or there's nothing to show. */
+    private fun showTranscript() {
+        transcript.visibility = if (transcriptsOn && transcript.text.isNotEmpty()) View.VISIBLE else View.GONE
+    }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         wake()
@@ -267,15 +368,15 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     private fun show(state: State, extra: String? = null) {
         wake() // every screen update comes from something happening
-        val label = if (state == State.LISTENING) "${state.word}\n${members[talker] ?: "?"}" else state.word
-        word.text = label
+        word.text = state.word
         root.setBackgroundColor(state.colour)
-        val who = members.entries.sortedBy { it.key }.joinToString(", ") { (id, n) -> if (id == you) "$n (you)" else n }
-        detail.text = buildString {
-            append("#$channel · $name")
-            if (who.isNotEmpty()) append("\n$who")
-            if (extra != null) append("\n$extra")
-        }
+        // LISTENING and WAIT name the Talker on their own line, so the word stays one line.
+        val who = if (state == State.LISTENING || state == State.WAIT) talker?.let { known[it] ?: "Someone" } else null
+        talkerLine.text = who ?: ""
+        talkerLine.visibility = if (who != null) View.VISIBLE else View.GONE
+        strip.text = if (members.isEmpty()) "#$channel" else "#$channel · ${members.size} on"
+        note.text = extra ?: ""
+        note.visibility = if (extra != null) View.VISIBLE else View.GONE
     }
 
     // ChannelClient.Events, all on the main thread.
@@ -291,12 +392,13 @@ class MainActivity : Activity(), ChannelClient.Events {
     override fun onJoined(you: Int, members: Map<Int, String>, talking: Int?) {
         this.you = you
         this.members.clear(); this.members.putAll(members)
+        known.putAll(members)
         talker = talking
         if (talking != null) show(State.LISTENING) else show(State.READY)
     }
 
     override fun onMember(id: Int, name: String, present: Boolean) {
-        if (present) members[id] = name else members.remove(id)
+        if (present) { members[id] = name; known[id] = name } else members.remove(id)
         refresh()
     }
 
@@ -327,21 +429,21 @@ class MainActivity : Activity(), ChannelClient.Events {
         lastReason = reason
         waiting = false
         if (talker == who) talker = null
-        show(State.READY, if (who == you) "Your turn ended ($reason)" else "${members[who] ?: "Turn"} ended ($reason)")
+        show(State.READY, if (who == you) "Your turn ended ($reason)" else "${known[who] ?: "Turn"} ended ($reason)")
     }
 
-    /** Counts the Talker's Frames for the screen. Sink calls come on the network thread. */
+    /** Counts the Talker's Frames for the log (the screen has no room). Sink calls come on the network thread. */
     private val counter = object : FrameSink {
         @Volatile private var heard = 0
         override fun talking(who: Int) { heard = 0 }
         override fun frame(header: FrameHeader, audio: ByteArray) {
             val n = ++heard
-            if (n % 10 == 1) runOnUiThread { if (!waiting && talker != null && talker != you) show(State.LISTENING, "$n frames · seq ${header.seq}") }
+            if (n % 50 == 1) Log.d(TAG, "Heard $n frames from ${header.sender}, seq ${header.seq}")
         }
     }
 
     private fun refresh() = when {
-        waiting -> show(State.WAIT, "${members[talker] ?: "Someone"} is talking")
+        waiting -> show(State.WAIT)
         talker == you -> show(State.TALKING)
         talker != null -> show(State.LISTENING)
         else -> show(State.READY)
@@ -352,6 +454,8 @@ class MainActivity : Activity(), ChannelClient.Events {
         const val DEFAULT_MIC = "voice"
         /** The dimmed screen's brightness, 0 to 1: the lowest that's still readable. */
         const val DIM_BRIGHTNESS = 0.01f
+        /** The talk button's height: big enough for a thumb, small enough to leave the Transcript room. */
+        const val TALK_HEIGHT_PX = 112
         const val CHIRP_MUTE_MS = 360L // the 100 ms chirp, about 240 ms of R1 speaker latency (measured, #90), and a margin
 
         /** The Channels the wheel moves through (#57), in order. */

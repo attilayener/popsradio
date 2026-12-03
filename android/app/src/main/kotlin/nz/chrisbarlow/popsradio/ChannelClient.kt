@@ -41,6 +41,8 @@ class ChannelClient(
         fun onDenied(who: Int)
         fun onTalking(who: Int)
         fun onEnd(who: Int, reason: String)
+        /** The words of someone's Turn, our own included (`transcript`, #99). */
+        fun onTranscript(t: Transcript)
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -52,11 +54,33 @@ class ChannelClient(
 
     private var framesSent = 0 // in this Turn, for the log
 
-    private val turn = TurnSender(source, object : TurnSender.Out {
+    // What TurnSender sends passes through [own] on its way out, which keeps our Turn for
+    // its Transcript (#99) and hands it to [transcribe] when the Turn ends.
+    private val own = OwnTurnCollector(object : TurnSender.Out {
         override fun floor() { framesSent = 0; Log.d(TAG, "→ floor"); send(JSONObject().put("t", "floor")) }
         override fun end() { Log.d(TAG, "→ end, after $framesSent Frames"); send(JSONObject().put("t", "end")) }
         override fun frame(bytes: ByteArray) { framesSent++; socket?.send(bytes.toByteString()) }
-    })
+    }) { transcribe(it) }
+
+    private val turn = TurnSender(source, own)
+
+    /**
+     * Our Turn ended: POST it to /transcribe on its own thread, whatever the screen's
+     * Transcripts setting. The service sends its words back to everyone as `transcript`
+     * (docs/protocol.md "Transcripts").
+     */
+    private fun transcribe(t: OwnTurnCollector.Turn) {
+        // TEMPORARY(hack day): the shared test token, as on the Channel route.
+        val url = Transcriber.url(baseUrl, token, channel, t.who, t.spurt)
+        Thread {
+            try {
+                val words = Transcriber.post(url, t.wav)
+                Log.i(TAG, "Transcribed our Turn ${t.spurt} (${"%.1f".format(t.seconds)} s): $words")
+            } catch (e: Exception) {
+                Log.w(TAG, "Transcribing our Turn ${t.spurt} failed: ${e.message}")
+            }
+        }.start()
+    }
 
     val connected get() = you != 0
 
@@ -69,6 +93,7 @@ class ChannelClient(
     fun stop() {
         running = false
         turn.reset()
+        own.reset()
         source.close()
         sink.close()
         main.removeCallbacksAndMessages(null)
@@ -105,6 +130,7 @@ class ChannelClient(
 
     private fun scheduleReconnect(why: String) {
         turn.reset()
+        own.reset()
         sink.stop()
         main.removeCallbacks(frameTick)
         socket = null
@@ -203,8 +229,12 @@ class ChannelClient(
                 events.onDenied(m.optInt("who"))
             }
             "talking" -> events.onTalking(m.optInt("who"))
+            "transcript" -> Transcript.from(m)?.let { events.onTranscript(it) }
             "end" -> {
-                if (m.optInt("who") == you) turn.endedByService()
+                if (m.optInt("who") == you) {
+                    turn.endedByService()
+                    own.ended() // ended by the service; after our own `end` nothing is left
+                }
                 events.onEnd(m.optInt("who"), m.optString("reason"))
             }
             else -> Unit // unknown types are ignored, so later versions can add them
