@@ -100,7 +100,8 @@ It is not an emergency alarm. In an emergency, call 111.
 | [Walkie-Talkie Service Design](docs/Walkie-Talkie%20Service%20Design.md) | The locked design: serverless service, updates, shared code, family app, lifetime costs, the guarantee and the roadmap |
 | [R1 Flashing Runbook](docs/R1%20Flashing%20Runbook.md) | Step by step from stock R1 to rooted LineageOS on a Linux laptop: backup, unlock, flashing, Magisk, the side button as push-to-talk and a home screen. Done on both R1s, with what went wrong and the fixes |
 | [R1 Zello Smoke Test](docs/R1%20Zello%20Smoke%20Test.md) | The hack-day fallback (not our app), and it works: both R1s talk over Wi-Fi through Zello, with the side button as the talk button, about 0.5 s delay |
-| [Protocol](docs/protocol.md) | The walkie-talkie protocol spec, v0.1 draft: the WebSocket messages and the audio frame shared by R1s, ESP32 radios and phones |
+| [Overline](docs/protocol.md) | The protocol spec, as an Internet-Draft in kramdown-rfc: the WebSocket messages and the audio frame shared by R1s, ESP32 radios and phones |
+| [Client behaviour](docs/client-behaviour.md) | What every Radio shows and plays: states, sounds, colours, Transcripts and the Private chip. Not part of the wire spec |
 | [Hack Day Action Plan](docs/Hack%20Day%20Action%20Plan.md) | Getting the two R1s talking at the 4 December hack day: what to do beforehand, and how to spend the day |
 | [Walkie talkie without central relay](reports/Walkie%20talkie%20without%20central%20relay.md) | Research on running without a central relay, and the recommendation adopted |
 | [NZ addressable market and opportunities](reports/NZ%20addressable%20market%20and%20opportunities.md) | Research on the size of the New Zealand market, for families and for rest homes, hospitals and other organisations, by category and region |

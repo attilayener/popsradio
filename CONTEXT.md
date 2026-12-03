@@ -61,3 +61,7 @@ _Avoid_: admin, dashboard, console
 **Channel service**:
 The Cloudflare Worker and its one Durable Object per Channel, which runs the Floor and passes Frames between Members.
 _Avoid_: server, backend, relay, gateway
+
+**Overline**:
+The open push-to-talk radio protocol between every Radio and the Channel service: its wire only, specified in `docs/protocol.md`. Code and app names stay popsradio.
+_Avoid_: walkie-talkie protocol, protocol v0.1
