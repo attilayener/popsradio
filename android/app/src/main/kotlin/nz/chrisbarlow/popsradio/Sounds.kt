@@ -13,7 +13,7 @@ import kotlin.random.Random
  *
  * | Moment                               | Sound                       |
  * |--------------------------------------|-----------------------------|
- * | `granted`                            | [chirp] (a burst of static) |
+ * | `granted`                            | [chirp] (muffled static)    |
  * | Button down with no connection       | [buzz]                      |
  * | `denied`                             | [busy]                      |
  * | First Frame of someone else's Turn   | [kerchunk], then speech     |
@@ -31,20 +31,28 @@ object Sounds {
     private const val FADE_MS = 4
 
     /**
-     * Squelch chirp: a short burst of walkie-talkie static, 100 ms. White noise kept to
-     * the voice band (about 300 Hz to 3.4 kHz, like a radio's speaker) with a little
-     * crackle in its loudness, so it sounds like a radio keying up, not a whistle.
+     * Squelch chirp: a short, muffled burst of walkie-talkie static, 100 ms. White noise
+     * through a 300 Hz high-pass and two 1.2 kHz low-passes, so it's soft rather than
+     * hissy, with a little crackle in its loudness. It fades in over 15 ms and out over
+     * 40 ms, like a squelch opening and closing, so it has no hard edge.
      */
     fun chirp(): ShortArray {
         val rnd = Random(4)
-        val hp = onePole(300.0); val lp = onePole(3_400.0)
-        var low = 0.0; var band = 0.0; var crackle = 1.0
-        val x = DoubleArray(samples(100)) { i ->
+        val hp = onePole(300.0); val lp = onePole(1_200.0)
+        var low = 0.0; var lp1 = 0.0; var lp2 = 0.0; var crackle = 1.0
+        val n = samples(100); val attack = samples(15); val release = samples(40)
+        val x = DoubleArray(n) { i ->
             val white = rnd.nextDouble() * 2 - 1
-            low += hp * (white - low)            // what's below 300 Hz, taken off next
-            band += lp * ((white - low) - band)  // then smoothed above 3.4 kHz
+            low += hp * (white - low)          // what's below 300 Hz, taken off next
+            lp1 += lp * ((white - low) - lp1)  // then the treble, twice over
+            lp2 += lp * (lp1 - lp2)
             if (i % samples(5) == 0) crackle = 0.75 + 0.25 * rnd.nextDouble()
-            band * crackle
+            val edge = when {
+                i < attack -> 0.5 - 0.5 * cos(PI * i / attack)
+                i > n - release -> 0.5 - 0.5 * cos(PI * (n - i) / release)
+                else -> 1.0
+            }
+            lp2 * crackle * edge
         }
         // Static sounds far louder than a tone at the same level: peak at 0.28 of the rest (-11 dB).
         val loudest = x.maxOf { kotlin.math.abs(it) }
