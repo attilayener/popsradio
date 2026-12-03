@@ -1,4 +1,5 @@
-// One Durable Object per channel: presence, the floor, and audio fan-out,
+// One Durable Object per channel: presence, the floor, audio fan-out and
+// Transcripts (/transcribe hands it the words; it never reads audio),
 // as protocol v0.1 (docs/protocol.md) sets out.
 //
 // It uses hibernating WebSockets, so an idle channel costs nothing, and an
@@ -120,6 +121,16 @@ export class Channel extends DurableObject<Env> {
       default:
         return; // unknown types are ignored, so later versions can add them
     }
+  }
+
+  /**
+   * A Turn's words, from /transcribe (#104): sent to every Member, the Talker
+   * included, if `who` is here. True if it was sent.
+   */
+  async transcript(who: number, spurt: number, text: string): Promise<boolean> {
+    if (!this.socketOf(who)) return false;
+    this.broadcast({ t: "transcript", who, spurt, text });
+    return true;
   }
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {

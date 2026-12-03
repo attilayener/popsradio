@@ -7,6 +7,8 @@
 //   denied()   throw the Pre-roll away
 //   release()  the talk button came up: end, or wait for the answer to floor
 //   ended()    the service ended our Turn (silence, limit)
+//
+// sent holds the audio of every Frame this Turn sent, in seq order, for its Transcript.
 
 import { writeFrame } from "./talk-wire.js";
 
@@ -19,6 +21,7 @@ export class Turn {
     this.state = "idle"; // idle | asking | talking | released (asked, button up) | done
     this.seq = 0;
     this.preroll = [];
+    this.sent = [];
     this.wasEarlyRelease = false;
   }
 
@@ -26,6 +29,7 @@ export class Turn {
     this.spurt = (this.spurt + 1) & 0xffff; // one more each time we send floor
     this.seq = 0;
     this.preroll = [];
+    this.sent = [];
     this.wasEarlyRelease = false;
     this.state = "asking";
     return [{ t: "floor" }];
@@ -83,6 +87,7 @@ export class Turn {
   }
 
   #out(pcm) {
+    this.sent.push(pcm);
     return writeFrame({ sender: this.sender, spurt: this.spurt, seq: this.seq++ }, pcm);
   }
 }

@@ -1,14 +1,24 @@
-// POST /transcribe?token=<token>: one Turn as a WAV in, {"text": …} out, from
-// Workers AI Whisper (#52). A separate route from the Channel's Durable Object,
-// which never reads audio. Only a listening page asks, with its Transcripts switch
-// on, so end-to-end sealing can come later without changing the Channel.
+// POST /transcribe?token=<token>[&channel=<channel>&who=<id>&spurt=<spurt>]: one
+// Turn as a WAV in, {"text": …} out, from Workers AI Whisper (#52). A separate
+// route from the Channel's Durable Object, which never reads audio.
+//
+// With channel, who and spurt (protocol, "Transcripts", #104) the Talker sends its
+// own Turn, and if `who` is a Member of that Channel, its Durable Object sends
+// {"t":"transcript","who","spurt","text"} to every Member, the Talker included.
+// Without channel it only answers, as before.
 //
 //   curl -X POST --data-binary @turn.wav -H 'Content-Type: audio/wav' \
-//        'http://127.0.0.1:8787/transcribe?token=<token>'
+//        'http://127.0.0.1:8787/transcribe?token=<token>&channel=family&who=1&spurt=12'
 //
-// Answers: 200 {"text": …}, 401 wrong token, 400 not a WAV, 413 over 62 s of
-// codec 0 audio, 405 not POST, 502 if Whisper fails. CORS lets the site call it.
+// Answers: 200 {"text": …}, 401 wrong token, 400 not a WAV or a bad channel, who
+// or spurt, 413 over 62 s of codec 0 audio, 405 not POST, 502 if Whisper fails.
+// CORS lets the site call it.
+//
+// FAKE_TRANSCRIPT, a var for `wrangler dev --local` only (which has no Workers AI):
+// when set, it is the words of every Turn and Whisper isn't called. Never set it in
+// wrangler.jsonc or on the deployed service.
 
+import { transcriptTarget } from "./params";
 import { tokenOk } from "./token";
 
 const MODEL = "@cf/openai/whisper-large-v3-turbo";
@@ -41,6 +51,9 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
   if (request.method !== "POST") return json({ error: "POST a WAV" }, 405, request);
   if (!(await tokenOk(url.searchParams.get("token"), env))) return json({ error: "Unauthorised" }, 401, request);
 
+  const target = transcriptTarget(url.searchParams);
+  if (target === "bad") return json({ error: "Bad channel, who or spurt" }, 400, request);
+
   const length = Number(request.headers.get("Content-Length") ?? 0);
   if (length > MAX_BYTES) return json({ error: `Over ${MAX_SECONDS} s of audio` }, 413, request);
   const body = new Uint8Array(await request.arrayBuffer());
@@ -48,13 +61,29 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
   const tag = (at: number) => String.fromCharCode(...body.subarray(at, at + 4));
   if (body.byteLength < 44 || tag(0) !== "RIFF" || tag(8) !== "WAVE") return json({ error: "Not a WAV" }, 400, request);
 
+  let text: string;
   try {
-    const result = await env.AI.run(MODEL, { audio: toBase64(body) });
-    return json({ text: (result.text ?? "").trim() }, 200, request);
+    text = await words(body, env);
   } catch (e) {
     console.error("transcribe failed", e);
     return json({ error: "Transcription failed" }, 502, request);
   }
+  if (target) {
+    try {
+      await env.CHANNEL.get(env.CHANNEL.idFromName(target.channel)).transcript(target.who, target.spurt, text);
+    } catch (e) {
+      console.error("transcript not sent", e); // the Talker still gets its words
+    }
+  }
+  return json({ text }, 200, request);
+}
+
+/** The Turn's words: Whisper's, or FAKE_TRANSCRIPT's under `wrangler dev --local`. */
+async function words(wav: Uint8Array, env: Env): Promise<string> {
+  const fake = (env as Env & { FAKE_TRANSCRIPT?: string }).FAKE_TRANSCRIPT;
+  if (fake !== undefined) return fake;
+  const result = await env.AI.run(MODEL, { audio: toBase64(wav) });
+  return (result.text ?? "").trim();
 }
 
 function toBase64(bytes: Uint8Array): string {

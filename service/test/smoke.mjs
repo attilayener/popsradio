@@ -15,6 +15,7 @@
 //   STALE_MS=3000 npm test
 
 import { radio as testRadio, frame, writeHeader, readHeader, BASE, TOKEN, sleep, hex } from "./radio.mjs";
+import { wav } from "./recorder.mjs";
 
 const STALE_MS = Number(process.env.STALE_MS ?? 75_000);
 // Every Member here pings well inside STALE_MS, as a Radio does, unless it's told not to.
@@ -145,6 +146,47 @@ check(opened.every(Boolean), "the channel takes ten members");
 check(!(await radio(ch, "Eleventh").opened), "an eleventh member is refused (409)");
 
 for (const r of [chris, pop2, ...crowd]) await r.close();
+
+// Under `wrangler dev --local` there's no Workers AI: run it with --var FAKE_TRANSCRIPT:<words>
+// (CI does), so /transcribe answers those words instead of calling Whisper.
+console.log("\nTranscripts (POST /transcribe with channel, who and spurt)");
+const tch = `x-${RUN}`;
+const ann = radio(tch, "Ann");
+await ann.opened;
+const annJoined = await ann.waitFor((m) => m.t === "joined");
+const bob = radio(tch, "Bob");
+await bob.opened;
+await bob.waitFor((m) => m.t === "joined");
+const elsewhere = radio(`y-${RUN}`, "Elsewhere");
+await elsewhere.opened;
+await elsewhere.waitFor((m) => m.t === "joined");
+const turnWav = wav(new Int16Array(16000)); // a second of silence
+const transcribe = (query, token = TOKEN) =>
+  fetch(`${BASE}/transcribe?token=${encodeURIComponent(token)}&${query}`, { method: "POST", body: turnWav, headers: { "Content-Type": "audio/wav" } });
+const said = await transcribe(`channel=${tch}&who=${annJoined?.you}&spurt=7`);
+const saidText = said.status === 200 ? (await said.json()).text : null;
+check(said.status === 200 && typeof saidText === "string", `Ann's Turn is answered with its words (${said.status} ${JSON.stringify(saidText)})`);
+if (said.status === 502) console.log("        (502: no Workers AI here. Start wrangler dev with --var FAKE_TRANSCRIPT:<words>)");
+const isAnns = (m) => m.t === "transcript" && m.who === annJoined?.you && m.spurt === 7 && m.text === saidText;
+check(!!(await bob.waitFor(isAnns)), "Bob gets transcript: who, spurt and the same words");
+check(!!(await ann.waitFor(isAnns)), "and so does Ann, the Talker");
+const stranger = await transcribe(`channel=${tch}&who=9&spurt=8`);
+check(stranger.status === 200 && typeof (await stranger.json()).text === "string", "a who that isn't a Member still gets the words back");
+const noChannel = await transcribe(`who=${annJoined?.you}&spurt=9`);
+check(noChannel.status === 200 && typeof (await noChannel.json()).text === "string", "without channel, the words come back as before");
+await sleep(500);
+const transcripts = (r) => r.got.filter((m) => m.t === "transcript");
+check(![ann, bob].some((r) => transcripts(r).some((m) => m.spurt === 8)), "a who that isn't a Member sends nothing");
+check(![ann, bob].some((r) => transcripts(r).some((m) => m.spurt === 9)), "without channel, nothing is sent");
+check(transcripts(elsewhere).length === 0, "a Member of another Channel gets nothing");
+check([ann, bob].every((r) => transcripts(r).length === 1), "each Member gets the Transcript once");
+const bad = await Promise.all(
+  ["channel=Bad_Name&who=1&spurt=1", `channel=${tch}&who=-1&spurt=1`, `channel=${tch}&who=65536&spurt=1`, `channel=${tch}&who=1&spurt=1.5`, `channel=${tch}&spurt=1`]
+    .map((q) => transcribe(q).then((r) => r.status)),
+);
+check(bad.every((s) => s === 400), `a bad channel, who or spurt is 400 (${bad.join(", ")})`);
+check((await transcribe(`channel=${tch}&who=1&spurt=1`, "wrong")).status === 401, "a wrong token is still 401");
+for (const r of [ann, bob, elsewhere]) await r.close();
 
 console.log(`\nA Member that goes silent (no pings, no close; dropped after ${STALE_MS / 1000} s)`);
 check(ghostOpened && ghostJoined?.you === 2, "Ghost joins as 2, after Watcher");

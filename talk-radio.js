@@ -10,6 +10,11 @@
 // sink: where heard audio goes. sink.frame({ sender, spurt, seq, audio }) for each
 //   heard Frame, and sink.end(who) when a Turn ends. Both optional.
 // onChange(view): called whenever what the screen shows may have changed.
+// onSent({ who, spurt, frames }): our own Turn has ended (the service's end came
+//   back). frames is the audio of every Frame it sent, Pre-roll first, in seq order,
+//   for its Transcript. Not called for a Turn lost to a drop: we're no longer a Member.
+// onTranscript({ who, spurt, name, text, you }): the service's transcript of a Turn,
+//   anyone's, our own included.
 
 import { channelUrl, backoffMs, readFrame, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js";
 import { Turn } from "./talk-turn.js";
@@ -25,13 +30,17 @@ export const STATES = {
 };
 
 export class Radio {
-  constructor({ base, token, channel, name, source, sink = null, onChange = () => {}, WebSocketImpl = globalThis.WebSocket }) {
-    Object.assign(this, { base, token, channel, name, source, sink, onChange, WebSocketImpl });
+  constructor({
+    base, token, channel, name, source, sink = null, onChange = () => {},
+    onSent = null, onTranscript = null, WebSocketImpl = globalThis.WebSocket,
+  }) {
+    Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, WebSocketImpl });
     this.ws = null;
     this.running = false;
     this.attempt = 0;
     this.you = 0;
     this.members = new Map();
+    this.names = new Map(); // every name seen, kept after a Member leaves, for a late transcript
     this.talker = null;
     this.buttonDown = false;
     this.waiting = false; // denied while the button is still down
@@ -197,13 +206,16 @@ export class Radio {
         this.you = m.you;
         this.turn.sender = m.you;
         this.members = new Map((m.members ?? []).map((x) => [x.id, x.name]));
+        for (const [id, n] of this.members) this.names.set(id, n);
         this.talker = m.talking ?? null;
         this.note = "";
         if (this.buttonDown) this.note = "Let go and press again to talk";
         break;
       case "member":
-        if (m.present) this.members.set(m.id, m.name);
-        else this.members.delete(m.id);
+        if (m.present) {
+          this.members.set(m.id, m.name);
+          this.names.set(m.id, m.name);
+        } else this.members.delete(m.id);
         break;
       case "granted": {
         const t = this.asking;
@@ -245,6 +257,7 @@ export class Radio {
           } else {
             t?.ended(); // the end of a Turn we'd already let go of
           }
+          if (t?.sent.length) this.onSent?.({ who: this.you, spurt: t.spurt, frames: t.sent });
           this.#pump();
         } else {
           this.note = `${this.members.get(m.who) ?? "Turn"} ended (${m.reason})`;
@@ -252,6 +265,12 @@ export class Radio {
         }
         if (this.talker === m.who) this.talker = null;
         break;
+      case "transcript": {
+        if (typeof m.who !== "number" || typeof m.text !== "string") return;
+        const name = this.members.get(m.who) ?? this.names.get(m.who) ?? "Someone";
+        this.onTranscript?.({ who: m.who, spurt: m.spurt, name, text: m.text.trim(), you: m.who === this.you });
+        return;
+      }
       default:
         return; // unknown types are ignored, so later versions can add them
     }

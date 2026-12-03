@@ -2,12 +2,12 @@
 // The Worker checks the request and hands the WebSocket to the channel's
 // Durable Object, one per channel.
 
+import { CHANNEL_RE, validName } from "./params";
 import { tokenOk } from "./token";
 import { transcribe } from "./transcribe";
 
 export { Channel } from "./channel";
 
-const CHANNEL_RE = /^[a-z0-9-]{1,32}$/;
 const PATH_RE = /^\/channel\/([^/]+)\/ws$/;
 
 export default {
@@ -36,9 +36,3 @@ export default {
     return stub.fetch(request);
   },
 } satisfies ExportedHandler<Env>;
-
-/** 1 to 32 characters, none of them control characters. */
-function validName(name: string): boolean {
-  const chars = [...name];
-  return chars.length >= 1 && chars.length <= 32 && !/[\u0000-\u001f\u007f]/.test(name);
-}
