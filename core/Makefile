@@ -10,7 +10,11 @@ TESTS = $(patsubst %.c,%,$(wildcard test_*.c))
 test:
 	@for t in $(TESTS); do echo "== $$t"; $(CC) $(CFLAGS) -o $$t $(SRCS) $$t.c -lm && ./$$t || exit 1; done
 
-clean:
-	rm -rf $(TESTS) *.dSYM
+# Writes the five Radio sounds into out/ as WAV files, for listening to.
+wavs:
+	@mkdir -p out && $(CC) $(CFLAGS) -I. -o out/wavs $(SRCS) tools/wavs.c -lm && ./out/wavs out
 
-.PHONY: test clean
+clean:
+	rm -rf $(TESTS) *.dSYM out
+
+.PHONY: test wavs clean
