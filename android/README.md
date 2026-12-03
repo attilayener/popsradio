@@ -21,6 +21,14 @@ The app for the flashed Rabbit R1s. It talks to the [channel service](../service
   - **The microphone source** is VOICE_COMMUNICATION, with the platform's noise suppression and gain control. It came out about 4 dB louder than MIC, with an SNR of 23 to 34 dB against MIC's 14 to 20 dB on the R1. Change it with `--es mic mic` or `--es mic voice`.
   - **The microphone permission** is granted at install (`adb install -g`, in `tools/r1/install-app.sh`), so nobody taps a dialog on the R1.
   - `adb logcat -s PopsCapture PopsChannel` shows each press: when the first Frame was kept, the Frames and level, and what went out (`→ end, after 254 Frames`, or `denied: 0 Frames sent`).
+- **Sounds** (`Sounds`, `CuePlayer`, #46), made in code and played on the media stream, as protocol v0.1's "What clients show and play" table sets out:
+  - a squelch chirp on `granted`, but none if the button came up first
+  - a low double buzz when the button goes down with no connection
+  - a busy tone on `denied`
+  - a kerchunk before each heard Turn
+  - a roger beep and squelch tail after it
+
+  The kerchunk and roger beep go through playback, which only ever plays other people's Turns, so the Talker never hears their own roger beep. `adb logcat -s PopsSounds PopsPlayback` shows each one. The screen shows amber **NOT CONNECTED** (with "Connecting…" below) until it has joined.
 - **Wi-Fi** is kept out of power save with a low-latency Wi-Fi lock while the radio screen is in front.
 
 To press the side button from the laptop, at the kernel so it goes through the Magisk remap: `tools/r1/hold-talk.sh <adb serial> <seconds>`.
