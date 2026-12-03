@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en-NZ">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Pop's Radio: talk</title>
+<meta name="description" content="A browser Radio for Pop's Radio: join a Channel and hold to talk.">
+<meta name="robots" content="noindex">
+<link rel="icon" type="image/svg+xml" href="images/favicon.svg">
+<link rel="stylesheet" href="talk.css">
+<script type="module" src="talk.js"></script>
+</head>
+<body>
+<main>
+  <form id="setup" hidden>
+    <h1>Pop's Radio</h1>
+    <p>A browser Radio. Join a Channel, then hold the button (or the space bar) to talk.</p>
+    <label>Your name <input id="name" name="name" maxlength="32" required autocomplete="nickname"></label>
+    <label>Channel <input id="channel" name="channel" maxlength="32" required pattern="[a-z0-9\-]{1,32}" value="family"></label>
+    <!-- TEMPORARY(hack day): the shared test token, kept in this browser's localStorage only. -->
+    <label>Test token <input id="token" name="token" type="password" required autocomplete="off"></label>
+    <button type="submit">Join</button>
+    <p class="small">The token stays in this browser. Ask Chris for it.</p>
+  </form>
+
+  <section id="radio" hidden>
+    <div id="face">
+      <div id="word">CONNECTING</div>
+      <div id="who"></div>
+      <div id="detail"></div>
+    </div>
+    <ul id="members" aria-label="Members"></ul>
+    <button id="talk" type="button">HOLD TO TALK</button>
+    <p class="small"><span id="where"></span> · <a href="#" id="change">change</a></p>
+  </section>
+</main>
+</body>
+</html>
