@@ -11,16 +11,15 @@ import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.net.URLEncoder
-import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 /**
- * One connection to one channel, protocol v0.1 (docs/protocol.md).
+ * One connection to one Channel, protocol v0.1 (docs/protocol.md).
  *
- * Every callback runs on the main thread. Skeleton scope: control messages,
- * keep-alive, reconnecting, and silent 20 ms frames while talking. Real audio
- * capture and playback come on the hack day.
+ * It has no audio code. The Talker's audio comes from [source], and heard audio goes
+ * to [sink] (the audio seam, AudioSeam.kt). [Events] callbacks run on the main thread;
+ * sink calls run on the network thread, in wire order.
  */
 class ChannelClient(
     private val baseUrl: String,
@@ -28,17 +27,19 @@ class ChannelClient(
     private val channel: String,
     private val name: String,
     private val events: Events,
+    source: FrameSource,
+    private val sink: FrameSink,
 ) {
     interface Events {
         fun onConnecting()
         fun onDisconnected(why: String)
         fun onJoined(you: Int, members: Map<Int, String>, talking: Int?)
         fun onMember(id: Int, name: String, present: Boolean)
+        /** Our Turn is live: `granted` while the button is still down. */
         fun onGranted()
         fun onDenied(who: Int)
         fun onTalking(who: Int)
         fun onEnd(who: Int, reason: String)
-        fun onFrame(sender: Int, spurt: Int, seq: Int, bytes: Int)
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -48,10 +49,13 @@ class ChannelClient(
     private var backoffMs = 1_000L
     private var you = 0
 
-    // Turn state for outgoing frames.
-    private var spurt = -1
-    private var seq = 0
-    private var sending = false
+    private val turn = TurnSender(source, object : TurnSender.Out {
+        override fun floor() = send(JSONObject().put("t", "floor"))
+        override fun end() = send(JSONObject().put("t", "end"))
+        override fun frame(bytes: ByteArray) { socket?.send(bytes.toByteString()) }
+    })
+
+    val connected get() = you != 0
 
     fun start() {
         running = true
@@ -60,46 +64,29 @@ class ChannelClient(
 
     fun stop() {
         running = false
-        stopFrames()
+        turn.reset()
+        sink.close()
         main.removeCallbacksAndMessages(null)
         socket?.close(1000, "bye")
         socket = null
     }
 
-    /** Talk button down. */
-    fun requestFloor() {
-        spurt = (spurt + 1) and 0xffff // one more each time we send floor
-        seq = 0
-        send(JSONObject().put("t", "floor"))
+    /** Talk button down: start the source (Pre-roll) and ask for the Floor. */
+    fun talkDown() {
+        if (!connected) return
+        turn.down()
     }
 
-    /** Talk button up: stop sending, then end. */
-    fun endTurn() {
-        stopFrames()
-        send(JSONObject().put("t", "end"))
+    /** Talk button up: the rest of the Turn's audio goes, then `end`. */
+    fun talkUp() {
+        turn.up()
     }
 
-    /** Called once granted: send a silent frame every 20 ms until the button comes up. */
-    fun startFrames() {
-        if (sending) return
-        sending = true
-        main.post(frameTick)
-    }
-
-    private fun stopFrames() {
-        sending = false
-        main.removeCallbacks(frameTick)
-    }
-
+    /** While sending: every 20 ms, send what the source has ready. */
     private val frameTick = object : Runnable {
         override fun run() {
-            if (!sending) return
-            val frame = ByteBuffer.allocate(HEADER_BYTES + PCM_BYTES) // big-endian; audio stays zero
-            frame.put(VERSION.toByte()).put(CODEC_PCM.toByte())
-                .putShort(you.toShort()).putShort(spurt.toShort()).putShort(seq.toShort())
-            socket?.send(frame.array().toByteString())
-            seq = (seq + 1) and 0xffff
-            main.postDelayed(this, FRAME_MS)
+            turn.tick()
+            if (turn.state == TurnSender.State.SENDING) main.postDelayed(this, FrameHeader.FRAME_MS)
         }
     }
 
@@ -111,8 +98,11 @@ class ChannelClient(
     }
 
     private fun scheduleReconnect(why: String) {
-        stopFrames()
+        turn.reset()
+        sink.stop()
+        main.removeCallbacks(frameTick)
         socket = null
+        you = 0
         events.onDisconnected(why)
         if (!running) return
         // 1 s, doubling to 30 s, plus up to 1 s of jitter (protocol: Reconnecting).
@@ -143,14 +133,21 @@ class ChannelClient(
             main.postDelayed(ping, PING_MS)
         }.let { }
 
-        override fun onMessage(webSocket: WebSocket, text: String) = main.post { handle(text) }.let { }
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            val m = try { JSONObject(text) } catch (e: Exception) { return }
+            // The sink hears about Turns here, on the network thread, in order with the Frames.
+            when (m.optString("t")) {
+                "talking" -> sink.talking(m.optInt("who"))
+                "end" -> sink.ended(m.optInt("who"))
+            }
+            main.post { handle(m) }
+        }
 
-        override fun onMessage(webSocket: WebSocket, bytes: ByteString) = main.post {
-            if (bytes.size < HEADER_BYTES || bytes[0].toInt() != VERSION) return@post
-            val b = bytes.asByteBuffer()
-            events.onFrame(b.getShort(2).toInt() and 0xffff, b.getShort(4).toInt() and 0xffff,
-                b.getShort(6).toInt() and 0xffff, bytes.size)
-        }.let { }
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            val frame = bytes.toByteArray()
+            val header = FrameHeader.read(frame) ?: return
+            sink.frame(header, frame.copyOfRange(FrameHeader.BYTES, frame.size))
+        }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
             webSocket.close(1000, null)
@@ -168,23 +165,27 @@ class ChannelClient(
         }.let { }
     }
 
-    private fun handle(text: String) {
-        val m = try { JSONObject(text) } catch (e: Exception) { return }
+    private fun handle(m: JSONObject) {
         when (m.optString("t")) {
             "pong" -> main.removeCallbacks(pongMissed)
             "joined" -> {
                 you = m.optInt("you")
+                turn.you = you
                 val members = mutableMapOf<Int, String>()
                 val arr = m.optJSONArray("members")
                 for (i in 0 until (arr?.length() ?: 0)) arr!!.getJSONObject(i).let { members[it.getInt("id")] = it.getString("name") }
                 events.onJoined(you, members, if (m.isNull("talking")) null else m.optInt("talking"))
             }
             "member" -> events.onMember(m.optInt("id"), m.optString("name"), m.optBoolean("present"))
-            "granted" -> events.onGranted()
-            "denied" -> events.onDenied(m.optInt("who"))
+            "granted" -> if (turn.granted()) {
+                main.removeCallbacks(frameTick)
+                main.postDelayed(frameTick, FrameHeader.FRAME_MS)
+                events.onGranted()
+            }
+            "denied" -> { turn.denied(); events.onDenied(m.optInt("who")) }
             "talking" -> events.onTalking(m.optInt("who"))
             "end" -> {
-                if (m.optInt("who") == you) stopFrames()
+                if (m.optInt("who") == you) turn.endedByService()
                 events.onEnd(m.optInt("who"), m.optString("reason"))
             }
             else -> Unit // unknown types are ignored, so later versions can add them
@@ -194,11 +195,6 @@ class ChannelClient(
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     companion object {
-        const val VERSION = 1
-        const val CODEC_PCM = 0
-        const val HEADER_BYTES = 8
-        const val PCM_BYTES = 640 // 20 ms of 16 kHz mono 16-bit
-        const val FRAME_MS = 20L
         const val PING_MS = 30_000L
         const val PONG_TIMEOUT_MS = 10_000L
     }

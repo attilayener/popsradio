@@ -8,7 +8,12 @@
     "deploy": "wrangler deploy",
     "types": "wrangler types",
     "typecheck": "wrangler types && tsc -p .",
-    "test": "node test/smoke.mjs"
+    "test": "node test/smoke.mjs",
+    "test:unit": "node --test 'test/*.test.mjs'",
+    "tone": "node test/tone-talker.mjs",
+    "check:tone": "node test/tone-talker-check.mjs",
+    "record": "node test/recorder.mjs",
+    "check:recorder": "node test/recorder-check.mjs"
   },
   "engines": {
     "node": ">=22.12.0"

@@ -47,8 +47,8 @@ class MainActivity : Activity(), ChannelClient.Events {
     private var you = 0
     private val members = mutableMapOf<Int, String>()
     private var talker: Int? = null
-    private var framesHeard = 0
     private var buttonDown = false
+    private var waiting = false // denied, with the button still down
     private var lastReason = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,7 +90,12 @@ class MainActivity : Activity(), ChannelClient.Events {
     private fun restart() {
         client?.stop()
         members.clear(); talker = null; you = 0
-        client = ChannelClient(BuildConfig.SERVICE_URL, BuildConfig.TEST_TOKEN, channel, name, this).also { it.start() }
+        // The audio seam: what this R1 sends, and where what it hears goes.
+        val source: FrameSource = SilentSource()
+        val sink: FrameSink = SinkFanOut(PlaybackSink(), counter)
+        // TEMPORARY(hack day): the shared test token, baked in from secrets.properties.
+        client = ChannelClient(BuildConfig.SERVICE_URL, BuildConfig.TEST_TOKEN, channel, name, this, source, sink)
+            .also { it.start() }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -147,16 +152,17 @@ class MainActivity : Activity(), ChannelClient.Events {
         if (buttonDown) return
         buttonDown = true
         val c = client
-        if (c == null || you == 0) { show(State.NOT_CONNECTED, "Press again once connected"); return }
+        if (c == null || !c.connected) { show(State.NOT_CONNECTED, "Press again once connected"); return }
         show(State.ASKING)
-        c.requestFloor()
+        c.talkDown()
     }
 
     private fun released() {
         if (!buttonDown) return
         buttonDown = false
-        if (you != 0) client?.endTurn()
-        if (talker == null) show(State.READY)
+        waiting = false
+        client?.talkUp()
+        if (talker == null) show(State.READY) else refresh()
     }
 
     private fun show(state: State, extra: String? = null) {
@@ -193,32 +199,41 @@ class MainActivity : Activity(), ChannelClient.Events {
     }
 
     override fun onGranted() {
-        if (!buttonDown) return // released before the grant: endTurn has already gone
         talker = you
-        client?.startFrames()
         show(State.TALKING)
     }
 
-    override fun onDenied(who: Int) = show(State.WAIT, "${members[who] ?: "Someone"} is talking")
+    override fun onDenied(who: Int) {
+        talker = who
+        if (!buttonDown) return refresh()
+        waiting = true // WAIT stays up until the button comes up or the Turn ends
+        refresh()
+    }
 
     override fun onTalking(who: Int) {
         talker = who
-        framesHeard = 0
         show(State.LISTENING)
     }
 
     override fun onEnd(who: Int, reason: String) {
         lastReason = reason
+        waiting = false
         if (talker == who) talker = null
         show(State.READY, if (who == you) "Your turn ended ($reason)" else "${members[who] ?: "Turn"} ended ($reason)")
     }
 
-    override fun onFrame(sender: Int, spurt: Int, seq: Int, bytes: Int) {
-        framesHeard++
-        if (framesHeard % 10 == 1) show(State.LISTENING, "$framesHeard frames · seq $seq")
+    /** Counts the Talker's Frames for the screen. Sink calls come on the network thread. */
+    private val counter = object : FrameSink {
+        @Volatile private var heard = 0
+        override fun talking(who: Int) { heard = 0 }
+        override fun frame(header: FrameHeader, audio: ByteArray) {
+            val n = ++heard
+            if (n % 10 == 1) runOnUiThread { if (!waiting && talker != null && talker != you) show(State.LISTENING, "$n frames · seq ${header.seq}") }
+        }
     }
 
     private fun refresh() = when {
+        waiting -> show(State.WAIT, "${members[talker] ?: "Someone"} is talking")
         talker == you -> show(State.TALKING)
         talker != null -> show(State.LISTENING)
         else -> show(State.READY)
