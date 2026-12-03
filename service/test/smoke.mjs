@@ -153,6 +153,8 @@ const goneAfter = (ghostGoneAt ?? Date.now()) - ghostAt;
 check(!!gone && goneAfter >= STALE_MS - 1000, `Watcher is told Ghost left (present false), after ${(goneAfter / 1000).toFixed(1)} s`);
 check(!!gone && goneAfter <= STALE_MS + 15_000, `within ${(STALE_MS + 15_000) / 1000} s of Ghost joining`);
 // CLOSING is enough: the service has sent its close (`wrangler dev` doesn't then drop the TCP link).
+// Over the internet the close can reach Ghost after Watcher hears it left, so give it 10 s (#94).
+for (let i = 0; i < 100 && ghost.ws.readyState < 2; i++) await new Promise((r) => setTimeout(r, 100));
 check(ghost.ws.readyState >= 2, "the service closes Ghost's connection");
 const later = radio(quiet, "Later");
 await later.opened;
