@@ -183,7 +183,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         }
         panel = TextView(this).apply {
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.argb(0xE0, 0x10, 0x10, 0x10))
+            setBackgroundColor(Color.rgb(0x10, 0x10, 0x10)) // opaque: the state word mustn't show through
             gravity = Gravity.START or Gravity.TOP
             setPadding(16, 8, 16, 8)
             // Up to ten Members (the service's limit) shrink to fit the space.
