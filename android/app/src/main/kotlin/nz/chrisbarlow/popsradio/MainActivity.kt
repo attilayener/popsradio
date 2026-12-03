@@ -26,7 +26,6 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.Switch
 import android.widget.TextView
 
 /**
@@ -191,38 +190,40 @@ class MainActivity : Activity(), ChannelClient.Events {
             visibility = View.GONE
             setOnClickListener { whosOn.close(); showPanel() }
         }
-        // The Channel's Transcribe / Private switch (#124): off is Transcribe, on is Private.
-        // Up in the top strip, away from the talk button, so a thumb sliding off it can't hit it.
-        // No confirm: it asks the service, and shows the mode the service sends back.
-        privateSwitch = Switch(this).apply {
-            minHeight = 0; minimumHeight = 0
-            isEnabled = false // until joined: off the Channel a flip would go nowhere
-            setOnCheckedChangeListener { _, on ->
+        // The Channel's Transcribe / Private switch (#124), as a compact chip at the right end
+        // of the strip, so a long Channel name still fits (Chris's design: an icon and a few words).
+        // It always names Private: an open padlock and "Private: off", quiet, for Transcribe;
+        // a closed padlock and "Private: on", filled, which is also the steady Private marker.
+        // One tap flips it, with no confirm: it asks the service, and shows the mode the
+        // service sends back. Up in the strip, away from the talk button, so a thumb sliding
+        // off it can't hit it.
+        modeChip = TextView(this).apply {
+            textSize = 12f // readable, and short enough to leave the Channel name room
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            gravity = Gravity.CENTER
+            compoundDrawablePadding = 6
+            setPadding(10, 8, 12, 8)
+            minHeight = CHIP_MIN_HEIGHT_PX // a thumb-sized target
+            // The width of the longer label, for both, so the strip doesn't jump on a flip.
+            minWidth = (paint.measureText("Private: off") + CHIP_ICON_PX + 6 + 10 + 12 + 1).toInt()
+            setOnClickListener {
                 val c = client
                 // A touch that began on a dimmed screen only brightens it (#111's rule for taps).
-                if (wakeTouch || c == null || !c.connected) { showMode(); return@setOnCheckedChangeListener }
-                if (on != c.mode.private) c.setPrivate(on)
+                if (wakeTouch || c == null || !c.connected) return@setOnClickListener
+                c.setPrivate(!c.mode.private)
             }
-        }
-        fun label(s: String) = TextView(this).apply {
-            text = s
-            textSize = 12f
-            setTextColor(faint)
-            setOnClickListener { privateSwitch.performClick() } // the words are part of the target
         }
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(strip, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            addView(label("Transcribe"))
-            addView(privateSwitch)
-            addView(label("Private"))
+            addView(modeChip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = 8 })
         }
-        // A steady PRIVATE marker while the Channel is Private, and for 5 s after a flip,
-        // who flipped it (#124). GONE when there's neither.
+        // For 5 s after a flip, who flipped it (#124). GONE the rest of the time.
         modeLine = TextView(this).apply {
             textSize = 14f
-            maxLines = 1
+            maxLines = 2 // a long name still fits: "Chris browser 2 turned transcripts back on"
             ellipsize = TextUtils.TruncateAt.END
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -330,7 +331,8 @@ class MainActivity : Activity(), ChannelClient.Events {
     // Turn's words, ours included, to the whole Channel. They show under the state until the
     // next one. There's no show/hide: the Channel's Transcribe / Private switch is the only control.
     private lateinit var transcript: TextView
-    private lateinit var privateSwitch: Switch
+    private lateinit var modeChip: TextView
+    private var chipShows: Boolean? = null // the mode the chip was last drawn for
     private lateinit var modeLine: TextView
 
     override fun onTranscript(t: Transcript) {
@@ -353,22 +355,32 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     private val endBanner = Runnable { showMode() }
 
-    /** The switch, the PRIVATE marker and the banner, as the Channel's mode says. */
+    /** The chip and the banner, as the Channel's mode says. */
     private fun showMode() {
         val c = client
         val private = c?.mode?.private ?: false
-        privateSwitch.isEnabled = c?.connected ?: false
-        if (privateSwitch.isChecked != private) privateSwitch.isChecked = private
+        modeChip.alpha = if (c?.connected == true) 1f else 0.5f // off the Channel a flip would go nowhere
+        if (chipShows != private) drawChip(private)
         val banner = c?.mode?.banner(SystemClock.elapsedRealtime())
-        modeLine.text = SpannableStringBuilder().apply {
-            if (private) {
-                append(" PRIVATE ")
-                setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                setSpan(android.text.style.BackgroundColorSpan(PRIVATE_COLOUR), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
-            if (banner != null) append(if (private) "  $banner" else banner)
+        modeLine.text = banner ?: ""
+        modeLine.visibility = if (banner != null) View.VISIBLE else View.GONE
+    }
+
+    private fun drawChip(private: Boolean) {
+        chipShows = private
+        val ink = if (private) Color.WHITE else Color.argb(0xDD, 0xFF, 0xFF, 0xFF)
+        modeChip.text = if (private) "Private: on" else "Private: off"
+        modeChip.contentDescription = if (private) "Private is on: tap to transcribe" else "Private is off: tap for Private"
+        modeChip.setTextColor(ink)
+        val icon = getDrawable(if (private) R.drawable.ic_mode_locked else R.drawable.ic_mode_open)!!.mutate().apply {
+            setTint(ink)
+            setBounds(0, 0, CHIP_ICON_PX, CHIP_ICON_PX)
         }
-        modeLine.visibility = if (private || banner != null) View.VISIBLE else View.GONE
+        modeChip.setCompoundDrawables(icon, null, null, null)
+        modeChip.background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = 14f
+            if (private) setColor(PRIVATE_COLOUR) else setStroke(2, ink)
+        }
     }
 
     /** Shows [t] as "<b>Pop:</b> Dinner's at six", or nothing. */
@@ -559,7 +571,10 @@ class MainActivity : Activity(), ChannelClient.Events {
         const val TALK_HEIGHT_PX = 112
         /** How long the who's-on panel stays open (#126). */
         const val PANEL_MS = 5_000L
-        /** The PRIVATE marker's background, as talk.html's (#125). */
+        /** The Transcribe / Private chip (#124): as wide as its words, tall enough for a thumb. */
+        const val CHIP_MIN_HEIGHT_PX = 52
+        const val CHIP_ICON_PX = 26
+        /** The Private chip's fill, as talk.html's PRIVATE marker (#125). */
         val PRIVATE_COLOUR = Color.rgb(0x6A, 0x1B, 0x9A)
         const val CHIME_MUTE_MS = 600L // the 330 ms chime, about 240 ms of R1 speaker latency (#90), and a margin
         const val CHIRP_MUTE_MS = 360L // the 100 ms chirp, about 240 ms of R1 speaker latency (measured, #90), and a margin
