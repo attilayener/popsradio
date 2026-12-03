@@ -3,8 +3,8 @@
 // When our own Turn ends, the page sends it (the Frames it sent, Pre-roll included)
 // as a WAV to the Channel service's /transcribe, naming the Channel, who we are and
 // the spurt. The service transcribes it once and sends a `transcript` to every
-// Member, us included. We send it whatever the "Show Transcripts" switch says, so
-// everyone else's screen gets the words. Heard Turns are not sent: their Talker does it.
+// Member, us included. Heard Turns are not sent: their Talker does it. While the
+// Channel is Private, no Turn is sent (protocol, "Private").
 
 import { PCM_BYTES, SAMPLE_RATE } from "./talk-wire.js";
 
@@ -55,6 +55,7 @@ export async function sendTurn(base, token, channel, { who, spurt, frames }, fet
     headers: { "Content-Type": "audio/wav" },
     body: turnWav(frames),
   });
+  if (r.status === 409) return ""; // the Channel went Private as this was sent: no Transcript, no error
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const { text } = await r.json();
   return (text ?? "").trim();
