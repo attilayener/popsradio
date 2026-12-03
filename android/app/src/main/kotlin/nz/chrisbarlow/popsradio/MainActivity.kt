@@ -129,9 +129,10 @@ class MainActivity : Activity(), ChannelClient.Events {
     private fun restart() {
         client?.stop()
         members.clear(); talker = null; you = 0
+        transcript.text = "" // the last Channel's words don't belong on this one
         // The audio seam: what this R1 sends, and where what it hears goes.
         val source: FrameSource = micSource().also { micIn = it }
-        val sink: FrameSink = SinkFanOut(PlaybackSink(), counter, TurnCollector(::heardTurn))
+        val sink: FrameSink = SinkFanOut(PlaybackSink(), counter)
         // TEMPORARY(hack day): the shared test token, baked in from secrets.properties.
         client = ChannelClient(BuildConfig.SERVICE_URL, BuildConfig.TEST_TOKEN, channel, name, this, source, sink)
             .also { it.start() }
@@ -174,10 +175,11 @@ class MainActivity : Activity(), ChannelClient.Events {
             setOnCheckedChangeListener { _, on ->
                 transcriptsOn = on
                 getSharedPreferences("radio", MODE_PRIVATE).edit().putBoolean("transcripts", on).apply()
-                if (!on) transcript.text = ""
-                Log.i(TAG, "Transcripts ${if (on) "on" else "off"}")
+                transcript.visibility = if (on) View.VISIBLE else View.GONE
+                Log.i(TAG, "Transcripts ${if (on) "shown" else "hidden"}")
             }
         }
+        transcript.visibility = if (transcriptsOn) View.VISIBLE else View.GONE
         talk = Button(this).apply {
             text = "HOLD TO TALK"
             textSize = 22f
@@ -220,34 +222,20 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     private val wheel = Wheel()
 
-    // Transcripts (#99): each heard Turn goes to /transcribe when it ends, and its words
-    // show under the state until the next one. On by default (Chris, 4 December); the
-    // toggle is remembered. Only heard Turns: the service never sends a Talker their own.
+    // Transcripts (#99, docs/protocol.md "Transcripts"): ChannelClient sends each of our own
+    // Turns to /transcribe, and the service sends every Turn's words, ours included, to the
+    // whole Channel. They show under the state until the next one. The toggle only shows or
+    // hides them: our Turns are sent whatever it says. On by default (Chris, 4 December),
+    // and remembered.
     private lateinit var transcript: TextView
     private lateinit var transcriptsBox: CheckBox
-    @Volatile private var transcriptsOn = true
-    private val transcribeUrl by lazy {
-        // TEMPORARY(hack day): the shared test token, baked in from secrets.properties.
-        Transcriber.url(BuildConfig.SERVICE_URL, BuildConfig.TEST_TOKEN)
-    }
+    private var transcriptsOn = true
 
-    /** A heard Turn ended (on the network thread). */
-    private fun heardTurn(turn: TurnCollector.Turn) {
-        if (!transcriptsOn) return
-        runOnUiThread {
-            val who = members[turn.sender] ?: "Someone"
-            transcript.text = "$who: …"
-            Thread {
-                val said = try {
-                    Transcriber.post(transcribeUrl, turn.wav).ifEmpty { "(nothing heard)" }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Transcript failed: ${e.message}")
-                    "(no Transcript)"
-                }
-                Log.i(TAG, "Transcript of ${"%.1f".format(turn.seconds)} s from $who: $said")
-                runOnUiThread { if (transcriptsOn) { transcript.text = "$who: $said"; wake() } }
-            }.start()
-        }
+    override fun onTranscript(t: Transcript) {
+        val line = t.line(members)
+        Log.i(TAG, "Transcript of ${t.who}'s Turn ${t.spurt}: $line")
+        transcript.text = line
+        if (transcriptsOn) wake()
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {

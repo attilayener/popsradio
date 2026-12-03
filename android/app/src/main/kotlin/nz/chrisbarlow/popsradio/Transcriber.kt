@@ -5,15 +5,18 @@ import java.net.URL
 import java.net.URLEncoder
 
 /**
- * Sends a heard Turn's WAV to the Channel service's /transcribe (Workers AI Whisper, #52)
- * and gives back its words (#99). [post] blocks: call it off the main thread.
+ * Sends this R1's own Turn as a WAV to the Channel service's /transcribe (Workers AI
+ * Whisper, #52), naming the Channel, `who` and `spurt`, so the service sends its words to
+ * every Member as a `transcript` (#99, docs/protocol.md "Transcripts"). [post] blocks:
+ * call it off the main thread.
  */
 object Transcriber {
-    /** The /transcribe address next to the Channel's: wss becomes https, ws becomes http. */
-    fun url(serviceUrl: String, token: String): String =
+    /** The /transcribe address next to the Channel's (wss becomes https, ws becomes http), for Turn [spurt] of [who] on [channel]. */
+    fun url(serviceUrl: String, token: String, channel: String, who: Int, spurt: Int): String =
         serviceUrl.trimEnd('/').replaceFirst(Regex("^ws"), "http") +
             // TEMPORARY(hack day): the shared test token, as on the Channel route.
-            "/transcribe?token=" + URLEncoder.encode(token, "UTF-8")
+            "/transcribe?token=" + URLEncoder.encode(token, "UTF-8") +
+            "&channel=" + URLEncoder.encode(channel, "UTF-8") + "&who=$who&spurt=$spurt"
 
     /** The words in an answer like {"text": " Hello. "}, trimmed; "" if there are none. */
     fun text(json: String): String {
