@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.media.MediaRecorder
+import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
@@ -65,14 +66,27 @@ class MainActivity : Activity(), ChannelClient.Events {
         if (applyExtras(intent)) restart()
     }
 
+    /**
+     * Keeps Wi-Fi out of power save while the radio screen is in front. Without it,
+     * after 20 s or so of quiet the R1's Wi-Fi sometimes held messages for about 5 s:
+     * `granted` came too late, and the service had already ended the Turn on silence.
+     */
+    private val wifiLock by lazy {
+        getSystemService(WifiManager::class.java)
+            .createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "popsradio:radio")
+            .apply { setReferenceCounted(false) }
+    }
+
     override fun onStart() {
         super.onStart()
+        wifiLock.acquire()
         restart()
     }
 
     override fun onStop() {
         client?.stop()
         client = null
+        wifiLock.release()
         super.onStop()
     }
 

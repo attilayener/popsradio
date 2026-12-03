@@ -1,6 +1,6 @@
 # Pop's Radio R1 app
 
-The app for the flashed Rabbit R1s. It talks to the [channel service](../service) using [protocol v0.1](../docs/protocol.md). This is the skeleton from task 7 of the [Hack Day plan](../docs/Hack%20Day%20Action%20Plan.md), built and installed on both R1s on 29 November 2026. **It has no real audio yet:** that's the hack day's job.
+The app for the flashed Rabbit R1s. It talks to the [channel service](../service) using [protocol v0.1](../docs/protocol.md). This is the skeleton from task 7 of the [Hack Day plan](../docs/Hack%20Day%20Action%20Plan.md), built and installed on both R1s on 29 November 2026. On the hack day it gained real audio: microphone capture with Pre-roll, and playback.
 
 ## What it does
 
@@ -11,11 +11,17 @@ The app for the flashed Rabbit R1s. It talks to the [channel service](../service
   - amber **WAIT** and **NOT CONNECTED**
 
   Under it are the channel and the members.
-- **Talking:** hold the **side button** (F9, from our [Magisk module](../tools/r1/magisk-module-ptt)) or the on-screen **HOLD TO TALK**. That sends `floor`. Once `granted`, it sends a **silent 20 ms frame** (header, then 640 zero bytes) every 20 ms until release, then `end`. The silent frames keep the turn alive, because the service ends a turn after 1.5 s with no frames, and they test the frame path from end to end.
-- **Listening:** shows the talker's name and counts their frames.
+- **Talking:** hold the **side button** (F9, from our [Magisk module](../tools/r1/magisk-module-ptt)) or the on-screen **HOLD TO TALK**. That sends `floor`, and the microphone's Frames go out once `granted` until release, then `end`. Frames keep coming while the button is held, quiet or not, because the service ends a turn after 1.5 s with no frames.
+- **Listening:** plays the Talker's voice, and shows their name and counts their frames.
 - **The audio seam** (`AudioSeam.kt`, #63). The Channel client (`ChannelClient`) has no audio code. While the Talker holds the Floor it sends whatever a **Frame source** gives it every 20 ms, and it hands each heard Frame's audio, with its header, to a **Frame sink**. The source starts when the button goes down, so Pre-roll can live in it. `TurnSender` holds the Talker's side of a Turn (Pre-roll out from `seq` 0 on `granted`, thrown away on `denied`, sent then `end` if the button comes up before `granted`), and `FrameHeader` the 8-byte header. Both are plain Kotlin with JVM tests: `./gradlew testDebugUnitTest`.
 
 - **Playback** (`PlaybackSink`, `Playout`, #43). Each heard Turn plays on the **media stream**, whose volume the home screen pins on every R1, so both R1s play at the same loudness. A Turn starts 80 ms after its first Frame arrives, gaps in `seq` play as silence, and a new `sender` or `spurt` is a new Turn, played once the one before has drained. If the network stalls, it plays silence and waits for the late Frame rather than skipping it, because Frames arrive in order over one WebSocket. After `end`, it plays out what's left and stops the AudioTrack. Each Turn's counts go to logcat: `adb logcat -s PopsPlayback` gives lines like `Turn played: 150 Frames, 0 gaps, 0 stalls, 0 underruns`.
+
+- **Capture** (`MicSource`, `PreRollBuffer`, #44). The microphone sends 16 kHz mono 16-bit Frames of 320 samples (20 ms) in place of silent Frames. It opens with the radio screen, because opening it takes about 200 ms on the R1, longer than `granted` takes to arrive. Audio is kept only from button down to button up (the first kept Frame is 1 to 20 ms after the press), and anything read while the button is up is thrown away at once. The kept Frames wait in the Pre-roll buffer, up to 50 of them, until `granted`. Then they go out from `seq` 0, or are thrown away on `denied`.
+  - **The microphone source** is VOICE_COMMUNICATION, with the platform's noise suppression and gain control. It came out about 4 dB louder than MIC, with an SNR of 23 to 34 dB against MIC's 14 to 20 dB on the R1. Change it with `--es mic mic` or `--es mic voice`.
+  - **The microphone permission** is granted at install (`adb install -g`, in `tools/r1/install-app.sh`), so nobody taps a dialog on the R1.
+  - `adb logcat -s PopsCapture PopsChannel` shows each press: when the first Frame was kept, the Frames and level, and what went out (`→ end, after 254 Frames`, or `denied: 0 Frames sent`).
+- **Wi-Fi** is kept out of power save with a low-latency Wi-Fi lock while the radio screen is in front.
 
 To press the side button from the laptop, at the kernel so it goes through the Magisk remap: `tools/r1/hold-talk.sh <adb serial> <seconds>`.
 - **Connection:** follows the protocol. It pings every 30 s exactly as `{"t":"ping"}`, so the service's automatic reply answers. It treats the link as down if no pong arrives within 10 s, and reconnects after 1 s, doubling up to 30 s, with up to 1 s of jitter.
