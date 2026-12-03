@@ -6,8 +6,20 @@
 //
 // The token comes from $TOKEN, or TEST_TOKEN in .dev.vars. The test Radio it
 // uses is in radio.mjs, shared with the laptop tools.
+//
+// The service drops a Member that sends nothing for STALE_MS (75 s, set in
+// wrangler.jsonc). That check waits for it, so the run takes over a minute.
+// For a quick local run, shorten it on both sides:
+//
+//   npx wrangler dev --var STALE_MS:3000      # and in another terminal:
+//   STALE_MS=3000 npm test
 
-import { radio, frame, writeHeader, readHeader, BASE, TOKEN, sleep, hex } from "./radio.mjs";
+import { radio as testRadio, frame, writeHeader, readHeader, BASE, TOKEN, sleep, hex } from "./radio.mjs";
+
+const STALE_MS = Number(process.env.STALE_MS ?? 75_000);
+// Every Member here pings well inside STALE_MS, as a Radio does, unless it's told not to.
+const PING_MS = Math.min(30_000, Math.floor(STALE_MS / 3));
+const radio = (channel, name, opts = {}) => testRadio(channel, name, { ping: PING_MS, ...opts });
 
 const RUN = Math.random().toString(36).slice(2, 8); // fresh channels each run
 
@@ -37,6 +49,18 @@ check((await get(`/channel/fam/ws?token=${TOKEN}&name=`)) === 400, "empty name i
 check((await get(`/channel/fam/ws?token=${TOKEN}&name=${"x".repeat(33)}`)) === 400, "33-character name is 400");
 check((await get(`/channel/fam/ws?token=${TOKEN}&name=Pop`)) === 426, "a plain request (not a WebSocket) is 426");
 check(!(await radio(`t-${RUN}`, "Nope", { token: "wrong" }).opened), "a WebSocket with the wrong token doesn't open");
+
+// Started now and checked at the end, so the wait for it overlaps the other checks.
+const quiet = `q-${RUN}`;
+const watcher = radio(quiet, "Watcher");
+await watcher.opened;
+await watcher.waitFor((m) => m.t === "joined");
+let ghostGoneAt = null; // when Watcher hears Ghost left
+watcher.onControl((m) => m.t === "member" && m.id === 2 && m.present === false && (ghostGoneAt ??= Date.now()));
+const ghost = radio(quiet, "Ghost", { ping: false }); // joins, then never pings and never closes
+const ghostOpened = await ghost.opened;
+const ghostJoined = await ghost.waitFor((m) => m.t === "joined");
+const ghostAt = Date.now();
 
 console.log("\nJoining and presence");
 const ch = `t-${RUN}`;
@@ -121,5 +145,20 @@ check(opened.every(Boolean), "the channel takes ten members");
 check(!(await radio(ch, "Eleventh").opened), "an eleventh member is refused (409)");
 
 for (const r of [chris, pop2, ...crowd]) await r.close();
+
+console.log(`\nA Member that goes silent (no pings, no close; dropped after ${STALE_MS / 1000} s)`);
+check(ghostOpened && ghostJoined?.you === 2, "Ghost joins as 2, after Watcher");
+const gone = await watcher.waitFor((m) => m.t === "member" && m.id === 2 && m.present === false, STALE_MS + 15_000 - (Date.now() - ghostAt));
+const goneAfter = (ghostGoneAt ?? Date.now()) - ghostAt;
+check(!!gone && goneAfter >= STALE_MS - 1000, `Watcher is told Ghost left (present false), after ${(goneAfter / 1000).toFixed(1)} s`);
+check(!!gone && goneAfter <= STALE_MS + 15_000, `within ${(STALE_MS + 15_000) / 1000} s of Ghost joining`);
+// CLOSING is enough: the service has sent its close (`wrangler dev` doesn't then drop the TCP link).
+check(ghost.ws.readyState >= 2, "the service closes Ghost's connection");
+const later = radio(quiet, "Later");
+await later.opened;
+const laterJoined = await later.waitFor((m) => m.t === "joined");
+check(laterJoined?.members?.map((m) => m.name).join() === "Watcher,Later" && laterJoined.you === 2, "a later joined lists Watcher and Later, not Ghost (and reuses id 2)");
+check(watcher.ws.readyState === 1, "Watcher, who pings, is never dropped");
+for (const r of [watcher, later]) await r.close();
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

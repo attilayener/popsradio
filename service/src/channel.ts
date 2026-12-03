@@ -5,6 +5,12 @@
 // automatic ping -> pong reply that doesn't wake the object. Each socket's
 // member id and name live in its attachment, so they survive hibernation.
 // The floor is kept in storage too, with an alarm for the 60-second limit.
+//
+// A Radio that vanishes without closing (a restart, power gone, Wi-Fi gone)
+// never fires webSocketClose, and its pings are answered without waking us,
+// so the same alarm also checks when each Member was last heard from: the
+// automatic pong's timestamp, or a message, or when it joined. A Member silent
+// for STALE_MS is closed and let go as if it had left (#87).
 
 import { DurableObject } from "cloudflare:workers";
 import { readHeader } from "./frame";
@@ -13,10 +19,19 @@ const PROTOCOL_VERSION = 1;
 const MAX_MEMBERS = 10;
 export const SILENCE_MS = 1500;
 export const LIMIT_MS = 60_000;
+// Radios ping every 30 s, so this is two missed pings and a margin. wrangler.jsonc
+// sets it as the STALE_MS var, which `wrangler dev --var STALE_MS:3000` can shorten.
+export const STALE_MS = 75_000;
 
 interface Member {
   id: number;
   name: string;
+}
+
+// A socket's attachment: the Member, and when we last heard from it other than
+// by an automatic ping (it starts as the time it joined).
+interface Attachment extends Member {
+  seen?: number;
 }
 
 interface Floor {
@@ -30,9 +45,12 @@ export class Channel extends DurableObject<Env> {
   private floor: Floor | null = null;
   private silenceTimer: number | null = null;
   private left = new WeakSet<WebSocket>();
+  private heard = new WeakMap<WebSocket, number>(); // last Frame, while awake
+  private staleMs: number;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.staleMs = Number(env.STALE_MS) || STALE_MS;
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"t":"ping"}', '{"t":"pong"}'));
     ctx.blockConcurrencyWhile(async () => {
       // Waking from hibernation: restore the floor if its holder is still here.
@@ -42,7 +60,7 @@ export class Channel extends DurableObject<Env> {
         this.armSilence();
       } else if (saved) {
         await ctx.storage.delete("floor");
-        await ctx.storage.deleteAlarm();
+        await this.schedule();
       }
     });
   }
@@ -50,6 +68,7 @@ export class Channel extends DurableObject<Env> {
   // A new client. The Worker has already checked the token, channel and name.
   async fetch(request: Request): Promise<Response> {
     const name = new URL(request.url).searchParams.get("name") ?? "";
+    await this.dropSilent(); // so joined never lists a Member that's gone
     const members = this.members();
     if (members.length >= MAX_MEMBERS) return new Response("Channel full\n", { status: 409 });
 
@@ -60,7 +79,7 @@ export class Channel extends DurableObject<Env> {
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
     const me: Member = { id, name };
-    server.serializeAttachment(me);
+    server.serializeAttachment({ ...me, seen: Date.now() } satisfies Attachment);
 
     send(server, {
       t: "joined",
@@ -70,13 +89,18 @@ export class Channel extends DurableObject<Env> {
       talking: this.floor?.who ?? null,
     });
     this.broadcast({ t: "member", id, name, present: true }, server);
+    await this.schedule();
     return new Response(null, { status: 101, webSocket: client });
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const me = memberOf(ws);
     if (!me) return;
-    if (typeof message !== "string") return this.onFrame(ws, me, message);
+    if (typeof message !== "string") {
+      this.heard.set(ws, Date.now());
+      return this.onFrame(ws, me, message);
+    }
+    ws.serializeAttachment({ ...me, seen: Date.now() } satisfies Attachment); // rare: kept across hibernation
 
     let msg: { t?: unknown };
     try {
@@ -111,9 +135,11 @@ export class Channel extends DurableObject<Env> {
     await this.onLeave(ws);
   }
 
-  // The 60-second limit.
+  // The 60-second limit, and Members gone silent: the alarm is set for whichever comes first.
   async alarm(): Promise<void> {
     if (this.floor && Date.now() - this.floor.grantedAt >= LIMIT_MS - 100) await this.endTurn("limit");
+    await this.dropSilent();
+    await this.schedule();
   }
 
   private async onFloor(ws: WebSocket, me: Member): Promise<void> {
@@ -124,7 +150,7 @@ export class Channel extends DurableObject<Env> {
       this.broadcast({ t: "talking", who: me.id }, ws);
       this.armSilence(); // silence is counted from the grant
       await this.ctx.storage.put("floor", this.floor);
-      await this.ctx.storage.setAlarm(this.floor.grantedAt + LIMIT_MS);
+      await this.schedule();
     } else if (this.floor.who === me.id) {
       send(ws, { t: "granted" });
     } else {
@@ -148,6 +174,36 @@ export class Channel extends DurableObject<Env> {
     if (!me) return;
     if (this.floor?.who === me.id) await this.endTurn("left");
     this.broadcast({ t: "member", id: me.id, name: me.name, present: false }, ws);
+    await this.schedule();
+  }
+
+  /** Closes and lets go every Member not heard from for staleMs. */
+  private async dropSilent(): Promise<void> {
+    const now = Date.now();
+    for (const ws of this.openSockets()) {
+      if (now - this.lastHeard(ws) < this.staleMs - 100) continue;
+      await this.onLeave(ws);
+      try {
+        ws.close(1000, "no ping");
+      } catch {
+        // already closed
+      }
+    }
+  }
+
+  /** When we last heard from a socket: an automatic ping, a message or a Frame, or its join. */
+  private lastHeard(ws: WebSocket): number {
+    const seen = (ws.deserializeAttachment() as Attachment | null)?.seen ?? 0;
+    const pinged = this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? 0;
+    return Math.max(seen, pinged, this.heard.get(ws) ?? 0);
+  }
+
+  /** Sets the alarm for the next deadline: the Turn's 60 s limit, or a Member going silent. */
+  private async schedule(): Promise<void> {
+    const deadlines = this.openSockets().map((ws) => this.lastHeard(ws) + this.staleMs);
+    if (this.floor) deadlines.push(this.floor.grantedAt + LIMIT_MS);
+    if (deadlines.length === 0) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(Math.min(...deadlines));
   }
 
   private async endTurn(reason: EndReason): Promise<void> {
@@ -157,7 +213,7 @@ export class Channel extends DurableObject<Env> {
     this.clearSilence();
     this.broadcast({ t: "end", who, reason }); // everyone, the talker included
     await this.ctx.storage.delete("floor");
-    await this.ctx.storage.deleteAlarm();
+    await this.schedule();
   }
 
   private armSilence(): void {
@@ -193,7 +249,8 @@ export class Channel extends DurableObject<Env> {
 }
 
 function memberOf(ws: WebSocket): Member | null {
-  return (ws.deserializeAttachment() as Member | null) ?? null;
+  const a = ws.deserializeAttachment() as Attachment | null;
+  return a ? { id: a.id, name: a.name } : null;
 }
 
 function send(ws: WebSocket, message: object | ArrayBuffer): void {
