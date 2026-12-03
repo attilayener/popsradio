@@ -61,7 +61,7 @@ Every control message is a JSON object in a text frame, with its type in `t`. Cl
 |---|---|
 | `{"t":"floor"}` | The talk button went down |
 | `{"t":"end"}` | The talk button came up, after the last audio frame has been sent |
-| `{"t":"private","on":true}` | The member flipped the channel's Transcribe / Private switch |
+| `{"t":"private","on":true}` | The member flipped the channel's Private control |
 | `{"t":"ping"}` | Every 30 seconds |
 
 There is no client "join" message: the channel and name in the URL do that job, and `joined` is the answer.
@@ -121,7 +121,7 @@ The same on every client (decided on #112):
 - **Colours:** CONNECTING `#555555`, READY `#4A4A4A`, … `#6A6A6A`, TALKING `#C62828`, LISTENING `#2E7D32`, with white text. NOT CONNECTED and WAIT are amber `#C77C02` with dark text `#1C1C1C`, because white on that amber is only about 3:1.
 - **The talk button** is orange `#E86A1C`, labelled HOLD TO TALK.
 - **A member's name** is the last name this client saw for that sender id, even after they go off the channel. "Someone" only if it never saw one.
-- **Transcripts:** the newest is always shown with the talker's name; older ones may sit below it where there is room. There is no per-client show/hide: the only control is the channel's Transcribe / Private switch (see [Private](#private)). Each shows its time: "7:51" today, "Yesterday 7:51", then "Tue 3 Dec 7:51", in the client's own time zone.
+- **Transcripts:** the newest is always shown with the talker's name; older ones may sit below it where there is room. There is no per-client show/hide: the only control is the channel's Private control (see [Private](#private)). Each shows its time: "7:51" today, "Yesterday 7:51", then "Tue 3 Dec 7:51", in the client's own time zone.
 
 **Playback** starts 80 ms after the first frame of a turn arrives, to absorb uneven delivery. This is a starting value for Wi-Fi; the hack day measurements will say whether mobile data needs more.
 
@@ -154,7 +154,7 @@ The service keeps every transcript of a channel, words only, never audio, until 
 
 Each channel has one mode, kept by the service: **Transcribe** (the default) or **Private**. While it is Private, no turn on the channel is transcribed or kept, for anyone. Transcripts from before stay listed; Private turns leave no line.
 
-- **Any member flips it** by sending `{"t":"private","on":true|false}`, from a two-way Transcribe / Private switch with no confirm. It stays until someone flips it back, even after everyone goes off the channel.
+- **Any member flips it** by sending `{"t":"private","on":true|false}`, from the **Private control**: a small chip that reads "Private: off" (an open padlock, quiet) or "Private: on" (a closed padlock, filled), the same width both ways. One tap flips it, with no confirm. It stays until someone flips it back, even after everyone goes off the channel.
 - **The service tells every member on the channel** with `{"t":"private","on":…,"who":…,"name":…}`, and gives the current mode in `joined`'s `private`.
 - **Both ends enforce it.** While Private, clients don't POST their turns to `/transcribe`, and the service answers **409** to any that arrive (an old client, or one sent just as the mode flipped) and stores and sends nothing.
 - **Every client shows it.** A steady Private marker while it's on. When it changes, a line like "Chris turned Private on" or "Chris turned transcripts back on" for 5 s, and a short two-note chime: falling for Private, rising for Transcribe. A dimmed screen brightens; a sleeping R1 is not woken for it. An entry is at most about 1 KB, since a turn is at most 62 s.

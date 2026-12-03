@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pop's Radio: who changed what, day by day</title>
+<style>
+  :root { --paper: #ebe8e1; --sheet: #f6f5f1; --behind: #f3efe6; --card: #fff; --ink: #1d1c1a; --quiet: #5f5b53; --line: #dcd8ce; --a: #1f6f5c; --b: #b4541f; --new: #2f5fd0;
+    --ease: cubic-bezier(.22, 1, .36, 1); --step: 46px; --stack: 4; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; overflow: hidden; background: var(--paper); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  h1 { position: absolute; left: -9999px; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  :focus-visible { outline: 3px solid var(--new); outline-offset: 2px; }
+
+  /* The stack: earlier days wait behind the day in front, each a step higher and a little smaller. */
+  #stack { position: absolute; inset: 0 150px 0 0; }
+  .behind { position: absolute; left: 4vw; right: 4vw; top: 0; height: 120px; padding: 12px 28px; border: 0; border-radius: 26px 26px 0 0; background: var(--behind); text-align: left;
+    display: flex; justify-content: space-between; align-items: flex-start; box-shadow: 0 -1px 0 rgba(0,0,0,.04), 0 -8px 24px rgba(0,0,0,.04); transform-origin: 50% 0; transition: transform .6s var(--ease), opacity .4s; }
+  .behind b { font-weight: 650; } .behind span { color: var(--quiet); }
+  #sheet { position: absolute; left: 4vw; right: 4vw; bottom: 0; top: calc(var(--step) * var(--stack) + 24px); border-radius: 28px 28px 0 0; background: var(--sheet);
+    box-shadow: 0 -2px 0 rgba(0,0,0,.03), 0 -18px 50px rgba(0,0,0,.08); overflow: auto; padding: 34px 44px 120px; }
+  #sheet.from-back { animation: from-back .5s var(--ease); } #sheet.from-front { animation: from-front .5s var(--ease); }
+  @keyframes from-back { from { transform: translateY(-34px) scale(.955); opacity: .3; } }
+  @keyframes from-front { from { transform: translateY(40px) scale(1.04); opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { #sheet, .behind { animation: none !important; transition: none !important; } }
+
+  h2 { margin: 0 0 22px; font-size: 1rem; font-weight: 650; } h2 span { color: var(--quiet); font-weight: 400; }
+  .people { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 40px 56px; }
+  h3 { margin: 0 0 4px; font-size: 2.3rem; letter-spacing: -.03em; line-height: 1.1; }
+  .tally { color: var(--quiet); margin-bottom: 18px; padding-bottom: 10px; border-bottom: 3px solid var(--who); }
+  h4 { margin: 20px 0 8px; font-size: .9rem; font-weight: 650; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+  .card { display: flex; flex-direction: column; gap: 6px; min-height: 104px; padding: 12px; border-radius: 8px; background: var(--card); color: inherit; text-decoration: none;
+    box-shadow: 0 1px 2px rgba(0,0,0,.08), 0 6px 16px rgba(0,0,0,.04); transition: transform .2s var(--ease), box-shadow .2s; }
+  .card:hover { transform: translateY(-2px); box-shadow: 0 2px 4px rgba(0,0,0,.1), 0 12px 24px rgba(0,0,0,.07); }
+  .card a.link { display: flex; flex-direction: column; gap: 6px; flex: 1; color: inherit; text-decoration: none; }
+  /* A snapshot: the page as it stood after this change, drawn small. Click it to compare with before. */
+  .snap { position: relative; display: block; width: 100%; aspect-ratio: 16 / 10; padding: 0; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; background: #fff; }
+  .snap iframe { position: absolute; left: 0; top: 0; width: 1280px; height: 800px; border: 0; transform-origin: 0 0; pointer-events: none; }
+  .snap span { position: absolute; right: 6px; bottom: 6px; padding: 2px 8px; border-radius: 99px; background: rgba(29,28,26,.82); color: #fff; font: 11px system-ui, sans-serif; }
+  .card .top { display: flex; justify-content: space-between; font: 12px ui-monospace, Menlo, monospace; color: var(--quiet); }
+  .card .title { font-size: .875rem; line-height: 1.35; flex: 1; }
+  .card img { width: 100%; height: 86px; object-fit: cover; border-radius: 4px; background: var(--paper); }
+  .chip { font: 11px system-ui, sans-serif; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--line); }
+  .chip.open { border-color: var(--b); color: var(--b); } .chip.new { border-color: var(--new); background: var(--new); color: #fff; }
+  .none { color: var(--quiet); font-style: italic; }
+  .notice { margin: 0 0 18px; padding: 10px 14px; border-radius: 8px; background: var(--behind); border: 1px solid var(--line); font-size: .875rem; }
+  .msg { max-width: 34rem; margin: 18vh auto; text-align: center; color: var(--quiet); }
+
+  /* The rail: one tick per day with work, older days toward the top. */
+  #rail { position: absolute; top: 0; bottom: 0; right: 0; width: 150px; overflow-y: auto; padding: 24px 18px 70px 0; display: flex; flex-direction: column; justify-content: flex-end; gap: 2px; }
+  .tick { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-height: 24px; padding: 0; border: 0; background: none; color: var(--quiet); font: 11px ui-monospace, Menlo, monospace; }
+  .tick i { display: flex; height: 3px; border-radius: 2px; overflow: hidden; } .tick i u { display: block; height: 100%; }
+  .tick[aria-current] { color: var(--ink); font: 650 13px system-ui, sans-serif; } .tick[aria-current] span { white-space: nowrap; background: var(--card); padding: 5px 11px; border-radius: 99px; box-shadow: 0 2px 10px rgba(0,0,0,.1); }
+
+  #dock { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); display: flex; gap: 4px; padding: 6px; border-radius: 99px; background: rgba(255,255,255,.82); backdrop-filter: blur(16px); box-shadow: 0 6px 28px rgba(0,0,0,.14); }
+  #dock button { min-height: 44px; min-width: 44px; padding: 0 16px; border: 0; border-radius: 99px; background: none; }
+  #dock button:hover { background: rgba(0,0,0,.06); } #dock button:disabled { opacity: .3; cursor: default; }
+  #dock #today { background: var(--ink); color: #fff; font-weight: 600; }
+
+  dialog { width: min(1180px, 94vw); max-height: 94vh; border: 0; border-radius: 16px; padding: 20px; background: var(--sheet); color: var(--ink); box-shadow: 0 30px 90px rgba(0,0,0,.35); }
+  dialog::backdrop { background: rgba(30,28,24,.45); backdrop-filter: blur(6px); }
+  .pickers { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: end; margin-bottom: 12px; }
+  .pickers strong { flex-basis: 100%; }
+  .pickers label { display: grid; gap: 3px; font-size: .8rem; color: var(--quiet); }
+  select, .pickers button { font: inherit; min-height: 40px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); max-width: 22rem; }
+  #frames { position: relative; height: 62vh; border-radius: 8px; overflow: hidden; background: #fff; border: 1px solid var(--line); }
+  #frames iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
+  #frames .edge { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--new); pointer-events: none; }
+  #split { width: 100%; margin-top: 10px; }
+  .sides { display: flex; justify-content: space-between; font-size: .8rem; color: var(--quiet); }
+  footer { position: absolute; right: 12px; bottom: 8px; width: 130px; text-align: right; font-size: 11px; line-height: 1.3; color: var(--quiet); } footer a { color: inherit; }
+</style>
+</head>
+<body>
+<h1>Pop's Radio: who changed what, day by day</h1>
+<div id="stack"><div id="behind"></div><main id="sheet" tabindex="-1"><p class="msg">Reading the repo from GitHub…</p></main></div>
+<nav id="rail" aria-label="Days with work"></nav>
+<div id="dock">
+  <button id="older" aria-label="Earlier day" title="Earlier day (left arrow)">←</button>
+  <button id="today">Latest</button>
+  <button id="newer" aria-label="Later day" title="Later day (right arrow)">→</button>
+  <button id="compare">Compare a page</button>
+  <button id="refresh" aria-label="Read GitHub again" title="Read GitHub again">↻</button>
+</div>
+<footer>Stacked days borrowed from <a href="https://github.com/krispuckett/rounds">Rounds</a> by Kris Puckett.</footer>
+
+<dialog id="cmp" aria-labelledby="cmp-title">
+  <div class="pickers">
+    <strong id="cmp-title">Compare a page at two points in time</strong>
+    <label>Page <select id="file"></select></label>
+    <label>Before <select id="before"></select></label>
+    <label>After <select id="after"></select></label>
+    <button id="close">Close</button>
+  </div>
+  <div id="frames"><iframe id="fa" title="After" sandbox="allow-scripts"></iframe><iframe id="fb" title="Before" sandbox="allow-scripts"></iframe><div class="edge" id="edge"></div></div>
+  <input id="split" type="range" min="0" max="100" value="50" aria-label="Drag to move between before, on the left, and after, on the right">
+  <div class="sides"><span>Before</span><span>After</span></div>
+</dialog>
+
+<script>
+// ---- what to show: change these three to point the page at another repo
+const REPO = 'cgbarlow/popsradio';
+const PEOPLE = [{ login: 'cgbarlow', name: 'Chris', colour: 'var(--a)' }, { login: 'richardofortune', name: 'Richard', colour: 'var(--b)' }];
+const AREAS = [ // the lane label an issue carries, else the first pattern its pull request's title matches
+  { name: 'R1 app', label: 'lane:r1', title: /\bR1\b|android/i },
+  { name: 'Browser Radio and site', label: 'lane:web', title: /talk\.html|site|page|tinker|card/i },
+  { name: 'Channel service', label: 'lane:service', title: /service|tracker|smoke|laptop|tone talker|recorder/i },
+  { name: 'ESP32 and C core', label: 'lane:core', title: /\bcore\b|esp32|firmware|playout|sounds in C/i },
+  { name: 'Protocol and rules', label: '', title: /protocol|agents\.md|readme|docs?\b|notes/i },
+];
+const API = `https://api.github.com/repos/${REPO}`;
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// ---- pure helpers
+const dayKey = iso => new Date(iso).toLocaleDateString('en-CA'); // YYYY-MM-DD in this browser's time zone
+const dayName = key => new Date(key + 'T12:00').toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
+function areaOf(pr, labelsByIssue) {
+  const closes = [...`${pr.title} ${pr.body || ''}`.matchAll(/#(\d+)/g)].map(m => labelsByIssue.get(+m[1]) || []).flat();
+  return (AREAS.find(a => a.label && closes.includes(a.label)) || AREAS.find(a => a.title.test(pr.title)) || { name: 'Other' }).name;
+}
+const imagesIn = body => [...(body || '').matchAll(/!\[[^\]]*\]\((https:\/\/[^)\s]+)\)|<img[^>]+src="(https:\/\/[^"]+)"/g)].map(m => m[1] || m[2]).slice(0, 2);
+/** The pages a change's files can alter the look of: an .html file itself, or the page a stylesheet or script belongs to. */
+function pagesFor(files) {
+  const html = files.filter(f => /\.html$/.test(f));
+  const viaAsset = files.filter(f => /^[^/]+\.(css|js)$/.test(f)).map(f => f.startsWith('site.') ? 'index.html' : f.replace(/[-.].*$/, '') + '.html'); // talk-player.js belongs to talk.html
+  return [...new Set([...html, ...viaAsset])];
+}
+console.assert(pagesFor(['talk-player.js', 'talk.css', 'service/src/x.ts']).join() === 'talk.html' && pagesFor(['site.css'])[0] === 'index.html' && pagesFor(['tools/soundboard.html'])[0] === 'tools/soundboard.html', 'pages a change touches');
+console.assert(areaOf({ title: 'Wheel changes Channel', body: 'Closes #57' }, new Map([[57, ['lane:r1']]])) === 'R1 app', 'area from the closed issue');
+console.assert(areaOf({ title: 'Playout buffer: play heard Frames', body: '' }, new Map()) === 'ESP32 and C core', 'area from the title');
+console.assert(imagesIn('x ![a](https://e.x/1.png) <img src="https://e.x/2.png">').length === 2, 'images in a body');
+
+// ---- reading GitHub. No sign-in, so 60 requests an hour: results are kept for five minutes.
+async function gh(path) {
+  const r = await fetch(path.startsWith('http') ? path : API + path, { headers: { Accept: 'application/vnd.github+json' } });
+  if (r.status === 403 || r.status === 429) { const at = new Date(r.headers.get('X-RateLimit-Reset') * 1000); throw new Error(`GitHub allows 60 requests an hour without signing in, and they're used up. Try again after ${at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`); }
+  if (!r.ok) throw new Error(`GitHub answered ${r.status} for ${path}`);
+  return r.json();
+}
+async function load(fresh) {
+  const kept = JSON.parse(localStorage.getItem('changes2:' + REPO) || 'null');
+  if (!fresh && kept && Date.now() - kept.at < 5 * 60e3) return kept.items;
+  try { notice = ''; return await read(); }
+  catch (e) { // GitHub said no: show the last read, however old, and say so
+    if (!kept) throw e;
+    notice = `${e.message} Showing what was read at ${new Date(kept.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`;
+    return kept.items;
+  }
+}
+let notice = '';
+async function read() {
+  let items = [];
+  for (let page = 1; page <= 4; page++) { // ponytail: the newest 400 issues and pull requests; page further if the repo outgrows that
+    const got = await gh(`/issues?state=all&per_page=100&sort=updated&page=${page}`);
+    items = items.concat(got.map(i => ({ n: i.number, title: i.title, login: i.user.login, body: (i.body || '').slice(0, 4000), labels: i.labels.map(l => l.name), url: i.html_url, pr: !!i.pull_request, merged: i.pull_request?.merged_at || null, created: i.created_at, open: i.state === 'open', draft: !!i.draft })));
+    if (got.length < 100) break;
+  }
+  const shas = new Map(); // each pull request's commits: where it started, and where it ended up
+  for (let page = 1; page <= 2; page++) {
+    const got = await gh(`/pulls?state=all&per_page=100&sort=updated&direction=desc&page=${page}`);
+    for (const p of got) shas.set(p.number, { before: p.base.sha, after: p.merged_at ? p.merge_commit_sha : p.head.sha });
+    if (got.length < 100) break;
+  }
+  items = items.map(i => ({ ...i, ...(shas.get(i.n) || {}) }));
+  localStorage.setItem('changes2:' + REPO, JSON.stringify({ at: Date.now(), items }));
+  return items;
+}
+
+// ---- the view
+let days = [], byDay = new Map(), cur = 0;
+const seenKey = 'changes:seen:' + REPO, lastSeen = +localStorage.getItem(seenKey) || 0;
+
+function build(items) {
+  const labels = new Map(items.filter(i => !i.pr).map(i => [i.n, i.labels]));
+  byDay = new Map();
+  for (const p of items.filter(i => i.pr && (i.merged || i.open))) {
+    const when = p.merged || p.created, key = dayKey(when);
+    if (!byDay.has(key)) byDay.set(key, []);
+    byDay.get(key).push({ ...p, when, area: areaOf(p, labels), isNew: lastSeen > 0 && Date.parse(when) > lastSeen });
+  }
+  days = [...byDay.keys()].sort();
+  cur = days.length - 1;
+}
+const who = login => PEOPLE.find(p => p.login === login) || { login, name: login, colour: 'var(--quiet)' };
+const tally = list => PEOPLE.map(p => [p, list.filter(c => c.login === p.login).length]).filter(([, n]) => n).map(([p, n]) => `${p.name} ${n}`).join(' · ') || `${list.length} from others`;
+
+function draw(from) {
+  if (!days.length) { $('sheet').innerHTML = '<p class="msg">No pull requests yet.</p>'; return; }
+  const key = days[cur], list = byDay.get(key);
+  const people = [...PEOPLE, ...[...new Set(list.map(c => c.login))].filter(l => !PEOPLE.some(p => p.login === l)).map(who)];
+  $('sheet').innerHTML = (notice ? `<p class="notice" role="status">${esc(notice)}</p>` : '') + `<h2>${esc(dayName(key))} <span>· ${list.length} change${list.length === 1 ? '' : 's'}</span></h2><div class="people">` + people.map(p => {
+    const mine = list.filter(c => c.login === p.login), areas = [...new Set(mine.map(c => c.area))];
+    return `<section style="--who:${p.colour}"><h3>${esc(p.name)}</h3><div class="tally">${mine.length ? `${mine.filter(c => c.merged).length} merged${mine.some(c => !c.merged) ? `, ${mine.filter(c => !c.merged).length} in progress` : ''}` : 'Nothing on this day'}</div>` +
+      (mine.length ? areas.map(a => `<h4>${esc(a)}</h4><div class="cards">` + mine.filter(c => c.area === a).sort((x, y) => x.when < y.when ? -1 : 1).map(c =>
+        `<div class="card" data-n="${c.n}"><a class="link" href="${esc(c.url)}" target="_blank" rel="noopener">${imagesIn(c.body).map(u => `<img src="${esc(u)}" alt="" loading="lazy">`).join('')}<span class="top"><span>#${c.n}</span><span>${c.isNew ? '<span class="chip new">new</span> ' : ''}${c.merged ? '<span class="chip">merged</span>' : `<span class="chip open">${c.draft ? 'draft' : 'in review'}</span>`}</span></span><span class="title">${esc(c.title)}</span></a></div>`).join('') + '</div>').join('') : '') + '</section>';
+  }).join('') + '</div>';
+  $('sheet').className = from || ''; $('sheet').scrollTop = 0;
+  snapshots(key, list);
+
+  // the days before this one, deepest first so each nearer one lies over the one behind
+  const back = days.slice(Math.max(0, cur - 4), cur).reverse();
+  document.documentElement.style.setProperty('--stack', back.length);
+  $('behind').innerHTML = back.map((k, i) => ({ k, i })).reverse().map(({ k, i }) =>
+    `<button class="behind" data-day="${k}" style="transform: translateY(calc(var(--step) * ${back.length - 1 - i} + 12px)) scale(${1 - .035 * (i + 1)}); opacity: ${1 - .17 * i}"><b>${esc(dayName(k).split(',')[0])} <span>${esc(dayName(k).split(', ')[1] || '')}</span></b><span>${esc(tally(byDay.get(k)))}</span></button>`).join('');
+
+  const most = Math.max(...days.map(k => byDay.get(k).length));
+  $('rail').innerHTML = days.map((k, i) => { const l = byDay.get(k); return `<button class="tick" data-day="${k}" ${i === cur ? 'aria-current="date"' : ''} title="${esc(dayName(k))}: ${esc(tally(l))}"><span>${esc(i === cur ? dayName(k).replace(/^(\w{3})\w*/, '$1') : new Date(k + 'T12:00').toLocaleDateString([], { month: 'short', day: 'numeric' }))}</span><i style="width:${8 + 46 * l.length / most}px">${PEOPLE.map(p => `<u style="flex:${l.filter(c => c.login === p.login).length};background:${p.colour}"></u>`).join('')}<u style="flex:${l.filter(c => !PEOPLE.some(p => p.login === c.login)).length};background:var(--quiet)"></u></i></button>`; }).join('');
+  $('rail').querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
+  $('older').disabled = cur === 0; $('newer').disabled = cur === days.length - 1;
+}
+function go(i) { i = Math.max(0, Math.min(days.length - 1, i)); if (i === cur) return; const from = i < cur ? 'from-back' : 'from-front'; cur = i; draw(''); requestAnimationFrame(() => $('sheet').className = from); }
+
+async function start(fresh) {
+  try { build(await load(fresh)); draw('from-front'); }
+  catch (e) { $('sheet').innerHTML = `<p class="msg">${esc(e.message)}</p>`; }
+}
+document.addEventListener('click', e => { const d = e.target.closest('[data-day]'); if (d) go(days.indexOf(d.dataset.day)); });
+$('older').onclick = () => go(cur - 1); $('newer').onclick = () => go(cur + 1); $('today').onclick = () => go(days.length - 1); $('refresh').onclick = () => start(true);
+addEventListener('keydown', e => { if ($('cmp').open || e.target.matches('select, input')) return; if (e.key === 'ArrowLeft') go(cur - 1); if (e.key === 'ArrowRight') go(cur + 1); });
+addEventListener('pagehide', () => localStorage.setItem(seenKey, Date.now()));
+
+// ---- snapshots: for a change that touches a page, show that page as the change left it
+const filesKept = JSON.parse(localStorage.getItem('changes:files:' + REPO) || '{}'), htmlKept = new Map();
+async function filesOf(c) {
+  if (filesKept[c.n]) return filesKept[c.n];
+  const files = (await gh(`/pulls/${c.n}/files?per_page=100`)).map(f => f.filename);
+  if (c.merged) { filesKept[c.n] = files; localStorage.setItem('changes:files:' + REPO, JSON.stringify(filesKept)); }
+  return files;
+}
+// An old page runs in a sealed frame: it can't see this browser's saved data and can't open a connection,
+// so an old talk.html never finds a token and never joins a Channel. This gives it empty storage of its own
+// to read, because a page that finds no storage at all stops before it draws anything.
+const SEAL = `<script>(() => { const m = {}; const store = { getItem: k => k in m ? m[k] : null, setItem: (k, v) => { m[k] = String(v); }, removeItem: k => { delete m[k]; }, clear() { for (const k in m) delete m[k]; }, key: i => Object.keys(m)[i] ?? null, get length() { return Object.keys(m).length; } };
+  for (const n of ['localStorage', 'sessionStorage']) try { Object.defineProperty(window, n, { value: store, configurable: true }); } catch {}
+  window.WebSocket = class { constructor() { this.readyState = 3; } addEventListener() {} removeEventListener() {} send() {} close() {} }; })();<\/script>`;
+async function pageAt(file, sha) { // the page as it was: its own text from GitHub, its stylesheets, scripts and images from the same commit
+  const k = sha + file;
+  if (!htmlKept.has(k)) {
+    const r = await fetch(`https://raw.githubusercontent.com/${REPO}/${sha}/${file}`);
+    if (!r.ok) throw new Error(`${file} isn't in the repo at ${sha.slice(0, 7)}`);
+    const dir = file.includes('/') ? file.replace(/[^/]+$/, '') : '';
+    htmlKept.set(k, (await r.text()).replace(/<head[^>]*>/i, m => `${m}<base href="https://cdn.jsdelivr.net/gh/${REPO}@${sha}/${dir}">${SEAL}`));
+  }
+  return htmlKept.get(k);
+}
+async function snapshots(key, list) {
+  // ponytail: one request per change, so only changes that look like they touch a page are asked about
+  for (const c of list.filter(c => c.after && (c.area === 'Browser Radio and site' || /\.html|page|site|sound board/i.test(c.title)))) {
+    try {
+      const pages = pagesFor(await filesOf(c));
+      const card = days[cur] === key && $('sheet').querySelector(`.card[data-n="${c.n}"]`);
+      if (!pages.length || !card || card.querySelector('.snap')) continue;
+      let page, html; // the first of its pages that exists after the change
+      for (page of pages) { try { html = await pageAt(page, c.after); break; } catch {} }
+      if (!html) continue;
+      const b = document.createElement('button');
+      b.className = 'snap'; b.title = `Compare ${page} before and after #${c.n}`;
+      b.innerHTML = `<iframe sandbox="allow-scripts" tabindex="-1" title=""></iframe><span>${esc(page)}</span>`;
+      b.setAttribute('aria-label', b.title);
+      b.onclick = () => openCompare(page, { sha: c.before, label: `Before #${c.n}` }, { sha: c.after, label: `After #${c.n}` });
+      card.prepend(b);
+      b.firstChild.srcdoc = html; b.firstChild.style.transform = `scale(${b.clientWidth / 1280})`;
+    } catch { /* no snapshot for this one: the page was added or removed by the change, or GitHub's hourly limit is used up */ }
+  }
+}
+
+// ---- compare: one page of the repo at two commits, with a divider to drag between them
+const versions = new Map();
+async function pick(file, before, after) {
+  if (!versions.has(file)) versions.set(file, (await gh(`/commits?path=${encodeURIComponent(file)}&per_page=40`)).map(c => ({ sha: c.sha, label: `${new Date(c.commit.author.date).toLocaleDateString([], { month: 'short', day: 'numeric' })} · ${c.commit.message.split('\n')[0].slice(0, 60)}` })));
+  const v = versions.get(file), opts = v.map(c => `<option value="${c.sha}">${esc(c.label)}</option>`).join('');
+  const extra = x => x ? `<option value="${x.sha}" selected>${esc(x.label)}</option>` : '';
+  $('before').innerHTML = extra(before) + opts; $('after').innerHTML = extra(after) + opts;
+  if (!before) $('before').selectedIndex = Math.min(1, v.length - 1);
+  if (!after) $('after').selectedIndex = 0;
+  show();
+}
+async function frame(el, sha) { try { el.srcdoc = await pageAt($('file').value, sha); } catch (e) { el.srcdoc = `<p style="font: 16px system-ui; padding: 2rem">${esc(e.message)}</p>`; } }
+function show() { frame($('fb'), $('before').value); frame($('fa'), $('after').value); split(); }
+function split() { const x = $('split').value; $('fb').style.clipPath = `inset(0 ${100 - x}% 0 0)`; $('edge').style.left = x + '%'; }
+const openCompare = async (want, before, after) => {
+  $('cmp').showModal();
+  if ($('file').options.length) { if (want) { addFile(want); pick(want, before, after); } return; }
+  try {
+    const tree = await gh('/git/trees/HEAD?recursive=1');
+    $('file').innerHTML = tree.tree.filter(f => f.type === 'blob' && /\.html$/.test(f.path) && !/node_modules|managed_components/.test(f.path)).map(f => `<option>${esc(f.path)}</option>`).join('');
+    if (want) addFile(want);
+    pick($('file').value, before, after);
+  } catch (e) { $('frames').insertAdjacentHTML('beforebegin', `<p>${esc(e.message)}</p>`); }
+};
+const addFile = f => { if (![...$('file').options].some(o => o.value === f)) $('file').add(new Option(f)); $('file').value = f; }; // a page on a branch isn't in main's list yet
+$('compare').onclick = () => openCompare();
+if (location.hash.startsWith('#compare')) openCompare(decodeURIComponent(location.hash.split('=')[1] || '')); // a link straight to one page's comparison
+$('file').onchange = () => pick($('file').value); $('before').onchange = show; $('after').onchange = show; $('split').oninput = split; $('close').onclick = () => $('cmp').close();
+
+start(false);
+</script>
+</body>
+</html>
