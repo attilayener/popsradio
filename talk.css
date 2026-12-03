@@ -1,0 +1,51 @@
+/* talk.html: the browser Radio. Same state words and colours as the R1. */
+:root {
+  --connecting: #555555;
+  --not-connected: #c77c02;
+  --ready: #4a4a4a;
+  --asking: #6a6a6a;
+  --talking: #c62828;
+  --wait: #c77c02;
+  --listening: #2e7d32;
+  color-scheme: dark;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #1c1c1c; color: #fff; }
+main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; padding: 1rem; }
+
+#setup { display: flex; flex-direction: column; gap: 0.9rem; margin-top: 2rem; }
+#setup[hidden], #radio[hidden] { display: none; }
+#setup h1 { margin: 0; color: #e86a1c; }
+#setup label { display: flex; flex-direction: column; gap: 0.3rem; font-weight: 600; }
+#setup input { font: inherit; padding: 0.7rem; border-radius: 0.5rem; border: 1px solid #555; background: #2a2a2a; color: #fff; }
+#setup button { font: inherit; font-weight: 700; font-size: 1.3rem; padding: 0.9rem; border: 0; border-radius: 0.8rem; background: #e86a1c; color: #fff; cursor: pointer; }
+
+#radio { display: flex; flex-direction: column; flex: 1; gap: 0.8rem; }
+#face {
+  flex: 1; min-height: 14rem; border-radius: 1.2rem; background: var(--connecting);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 1rem;
+}
+#word { font-size: clamp(2.4rem, 11vw, 4rem); font-weight: 800; letter-spacing: 0.02em; }
+#who { font-size: 1.8rem; font-weight: 700; min-height: 1.2em; }
+#detail { opacity: 0.85; min-height: 1.3em; }
+#face[data-state="NOT CONNECTED"] { background: var(--not-connected); }
+#face[data-state="READY"] { background: var(--ready); }
+#face[data-state="…"] { background: var(--asking); }
+#face[data-state="TALKING"] { background: var(--talking); }
+#face[data-state="WAIT"] { background: var(--wait); }
+#face[data-state="LISTENING"] { background: var(--listening); }
+
+#members { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.4rem; }
+#members li { background: #333; border-radius: 99rem; padding: 0.25rem 0.75rem; }
+#members li.you { outline: 2px solid #e86a1c; }
+#members li.talking { background: var(--listening); }
+
+#talk {
+  font: inherit; font-size: 1.6rem; font-weight: 800; min-height: 7rem; border: 0; border-radius: 1.2rem;
+  background: #e86a1c; color: #fff; cursor: pointer;
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+#talk.down { background: #b94f0f; transform: scale(0.98); }
+.small { font-size: 0.85rem; opacity: 0.75; text-align: center; margin: 0; }
+.small a { color: inherit; }
