@@ -259,7 +259,9 @@ class MainActivity : Activity(), ChannelClient.Events {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(strip, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            addView(modeChip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = 8 })
+            // marginEnd keeps the chip's words clear of Android's privacy dot: with the bars hidden
+            // (#111), the mic-in-use indicator is drawn in the top right corner, over "off".
+            addView(modeChip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = 8; marginEnd = CHIP_CLEAR_OF_DOT_PX })
         }
         // For 5 s after a flip, who flipped it (#124). GONE the rest of the time.
         modeLine = TextView(this).apply {
@@ -714,6 +716,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         const val CHIP_ICON_PX = 26
         const val CHIP_GAP_PX = 6 // between the padlock and the words
         const val CHIP_PAD_PX = 11
+        const val CHIP_CLEAR_OF_DOT_PX = 48
         /** NOT CONNECTED and WAIT's amber, with [DARK_TEXT] on it (#112). */
         val AMBER = Color.rgb(0xC7, 0x7C, 0x02)
         val DARK_TEXT = Color.rgb(0x1C, 0x1C, 0x1C)
