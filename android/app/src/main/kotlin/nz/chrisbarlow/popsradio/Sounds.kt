@@ -13,10 +13,10 @@ import kotlin.random.Random
  *
  * | Moment                               | Sound                       |
  * |--------------------------------------|-----------------------------|
- * | `granted`                            | [chirp] (muffled static)    |
+ * | `granted`                            | [chirp] (a short beep)      |
  * | Button down with no connection       | [buzz]                      |
  * | `denied`                             | [busy]                      |
- * | First Frame of someone else's Turn   | [kerchunk], then speech     |
+ * | First Frame of someone else's Turn   | [kerchunk] (a faint click)  |
  * | `end` of someone else's Turn         | [roger] (beep, squelch tail)|
  *
  * Not in the protocol's table: [tick], played when the wheel changes Channel (#57),
@@ -28,39 +28,23 @@ object Sounds {
     const val PEAK = 12_000
 
     const val BUZZ_HZ = 150.0
-    /** The static's peak, as a share of [PEAK]. */
-    const val CHIRP_LEVEL = 0.28
+    const val CHIRP_HZ = 1_500.0
+    /** The chirp's peak, as a share of [PEAK]. */
+    const val CHIRP_LEVEL = 0.5
+    /** The kerchunk's peak, as a share of [PEAK]: a faint click (#92). */
+    const val KERCHUNK_LEVEL = 0.15
     const val ROGER_HZ = 1_000.0
     private const val FADE_MS = 4
 
     /**
-     * Squelch chirp: a short, muffled burst of walkie-talkie static, 100 ms. White noise
-     * through a 300 Hz high-pass and two 1.2 kHz low-passes, so it's soft rather than
-     * hissy, with a little crackle in its loudness. It fades in over 15 ms and out over
-     * 40 ms, like a squelch opening and closing, so it has no hard edge.
+     * The chirp on `granted`: a short "go ahead" beep for the Talker, like a police radio's
+     * or Zello's talk permit tone (#92), 80 ms at [CHIRP_HZ] with soft fades. Pressing asks
+     * the service for the Floor, so it tells the Talker they're through, apart from the busy
+     * tone or the buzz. Higher than the 1 kHz roger beep, so the two aren't confused.
      */
-    fun chirp(): ShortArray {
-        val rnd = Random(4)
-        val hp = onePole(300.0); val lp = onePole(1_200.0)
-        var low = 0.0; var lp1 = 0.0; var lp2 = 0.0; var crackle = 1.0
-        val n = samples(100); val attack = samples(15); val release = samples(40)
-        val x = DoubleArray(n) { i ->
-            val white = rnd.nextDouble() * 2 - 1
-            low += hp * (white - low)          // what's below 300 Hz, taken off next
-            lp1 += lp * ((white - low) - lp1)  // then the treble, twice over
-            lp2 += lp * (lp1 - lp2)
-            if (i % samples(5) == 0) crackle = 0.75 + 0.25 * rnd.nextDouble()
-            val edge = when {
-                i < attack -> 0.5 - 0.5 * cos(PI * i / attack)
-                i > n - release -> 0.5 - 0.5 * cos(PI * (n - i) / release)
-                else -> 1.0
-            }
-            lp2 * crackle * edge
-        }
-        // Static sounds far louder than a tone at the same level: peak at 0.28 of the rest (-11 dB).
-        val loudest = x.maxOf { kotlin.math.abs(it) }
-        return render(DoubleArray(x.size) { CHIRP_LEVEL * x[it] / loudest })
-    }
+    fun chirp(): ShortArray = render(DoubleArray(samples(80)) { i ->
+        CHIRP_LEVEL * sin(2 * PI * CHIRP_HZ * i / RATE)
+    }, fadeMs = 5.0)
 
     /** The smoothing factor of a one-pole filter with its corner at [hz]. */
     private fun onePole(hz: Double) = 1 - exp(-2 * PI * hz / RATE)
@@ -80,15 +64,24 @@ object Sounds {
         0.45 * (sin(2 * PI * 480 * i / RATE) + sin(2 * PI * 620 * i / RATE))
     })
 
-    /** Kerchunk: a 70 ms thump of noise and a low knock, as a radio's squelch opens. */
+    /**
+     * Kerchunk: a faint click as someone else's Turn starts, like a classic radio's squelch
+     * opening (#92). A burst of noise softened above about 2 kHz that's over in a few ms,
+     * padded to 40 ms, faint. It was 70 ms of loud noise, which a Talker's
+     * open microphone nearby picked up and sent round again; a classic radio keeps the
+     * start of a Turn quiet and makes its noise at the end, after the Talker lets go.
+     */
     fun kerchunk(): ShortArray {
         val rnd = Random(1)
-        return render(DoubleArray(samples(70)) { i ->
-            val t = i.toDouble() / RATE
-            val noise = (rnd.nextDouble() * 2 - 1) * exp(-t / 0.012)
-            val knock = sin(2 * PI * 110 * t) * exp(-t / 0.030)
-            0.5 * noise + 0.6 * knock
-        })
+        val lp = onePole(2_000.0)
+        var soft = 0.0
+        val x = DoubleArray(samples(40)) { i ->
+            val t = i.toDouble() / RATE - 0.001 // starts 1 ms in, clear of the fade
+            soft += lp * ((rnd.nextDouble() * 2 - 1) - soft)
+            if (t < 0) 0.0 else soft * exp(-t / 0.001)
+        }
+        val loudest = x.maxOf { kotlin.math.abs(it) }
+        return render(DoubleArray(x.size) { KERCHUNK_LEVEL * x[it] / loudest }, fadeMs = 0.25)
     }
 
     /** Roger beep, then a squelch tail: 100 ms at 1 kHz, 20 ms quiet, 150 ms of fading noise. */
