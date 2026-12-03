@@ -25,6 +25,8 @@ object Sounds {
     const val PEAK = 12_000
 
     const val BUZZ_HZ = 150.0
+    /** The static's peak, as a share of [PEAK]. */
+    const val CHIRP_LEVEL = 0.28
     const val ROGER_HZ = 1_000.0
     private const val FADE_MS = 4
 
@@ -44,8 +46,9 @@ object Sounds {
             if (i % samples(5) == 0) crackle = 0.75 + 0.25 * rnd.nextDouble()
             band * crackle
         }
+        // Static sounds far louder than a tone at the same level: peak at 0.28 of the rest (-11 dB).
         val loudest = x.maxOf { kotlin.math.abs(it) }
-        return render(DoubleArray(x.size) { x[it] / loudest })
+        return render(DoubleArray(x.size) { CHIRP_LEVEL * x[it] / loudest })
     }
 
     /** The smoothing factor of a one-pole filter with its corner at [hz]. */

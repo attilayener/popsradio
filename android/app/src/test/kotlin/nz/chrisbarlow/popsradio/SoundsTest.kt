@@ -66,7 +66,10 @@ class SoundsTest {
     @Test fun theChirpIsAShortBurstOfStatic() {
         val s = Sounds.chirp()
         assertTrue("short enough for the 200 ms capture mute: ${ms(s)} ms", ms(s) <= 100)
-        assertTrue("heard all through", (0 until 8).all { rms(s, 10 + it * 10, 20 + it * 10) > 1500 })
+        assertTrue("heard all through", (0 until 8).all { rms(s, 10 + it * 10, 20 + it * 10) > 400 })
+        // Static sounds much louder than a tone of the same level: keep it 12 dB under the roger beep.
+        val beep = rms(Sounds.roger(), 10, 90)
+        assertTrue("quiet: ${rms(s, 10, 90)} vs the beep's $beep", rms(s, 10, 90) < beep / 4)
         // Static spreads across the voice band; a whistle or a sweep sits in part of it.
         fun band(from: Int, to: Int) = (from until to step 50).map { share(s, it.toDouble(), 10, 90) }.average()
         val bands = listOf(band(400, 1_000), band(1_000, 2_000), band(2_000, 3_000))
