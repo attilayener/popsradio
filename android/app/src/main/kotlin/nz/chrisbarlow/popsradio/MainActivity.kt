@@ -2,7 +2,6 @@ package nz.chrisbarlow.popsradio
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -216,7 +215,6 @@ class MainActivity : Activity(), ChannelClient.Events {
             setPadding(0, 12, 0, 12) // a taller target for a thumb
             // Tap to see who's on (#126); tap again, or wait 5 s, to close it.
             setOnClickListener {
-                if (wakeTouch.onlyWakes) return@setOnClickListener
                 val now = SystemClock.elapsedRealtime()
                 if (whosOn.isOpen(now)) whosOn.close() else whosOn.open(now)
                 showPanel()
@@ -253,8 +251,7 @@ class MainActivity : Activity(), ChannelClient.Events {
             minWidth = (paint.measureText("Private: off") + CHIP_ICON_PX + CHIP_GAP_PX + 2 * CHIP_PAD_PX + 1).toInt()
             setOnClickListener {
                 val c = client
-                // A touch that began on a dimmed screen only brightens it (#111's rule for taps).
-                if (wakeTouch.onlyWakes || c == null || !c.connected) return@setOnClickListener
+                if (c == null || !c.connected) return@setOnClickListener
                 c.setPrivate(!c.mode.private)
             }
         }
@@ -300,7 +297,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         }
         // The Transcripts, newest at the top, scrolled by a finger (#116). Each is shown in full.
         transcriptRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        transcriptScroll = WakeScrollView(this) { wakeTouch.onlyWakes }.apply {
+        transcriptScroll = ScrollView(this).apply {
             isFocusable = false // the wheel changes Channel; it never moves focus or scrolls here
             isVerticalScrollBarEnabled = true
             isScrollbarFadingEnabled = false // a thin bar says there's more below
@@ -324,8 +321,6 @@ class MainActivity : Activity(), ChannelClient.Events {
             }
             stateListAnimator = null // no Material lift and shadow over the orange
             setOnTouchListener { _, e ->
-                // A touch that began on a dimmed screen only brightens it: no Turn (#111).
-                if (wakeTouch.onlyWakes) return@setOnTouchListener true
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> pressed()
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> released()
@@ -484,10 +479,18 @@ class MainActivity : Activity(), ChannelClient.Events {
         setPadding(0, if (newest) 8 else 14, 8, 0) // a little room on the right for the scroll bar
     }
 
+    // Every touch brightens the screen. One that began on a dimmed screen does nothing else:
+    // no view sees it, from the finger going down to it lifting (#111, WakeTouch).
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (ev.actionMasked == MotionEvent.ACTION_DOWN) wakeTouch.down(dimmed)
+        val phase = when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> WakeTouch.Phase.DOWN
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> WakeTouch.Phase.UP
+            else -> WakeTouch.Phase.MOVE
+        }
+        val swallow = wakeTouch.swallows(phase, dimmed)
+        if (swallow && phase == WakeTouch.Phase.DOWN) Log.i(TAG, "Touch on a dimmed screen: only brightens it")
         wake()
-        return super.dispatchTouchEvent(ev)
+        return swallow || super.dispatchTouchEvent(ev)
     }
 
     // Dim the screen after 30 s with nothing happening (#96): it has to stay on to stay
@@ -726,15 +729,4 @@ class MainActivity : Activity(), ChannelClient.Events {
 
         const val TAG = "PopsRadio"
     }
-}
-
-/**
- * A [ScrollView] that holds still while [frozen] says so: a drag that began on a dimmed
- * screen only brightens it (#116, #111's rule for taps). Once the screen is bright, it scrolls.
- */
-private class WakeScrollView(context: Context, private val frozen: () -> Boolean) : ScrollView(context) {
-    override fun onInterceptTouchEvent(ev: MotionEvent) = !frozen() && super.onInterceptTouchEvent(ev)
-
-    @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(ev: MotionEvent) = frozen() || super.onTouchEvent(ev)
 }
