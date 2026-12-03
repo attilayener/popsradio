@@ -29,6 +29,10 @@ class Playout(private val startDelayMs: Long = 80) {
     var gaps = 0; private set
     var stalls = 0; private set
 
+    /** Turns that have started playing, and Turns that have played out to the end. */
+    var turnsStarted = 0; private set
+    var turnsFinished = 0; private set
+
     @Synchronized fun frame(header: FrameHeader, audio: ByteArray, now: Long) {
         val last = turns.lastOrNull()
         val turn = if (last != null && last.sender == header.sender && last.spurt == header.spurt) last
@@ -53,11 +57,13 @@ class Playout(private val startDelayMs: Long = 80) {
             if (!turn.started) {
                 if (now < turn.firstAt + startDelayMs) return null
                 turn.started = true
+                turnsStarted++
             }
             turn.frames.remove(turn.next)?.let { played++; turn.next++; return it }
             if (turn.frames.isNotEmpty()) { gaps++; turn.next++; return silence() }
             if (!turn.ended) { stalls++; return silence() }
             turns.removeFirst() // drained: on to the next Turn, if one is waiting
+            turnsFinished++
         }
     }
 

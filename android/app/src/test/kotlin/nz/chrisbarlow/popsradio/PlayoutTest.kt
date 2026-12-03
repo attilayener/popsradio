@@ -96,6 +96,35 @@ class PlayoutTest {
         assertNull(p.next(200))
     }
 
+    @Test fun countsTurnsStartingAndFinishing() {
+        heard(1, 0, 0, 0); heard(1, 0, 1, 0)
+        assertEquals(0, p.turnsStarted)
+        p.next(80)
+        assertEquals(1, p.turnsStarted)
+        p.ended(1)
+        p.next(100)
+        assertEquals(0, p.turnsFinished)
+        p.next(120) // drained
+        assertEquals(1, p.turnsFinished)
+    }
+
+    @Test fun backToBackTurnsEachStartAndFinish() {
+        heard(1, 0, 0, 0); p.ended(1)
+        heard(2, 0, 0, 10); p.ended(2)
+        repeat(4) { p.next(200) }
+        assertEquals(2, p.turnsStarted)
+        assertEquals(2, p.turnsFinished)
+    }
+
+    @Test fun aResetTurnDoesntCountAsFinished() {
+        heard(1, 0, 0, 0)
+        p.next(80)
+        p.reset()
+        p.next(100)
+        assertEquals(1, p.turnsStarted)
+        assertEquals(0, p.turnsFinished)
+    }
+
     @Test fun countsGapsAndFrames() {
         heard(1, 0, 0, 0); heard(1, 0, 2, 0)
         p.ended(1)

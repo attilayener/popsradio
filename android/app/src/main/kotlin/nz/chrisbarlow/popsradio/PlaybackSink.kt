@@ -8,7 +8,9 @@ import android.os.SystemClock
 import android.util.Log
 
 /**
- * Plays each heard Turn (#43): a [FrameSink] on the audio seam.
+ * Plays each heard Turn (#43): a [FrameSink] on the audio seam. Each Turn opens with
+ * a kerchunk and, once it has played out to its `end`, closes with a roger beep and
+ * squelch tail (#46).
  *
  * It plays on the media stream, because the home screen pins the media volume on
  * every R1, so both R1s play at the same loudness. [Playout] decides what plays
@@ -21,6 +23,8 @@ import android.util.Log
 class PlaybackSink : FrameSink {
     // TEMPORARY(hack day): raw 16 kHz PCM (codec 0); Opus (codec 1) comes in protocol v0.2.
     private val playout = Playout(startDelayMs = START_DELAY_MS)
+    private val kerchunk = Sounds.toBytes(Sounds.kerchunk())
+    private val roger = Sounds.toBytes(Sounds.roger())
     @Volatile private var running = true
     private val thread = Thread(::loop, "playback").apply { start() }
 
@@ -61,7 +65,15 @@ class PlaybackSink : FrameSink {
         try {
             while (running) {
                 if (!playing) mark = stats(track) // counts for the Turn about to start
+                val started = playout.turnsStarted
+                val finished = playout.turnsFinished
                 val audio = playout.next(SystemClock.elapsedRealtime())
+                // Someone else's Turn played out to its end: roger beep and squelch tail (#46).
+                // Only heard Turns come here, so the Talker never hears their own.
+                if (playout.turnsFinished > finished && playing) {
+                    track.write(roger, 0, roger.size)
+                    Log.i(TAG, "Roger beep")
+                }
                 if (audio == null) {
                     if (playing && !playout.busy) {
                         track.stop() // plays out what's written, then stops
@@ -76,6 +88,11 @@ class PlaybackSink : FrameSink {
                 if (!playing) {
                     track.play()
                     playing = true
+                }
+                // A Turn's first Frame: a short kerchunk, then speech (#46).
+                if (playout.turnsStarted > started) {
+                    track.write(kerchunk, 0, kerchunk.size)
+                    Log.i(TAG, "Kerchunk")
                 }
                 track.write(audio, 0, audio.size) // blocks: the track's own clock paces the loop
             }
