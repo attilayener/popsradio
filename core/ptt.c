@@ -36,6 +36,8 @@ unsigned pr_ptt_event(pr_ptt *p, pr_event ev) {
             p->state = PR_REQUESTING;
             return PR_ACT_SEND_FLOOR | PR_ACT_START_CAPTURE;
         }
+        /* Pressed again before the answer to the last press: the same Turn carries on. */
+        if (s == PR_REQUESTING) return PR_ACT_START_CAPTURE;
         return 0;
 
     case PR_EV_UP:

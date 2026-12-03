@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "frame.h"
+#include "preroll.h"
 #include "ptt.h"
 
 static uint8_t payload[640];
@@ -175,12 +176,101 @@ static void test_ptt_other_ends_while_waiting(void) {
     assert(p.state == PR_READY);
 }
 
+static void test_ptt_own_end_echo_after_new_press(void) {
+    /* The service echoes our `end` back to us. Pressing again before the echo lands must
+     * keep the new press: the echo arrives while REQUESTING and is ignored. */
+    pr_ptt p = linked();
+    pr_ptt_event(&p, PR_EV_DOWN);
+    pr_ptt_event(&p, PR_EV_GRANTED);
+    pr_ptt_event(&p, PR_EV_UP);
+    EV(p, DOWN, ACTS(PR_ACT_SEND_FLOOR, PR_ACT_START_CAPTURE));
+    EV(p, END_MINE, NONE);
+    assert(p.state == PR_REQUESTING && p.held);
+    EV(p, GRANTED, ACTS(PR_ACT_FLUSH_PREROLL, PR_ACT_CHIRP));
+    assert(p.state == PR_TALKING);
+}
+
+static void test_ptt_pressed_again_before_the_answer(void) {
+    pr_ptt p = linked();
+    pr_ptt_event(&p, PR_EV_DOWN);
+    EV(p, UP, ACTS(PR_ACT_STOP_CAPTURE));
+    EV(p, DOWN, ACTS(PR_ACT_START_CAPTURE));
+    assert(p.state == PR_REQUESTING && p.held);
+    EV(p, GRANTED, ACTS(PR_ACT_FLUSH_PREROLL, PR_ACT_CHIRP));
+    assert(p.state == PR_TALKING);
+}
+
 static void test_ptt_nonsense_ignored(void) {
     pr_ptt p = linked();
     EV(p, GRANTED, NONE);
     EV(p, UP, NONE);
     EV(p, END_MINE, NONE);
     assert(p.state == PR_READY);
+}
+
+/* ---- pre-roll: each Frame is filled with one byte value, so a Frame's identity is its first and last byte. */
+
+static const uint8_t *frame_of(uint8_t v) {
+    static uint8_t pcm[PR_PCM16_BYTES];
+    memset(pcm, v, sizeof pcm);
+    return pcm;
+}
+
+static void assert_pops(pr_preroll *r, uint8_t v) {
+    const uint8_t *pcm = pr_preroll_pop(r);
+    assert(pcm && pcm[0] == v && pcm[PR_PCM16_BYTES - 1] == v);
+}
+
+static void test_preroll_in_order(void) {
+    static uint8_t storage[3 * PR_PCM16_BYTES];
+    pr_preroll r;
+    pr_preroll_init(&r, storage, 3);
+    assert(pr_preroll_pop(&r) == NULL);
+    pr_preroll_push(&r, frame_of(1));
+    pr_preroll_push(&r, frame_of(2));
+    assert_pops(&r, 1);
+    assert_pops(&r, 2);
+    assert(pr_preroll_pop(&r) == NULL);
+}
+
+static void test_preroll_drops_oldest_when_full(void) {
+    static uint8_t storage[3 * PR_PCM16_BYTES];
+    pr_preroll r;
+    pr_preroll_init(&r, storage, 3);
+    for (uint8_t v = 1; v <= 5; v++) pr_preroll_push(&r, frame_of(v));
+    assert(r.count == 3);
+    assert_pops(&r, 3);
+    pr_preroll_push(&r, frame_of(6)); /* wraps round the end of the storage */
+    assert_pops(&r, 4);
+    assert_pops(&r, 5);
+    assert_pops(&r, 6);
+    assert(pr_preroll_pop(&r) == NULL);
+}
+
+static void test_preroll_clear(void) {
+    static uint8_t storage[3 * PR_PCM16_BYTES];
+    pr_preroll r;
+    pr_preroll_init(&r, storage, 3);
+    for (uint8_t v = 1; v <= 4; v++) pr_preroll_push(&r, frame_of(v));
+    pr_preroll_clear(&r);
+    assert(pr_preroll_pop(&r) == NULL);
+    pr_preroll_push(&r, frame_of(9));
+    assert_pops(&r, 9);
+}
+
+static void test_preroll_one_second(void) {
+    /* Guard bytes either side: ASan cannot see an overrun inside one static array. */
+    static uint8_t storage[(PR_PREROLL_FRAMES + 2) * PR_PCM16_BYTES];
+    memset(storage, 0xEE, sizeof storage);
+    pr_preroll r;
+    pr_preroll_init(&r, storage + PR_PCM16_BYTES, PR_PREROLL_FRAMES);
+    for (int i = 0; i < 60; i++) pr_preroll_push(&r, frame_of((uint8_t)i));
+    for (int i = 10; i < 60; i++) assert_pops(&r, (uint8_t)i);
+    assert(pr_preroll_pop(&r) == NULL);
+    for (size_t i = 0; i < PR_PCM16_BYTES; i++) {
+        assert(storage[i] == 0xEE);
+        assert(storage[(PR_PREROLL_FRAMES + 1) * PR_PCM16_BYTES + i] == 0xEE);
+    }
 }
 
 int main(void) {
@@ -198,7 +288,13 @@ int main(void) {
     test_ptt_link_drops_while_requesting();
     test_ptt_press_without_link();
     test_ptt_other_ends_while_waiting();
+    test_ptt_own_end_echo_after_new_press();
+    test_ptt_pressed_again_before_the_answer();
     test_ptt_nonsense_ignored();
+    test_preroll_in_order();
+    test_preroll_drops_oldest_when_full();
+    test_preroll_clear();
+    test_preroll_one_second();
     puts("ok");
     return 0;
 }

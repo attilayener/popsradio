@@ -9,6 +9,8 @@
 #define PR_CODEC_PCM16 0 /* TEMPORARY(hack-day): raw PCM until Opus (codec 1) in v0.2 */
 #define PR_CODEC_OPUS 1
 #define PR_HEADER_BYTES 8
+#define PR_PCM16_SAMPLES 320 /* codec 0: 20 ms of 16 kHz mono */
+#define PR_PCM16_BYTES 640
 #define PR_MAX_FRAME_BYTES 1500
 
 typedef struct {
