@@ -4,13 +4,15 @@ Two people, Chris (`cgbarlow`) and Richard (`richardofortune`), each point a cod
 
 Use the words in [`CONTEXT.md`](CONTEXT.md) in code, issues, PRs and comments: Radio, Member, Floor, Talker, Turn, Frame.
 
+**The hack day register is spec [#61](https://github.com/cgbarlow/popsradio/issues/61) and its sub-issues.** When you're asked to implement with no ticket named, work that register with the steps below, one ticket at a time, building test-first at the seams the spec agrees. The register is the state: closed tickets are done, and a ticket with an open draft PR is someone's work in progress.
+
 ## Taking an issue
 
-1. **Find the next ready issue.** An issue is ready when it is open, has no assignee, has no `human` label, and every issue in its "Blocked by" line is closed. Take the first ready one by tier (`must`, then `should`, then `could`), lowest number first. Take a `lane:r1` issue only when `adb devices` lists an R1 on this machine.
+1. **Find the next ready issue.** An issue is ready when it is open, is labelled `ready-for-agent`, has no assignee, has no sub-issues, and every issue under its "Blocked by" is closed. An issue with sub-issues, such as #61, is a spec: read it for context. Take the first ready one by tier (`must`, then `should`, then `could`), lowest number first. Take a `lane:r1` issue only when `adb devices` lists an R1 on this machine.
 2. **Claim it.** Run `gh issue edit <n> --add-assignee @me`, and comment `Claimed by <person>'s agent`. Read the issue again: if another claim comment came first, unassign yourself and go back to step 1.
 3. **Open a draft PR straight away.** Branch `issue-<n>-<short-name>` from the latest `main`. Push and open a draft PR whose body says `Closes #<n>`. The draft is the visible sign that the work is taken.
 4. **Build what the issue asks, in its lane.** Post progress and findings as comments on the issue as you go.
-5. **Finish when the issue's "How to check" passes.** Paste the evidence into the PR: the command output, a WAV file, or a link to a short video that a person took. Mark the PR ready, and comment on the issue asking the other person to have a look. Your person merges it once CI is green.
+5. **Finish when every acceptance criterion is ticked.** Paste the evidence into the PR: the command output, a WAV file, or a link to a short video that a person took. Mark the PR ready, and comment on the issue asking the other person to have a look. Your person merges it once CI is green.
 
 **When you are stuck,** for example because a decision belongs to a person, the spec looks wrong, or a check needs hands on an R1, comment on the issue with the question, mention your person, and wait or take another ready issue.
 
@@ -38,16 +40,20 @@ Raw 16 kHz audio, TLS only, and the shared test token are allowed until after th
 Use this shape, so any agent can pick it up cold:
 
 ```
-Blocked by #<n>, #<n>        (or: Blocked by nothing)
+## Parent
+
+#<spec issue>
 
 ## What to build
-<In CONTEXT.md words.>
+<The end-to-end behaviour, in CONTEXT.md words. End with what's not in this ticket.>
 
-## How to check
-<A command, a test, or a recording that shows it works.>
+## Acceptance criteria
 
-## Out of scope
-<What a neighbouring issue does instead.>
+- [ ] <A check: a command, a test, or a recording that shows it works>
+
+## Blocked by
+
+- #<n>            (or: None (can start immediately))
 ```
 
-Add one lane label (or `human`) and one tier label (`must`, `should`, `could`, or `side-quest`). Size it at about an hour of agent work.
+Add one lane label (or `human`) and one tier label (`must`, `should`, `could` or `side-quest`), and `ready-for-agent` unless it's `human`. Make it a sub-issue of its spec, and add each "Blocked by" as a GitHub dependency too. Size it at about an hour of agent work.
