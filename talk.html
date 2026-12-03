@@ -26,8 +26,9 @@
   <section id="radio" hidden>
     <header id="strip">
       <span id="where"></span>
-      <label class="switch"><input type="checkbox" id="show-transcripts" autocomplete="off" checked> Transcripts</label>
+      <label class="switch">Transcribe <input type="checkbox" role="switch" id="private" aria-label="Private" autocomplete="off" disabled> Private</label>
       <button id="change" type="button">change</button>
+      <p id="mode" hidden><strong id="private-mark" hidden>PRIVATE</strong> <span id="flip" role="status"></span></p>
     </header>
     <div id="face">
       <div id="word">CONNECTING</div>

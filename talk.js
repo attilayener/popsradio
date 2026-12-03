@@ -39,8 +39,8 @@ const sink = {
   end: (who) => audio?.player.end(who),
 };
 
-// Transcripts (#105): our own Turns always go for transcription, whatever the switch
-// says, so everyone sees the words. The switch only shows or hides them here.
+// Transcripts (#105): our own Turns go for transcription, so everyone sees the words.
+// Not while the Channel is Private (#125): the Radio doesn't hand us those Turns.
 let log = []; // newest first, at most LOG_MAX
 
 async function sendOwnTurn(turn) {
@@ -80,11 +80,37 @@ function drawLog() {
 }
 setInterval(() => { if (log.length && !$("radio").hidden) drawLog(); }, 10_000); // keep "time ago" true
 
-/** The switch is per device: on unless this browser turned it off. */
-function showTranscripts(on) {
-  $("show-transcripts").checked = on;
-  $("transcripts").hidden = !on;
-  $("radio").classList.toggle("no-log", !on);
+// Private (#125): the Channel's mode is on the switch and the steady PRIVATE marker.
+// A flip, anyone's, shows who did it for 5 s and plays two notes.
+let flipTimer = 0;
+
+function showMode() {
+  $("mode").hidden = $("private-mark").hidden && !$("flip").textContent;
+}
+
+function flipped({ on, name }) {
+  $("flip").textContent = on ? `${name} turned Private on` : `${name} turned transcripts back on`;
+  showMode();
+  clearTimeout(flipTimer);
+  flipTimer = setTimeout(() => { $("flip").textContent = ""; showMode(); }, 5000);
+  chime(on);
+}
+
+/** Two short notes: falling for Private, rising for Transcribe. */
+function chime(on) {
+  const ctx = audio?.ctx;
+  if (ctx?.state !== "running") return; // a suspended context would play it late, on the next tap
+  (on ? [660, 440] : [440, 660]).forEach((hz, i) => {
+    const at = ctx.currentTime + i * 0.18;
+    const note = new OscillatorNode(ctx, { frequency: hz });
+    const level = new GainNode(ctx, { gain: 0 });
+    level.gain.setValueAtTime(0, at);
+    level.gain.linearRampToValueAtTime(0.2, at + 0.02);
+    level.gain.exponentialRampToValueAtTime(0.001, at + 0.16);
+    note.connect(level).connect(ctx.destination);
+    note.start(at);
+    note.stop(at + 0.17);
+  });
 }
 
 /** Called inside the Join tap, so the browser lets audio start. */
@@ -133,10 +159,12 @@ function join() {
   const name = store.get("name"), channel = store.get("channel"), token = store.get("token");
   log = []; // a new Channel starts empty: earlier Transcripts aren't sent to a new Member either
   drawLog();
+  $("flip").textContent = "";
   radio = new Radio({
     base, token, channel, name, source: mic, sink, onChange: render,
     onSent: sendOwnTurn,
     onTranscript: addTranscript, // the Radio keeps each sender's last-known name
+    onPrivate: flipped,
   });
   radio.start();
 }
@@ -149,6 +177,11 @@ function render(v) {
   if (debug && v.state === "LISTENING" && v.framesHeard) detail = `${v.framesHeard} frames`;
   $("detail").textContent = detail;
   $("where").textContent = `#${v.channel} as ${v.name}` + (v.members.length ? ` · ${v.members.length} on` : "");
+  $("private").checked = v.private;
+  $("private").disabled = !v.you; // off the Channel, a flip would go nowhere
+  $("private-mark").hidden = !v.private;
+  $("radio").classList.toggle("private", v.private);
+  showMode();
   const ul = $("members");
   ul.replaceChildren(...v.members.map((m) => {
     const li = document.createElement("li");
@@ -173,7 +206,7 @@ talk.addEventListener("pointerup", up);
 talk.addEventListener("pointercancel", up);
 talk.addEventListener("lostpointercapture", up);
 talk.addEventListener("contextmenu", (e) => e.preventDefault());
-// Typing in a text field; the Transcripts checkbox is not typing, so space still talks.
+// Typing in a text field; the Private switch is not typing, so space still talks.
 const typing = () => { const el = document.activeElement; return el?.tagName === "TEXTAREA" || (el?.tagName === "INPUT" && el.type !== "checkbox"); };
 addEventListener("keydown", (e) => {
   if (e.code !== "Space" || typing() || $("radio").hidden) return;
@@ -202,14 +235,11 @@ $("setup").addEventListener("submit", async (e) => {
 });
 // If the browser suspended audio anyway (some phones do), the next tap resumes it.
 addEventListener("pointerdown", () => { if (audio?.ctx.state === "suspended") audio.ctx.resume(); });
-$("show-transcripts").addEventListener("change", (e) => {
-  store.set("transcripts", e.target.checked ? "on" : "off");
-  showTranscripts(e.target.checked);
-});
+// No confirm. The switch then shows what the service says, which comes straight back.
+$("private").addEventListener("change", (e) => radio?.setPrivate(e.target.checked));
 // Ask first, so a mis-tap (mid-Turn, say) doesn't drop you off the Channel.
 $("change").addEventListener("click", () => {
   if (confirm(`Leave #${store.get("channel")}?`)) showSetup();
 });
 
-showTranscripts(store.get("transcripts") !== "off");
 showSetup();
