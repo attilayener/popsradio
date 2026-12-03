@@ -15,6 +15,10 @@
 //   r.onFrame((bytes) => console.log(readFrame(bytes)));            // or read r.frames
 //   await r.close();
 //
+// It pings every 30 s, as protocol v0.1 asks, so the Channel service doesn't drop it
+// as silent. Pass `ping: false` for a Member that goes silent, or `ping: <ms>` for
+// another interval.
+//
 // BASE defaults to `wrangler dev` (http://127.0.0.1:8787); set BASE=https://pops-api.chrisbarlow.nz
 // for the live Channel service. TOKEN comes from $TOKEN, or TEST_TOKEN in service/.dev.vars.
 // TEMPORARY(hack day): the shared test token, sent in the URL.
@@ -34,6 +38,9 @@ function devToken() {
     return undefined;
   }
 }
+
+/** How often a Radio pings: every 30 s (protocol v0.1). */
+export const PING_MS = 30_000;
 
 // TEMPORARY(hack day): codec 0 is raw audio, 16 kHz mono signed 16-bit little-endian.
 export const CODEC_PCM = 0;
@@ -82,8 +89,9 @@ export function readFrame(bytes) {
  * messages) and `frames` (binary Frames, as ArrayBuffers). `onControl` and
  * `onFrame` add listeners for tools that handle each message as it comes.
  * Pass `keep: false` for a long-running tool that doesn't want them kept.
+ * It sends `{"t":"ping"}` every `ping` ms (30 s, as the protocol asks); `ping: false` never pings.
  */
-export function radio(channel, name, { base = BASE, token = TOKEN, keep = true } = {}) {
+export function radio(channel, name, { base = BASE, token = TOKEN, keep = true, ping = PING_MS } = {}) {
   const wsBase = base.replace(/\/$/, "").replace(/^http/, "ws");
   const url = `${wsBase}/channel/${channel}/ws?token=${encodeURIComponent(token ?? "")}&name=${encodeURIComponent(name)}`;
   const ws = new WebSocket(url);
@@ -107,6 +115,13 @@ export function radio(channel, name, { base = BASE, token = TOKEN, keep = true }
     ws.addEventListener("close", () => ok(false));
   });
   r.closed = new Promise((ok) => ws.addEventListener("close", () => ok()));
+  if (ping) {
+    ws.addEventListener("open", () => {
+      const timer = setInterval(() => ws.readyState === 1 && ws.send('{"t":"ping"}'), ping);
+      timer.unref?.();
+      ws.addEventListener("close", () => clearInterval(timer));
+    });
+  }
   r.onControl = (fn) => controlListeners.push(fn);
   r.onFrame = (fn) => frameListeners.push(fn);
   r.send = (m) => ws.send(typeof m === "string" ? m : JSON.stringify(m));

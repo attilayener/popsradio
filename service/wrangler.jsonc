@@ -16,6 +16,10 @@
   // Workers AI, for /transcribe (#52). It runs on Cloudflare even under
   // `wrangler dev`, so local checks make real, small, calls.
   "ai": { "binding": "AI" },
+  // A Member not heard from (no ping, message or Frame) for this many ms is
+  // dropped (#87). Radios ping every 30 s. `wrangler dev --var STALE_MS:3000`
+  // shortens it for a quick local smoke run.
+  "vars": { "STALE_MS": "75000" },
   // Free-plan Durable Objects must be SQLite-backed.
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Channel"] }]
   // TEST_TOKEN is a secret: `wrangler secret put TEST_TOKEN` for the deployed
