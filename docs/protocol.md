@@ -106,6 +106,9 @@ Turn:
 Frame:
 : 20 ms of audio in one binary WebSocket message, with its 8-byte header.
 
+Talk button:
+: The control a person holds to talk: a physical button, or one on a screen.
+
 Pre-roll:
 : The audio a Radio captures between the talk button going down and `granted`
   arriving, sent at the start of the Turn.
@@ -156,8 +159,8 @@ A Radio MUST send the text message `{"t":"ping"}` every 30 seconds. The service
 MUST answer `{"t":"pong"}`. If no `pong` arrives within 10 seconds, the Radio
 MUST treat the link as down and reconnect.
 
-The service SHOULD answer `ping` without waking any per-Channel state, so that
-idle Radios cost nothing. The 30-second interval keeps mobile network address
+The service answers `ping` without waking any per-Channel state, so that idle
+Radios cost nothing. The 30-second interval keeps mobile network address
 mappings open, which expire after a median of 65 seconds.
 
 ## Reconnecting
@@ -170,13 +173,13 @@ instant.
 # Control Messages
 
 Every control message is a JSON {{RFC8259}} object in a WebSocket text message,
-with its type in the member `t`. Radios and the service MUST ignore members they
+with its type in the field `t`. Radios and the service MUST ignore fields they
 do not know, and MUST ignore messages with a `t` they do not know, so that later
 versions can add to them.
 
-In the tables below, "integer" is a JSON number with no fraction, and a sender id
-is an integer from 0 to 65535, since it must fit the Frame's `sender` field
-({{audio-frames}}).
+In the tables below, a "field" is a member of the JSON object, and "integer" is
+a JSON number with no fraction. A sender id is the same number that appears in
+the Frame's 2-byte `sender` field ({{audio-frames}}).
 
 ## From the Service
 
@@ -190,7 +193,7 @@ Sent to the new Radio straight after it connects.
  "talking":null,"private":false}
 ~~~
 
-| Member | Type | Meaning |
+| Field | Type | Meaning |
 |---|---|---|
 | `v` | integer | The protocol version: 1 for this document |
 | `you` | integer | This Radio's sender id |
@@ -207,7 +210,7 @@ Sent to every other Member when a Member comes on the Channel or goes off it.
 {"t":"member","id":3,"name":"Bob","present":true}
 ~~~
 
-| Member | Type | Meaning |
+| Field | Type | Meaning |
 |---|---|---|
 | `id` | integer | The Member's sender id |
 | `name` | string | The Member's name |
@@ -230,7 +233,7 @@ Sent to the requester: someone else holds the Floor.
 {"t":"denied","who":1}
 ~~~
 
-| Member | Type | Meaning |
+| Field | Type | Meaning |
 |---|---|---|
 | `who` | integer | The sender id of the Member holding the Floor |
 {: title="denied"}
@@ -243,7 +246,7 @@ Sent to everyone except the Talker: a Turn has started.
 {"t":"talking","who":1}
 ~~~
 
-| Member | Type | Meaning |
+| Field | Type | Meaning |
 |---|---|---|
 | `who` | integer | The Talker's sender id |
 {: title="talking"}
@@ -256,7 +259,7 @@ Sent to everyone, the Talker included: a Turn has ended.
 {"t":"end","who":1,"reason":"end"}
 ~~~
 
-| Member | Type | Meaning |
+| Field | Type | Meaning |
 |---|---|---|
 | `who` | integer | The Talker's sender id |
 | `reason` | string | One of `end`, `silence`, `limit`, `left` ({{turn-taking}}) |
@@ -272,7 +275,7 @@ words of `who`'s Turn `spurt`. See {{transcripts}}.
  "text":"Lunch is at noon","at":1764792000000}
 ~~~
 
-| Member | Type | Meaning |
+| Field | Type | Meaning |
 |---|---|---|
 | `who` | integer | The Talker's sender id |
 | `name` | string | The Talker's name at the time |
@@ -292,7 +295,7 @@ Transcripts, oldest first. See {{transcripts}}.
   "text":"Lunch is at noon","at":1764792000000}]}
 ~~~
 
-| Member | Type | Meaning |
+| Field | Type | Meaning |
 |---|---|---|
 | `list` | array | Up to 20 Transcripts, oldest first, each shaped like a `transcript` message without its `t`. An empty array if there are none |
 {: title="transcripts"}
@@ -306,7 +309,7 @@ See {{private}}.
 {"t":"private","on":true,"who":3,"name":"Bob"}
 ~~~
 
-| Member | Type | Meaning |
+| Field | Type | Meaning |
 |---|---|---|
 | `on` | boolean | `true` for Private, `false` for Transcribe |
 | `who` | integer | The sender id of the Member who flipped it |
@@ -461,8 +464,7 @@ Without `channel`, `/transcribe` only answers with the words and sends nothing.
 | 502 | Transcription failed |
 {: title="/transcribe answers"}
 
-There is no per-Radio switch to hide Transcripts; the Channel's mode decides
-whether Turns are transcribed at all. How a Radio shows them is in
+The Channel's mode ({{private}}) decides whether Turns are transcribed at all. How a Radio shows them is in
 {{CLIENT-BEHAVIOUR}}.
 
 ## Coming on the Channel
@@ -546,8 +548,8 @@ If Bob presses while Alice is talking, he gets `{"t":"denied","who":1}`.
 
 # Test Vectors
 
-Implementations SHOULD check these exact bytes in their tests, so that separately
-built Radios cannot drift apart.
+Every implementation's tests check these exact bytes, so that separately built
+Radios cannot drift apart.
 
 | Header | Bytes (hex) |
 |---|---|
