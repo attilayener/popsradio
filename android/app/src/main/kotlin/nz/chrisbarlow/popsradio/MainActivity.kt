@@ -92,7 +92,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         members.clear(); talker = null; you = 0
         // The audio seam: what this R1 sends, and where what it hears goes.
         val source: FrameSource = SilentSource()
-        val sink: FrameSink = counter
+        val sink: FrameSink = SinkFanOut(PlaybackSink(), counter)
         // TEMPORARY(hack day): the shared test token, baked in from secrets.properties.
         client = ChannelClient(BuildConfig.SERVICE_URL, BuildConfig.TEST_TOKEN, channel, name, this, source, sink)
             .also { it.start() }

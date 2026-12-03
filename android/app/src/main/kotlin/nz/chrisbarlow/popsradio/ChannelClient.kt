@@ -65,7 +65,7 @@ class ChannelClient(
     fun stop() {
         running = false
         turn.reset()
-        sink.stop()
+        sink.close()
         main.removeCallbacksAndMessages(null)
         socket?.close(1000, "bye")
         socket = null
