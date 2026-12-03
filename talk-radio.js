@@ -104,6 +104,7 @@ export class Radio {
     this.waiting = false;
     this.note = "";
     const t = (this.turn = new Turn(this.you));
+    t.wasPrivate = this.private; // a Turn that was Private at any point is never sent for a Transcript
     t.spurt = this.spurt;
     t.press(); // floor, sent now or once nothing is owed
     this.spurt = t.spurt;
@@ -268,7 +269,7 @@ export class Radio {
           } else {
             t?.ended(); // the end of a Turn we'd already let go of
           }
-          if (t?.sent.length && !this.private) this.onSent?.({ who: this.you, spurt: t.spurt, frames: t.sent });
+          if (t?.sent.length && !this.private && !t.wasPrivate) this.onSent?.({ who: this.you, spurt: t.spurt, frames: t.sent });
           this.#pump();
         } else {
           this.note = `${this.members.get(m.who) ?? "Turn"} ended (${m.reason})`;
@@ -285,6 +286,7 @@ export class Radio {
       case "private":
         if (typeof m.on !== "boolean") return;
         this.private = m.on;
+        if (m.on) for (const t of [this.turn, this.holder]) if (t) t.wasPrivate = true;
         this.onPrivate?.({ on: m.on, name: m.name || "Someone" });
         break;
       default:

@@ -41,7 +41,7 @@ function fakeRadio(joined = {}) {
     r.release();
     ws.from({ t: "end", who: 1, reason: "end" });
   };
-  return { r, ws, posts, flips, turn };
+  return { r, ws, posts, flips, turn, source };
 }
 
 test("the mode comes from joined: Private when it says so, Transcribe otherwise", () => {
@@ -110,13 +110,38 @@ test("no /transcribe POST while Private; they start again with Transcribe", () =
 });
 
 test("a Turn that ends just after the flip to Private is not sent", () => {
-  const { r, ws, posts } = fakeRadio();
+  const { r, ws, posts, source } = fakeRadio();
   r.press();
   ws.from({ t: "granted" });
+  source.push(new Uint8Array(PCM_BYTES));
   ws.from({ t: "private", on: true, who: 2, name: "Chris" });
   r.release();
   ws.from({ t: "end", who: 1, reason: "end" });
   assert.equal(posts.length, 0);
+  r.stop();
+});
+
+test("a Turn that was Private at any point is not sent, even if it ends in Transcribe", () => {
+  const { r, ws, posts, source, turn } = fakeRadio({ private: true });
+  r.press();
+  ws.from({ t: "granted" });
+  source.push(new Uint8Array(PCM_BYTES));
+  ws.from({ t: "private", on: false, who: 2, name: "Chris" });
+  r.release();
+  ws.from({ t: "end", who: 1, reason: "end" });
+  assert.equal(posts.length, 0, "it started in Private");
+
+  r.press();
+  ws.from({ t: "granted" });
+  source.push(new Uint8Array(PCM_BYTES));
+  ws.from({ t: "private", on: true, who: 2, name: "Chris" });
+  ws.from({ t: "private", on: false, who: 2, name: "Chris" });
+  r.release();
+  ws.from({ t: "end", who: 1, reason: "end" });
+  assert.equal(posts.length, 0, "it was Private in the middle");
+
+  turn();
+  assert.equal(posts.length, 1, "the next Turn, all in Transcribe, is sent");
   r.stop();
 });
 
