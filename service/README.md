@@ -16,6 +16,8 @@ The shared test token isn't in the repo. Ask Chris for it.
 | `test/radio.mjs` | The shared test Radio, used by the smoke checks and the laptop tools. It joins a Channel, keeps the control messages and Frames it hears, and builds and reads Frames. How to use it is at the top of the file |
 | `test/tone-talker.mjs` | The laptop tone talker: takes the Floor and sends a real-time tone as Frames, to test any Radio's playback. See [Laptop test tools](#laptop-test-tools) |
 | `test/tone-talker-check.mjs` | Checks the tone talker from a second Member (`npm run check:tone`) |
+| `test/recorder.mjs` | The laptop recorder: a listening Member that saves each Turn as a WAV file, to test any Radio's capture. See [Laptop test tools](#laptop-test-tools) |
+| `test/recorder-check.mjs` | Checks the recorder with a clean Turn and a Turn with Frames missing (`npm run check:recorder`) |
 | `test/*.test.mjs` | Unit tests for the test Radio and the laptop tools (`npm run test:unit`) |
 
 
@@ -61,6 +63,21 @@ npm run check:tone                                # check it from a second Membe
 ```
 
 It exits 0 once the Turn ends, 1 if the Floor is denied or the Turn is cut short, and 2 if it can't join. Each Frame is sent at its due time counted from the start, so one late Frame doesn't push back the rest.
+
+**Recorder** tests a Radio's capture. It joins a Channel as a listening Member and writes each Turn it hears to a WAV file (16 kHz, mono, 16-bit), named after the Talker and the `spurt`, such as `recordings/R1-B-spurt3.wav`. Gaps in `seq` become silence, so a Turn keeps its true length. For each Turn it logs the Frame count, any gaps, the length and the level:
+
+```
+node test/recorder.mjs [--channel test] [--name Recorder] [--out ./recordings] [--turns N]
+npm run record -- --channel family --turns 1      # the same, through npm
+npm run check:recorder                            # check it with a clean Turn and a gappy one
+```
+
+```
+R1 B, spurt 3: 148 Frames, 1 gap(s), 2 Frame(s) missing, 3.00 s, peak -6.2 dBFS, RMS -24.0 dBFS, ended (end) -> recordings/R1-B-spurt3.wav
+  gap: seq 40 to 41, 40 ms of silence
+```
+
+Without `--turns` it records until Ctrl+C. A Turn ends on `end`, or when a Frame with a new sender or `spurt` arrives. If a file name is already taken (a Radio that reconnected starts again at `spurt` 0), it adds `-2`, `-3` and so on. A peak near 0 dBFS means the capture is clipping, and an RMS near `-inf` means it's silent.
 
 ## Deploy
 
