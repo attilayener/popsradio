@@ -1,12 +1,17 @@
 // talk.html: the browser Radio's page. It only wires the screen, the talk button
 // and the settings to the Radio (talk-radio.js), which follows protocol v0.1.
 //
-// ?base=http://127.0.0.1:8787 points it at a local `wrangler dev` instead of the
-// live Channel service. The token goes wherever base points, so only our service
-// or this laptop is accepted (safeBase); anything else is ignored.
+// For testing:
+//   ?base=http://127.0.0.1:8787  a local `wrangler dev` instead of the live Channel service.
+//                                The token goes wherever base points, so only our service
+//                                or this laptop is accepted (safeBase); anything else is ignored
+//   ?channel=test                the Channel to fill in
+//   ?debug                       window.talkDebug: the AudioContext, player, mic and Radio
+//   ?rawmic                      the microphone without the browser's voice processing
 
-import { Radio, silentSource } from "./talk-radio.js";
+import { Radio } from "./talk-radio.js";
 import { createPlayer } from "./talk-player.js";
+import { openMic } from "./talk-mic.js";
 import { safeBase } from "./talk-wire.js";
 
 const params = new URLSearchParams(location.search);
@@ -21,6 +26,8 @@ const store = {
 let radio = null;
 let audio = null; // { ctx, player }, made on the Join tap: browsers need a tap before audio
 let stats = null;
+let mic = null; // the microphone, opened on the Join tap; null means listen only
+let micProblem = "";
 
 /** Called inside the Join tap, so the browser lets audio start. */
 function startAudio() {
@@ -33,9 +40,22 @@ function startAudio() {
       },
     });
     audio = { ctx, player };
-    if (params.has("debug")) window.talkDebug = { ...audio, stats: () => stats, radio: () => radio };
+    if (params.has("debug")) window.talkDebug = { ...audio, stats: () => stats, radio: () => radio, mic: () => mic };
   }
   audio.ctx.resume();
+}
+
+/** Opens the microphone once, asking the browser's permission on the Join tap. */
+async function startMic() {
+  if (mic) return;
+  try {
+    mic = await openMic(audio.ctx, { raw: params.has("rawmic") });
+    micProblem = "";
+  } catch (e) {
+    mic = null;
+    micProblem = `No microphone (${e.name || e.message}), so you can only listen`;
+    console.warn("talk:", micProblem);
+  }
 }
 
 function showSetup() {
@@ -54,7 +74,7 @@ function join() {
   $("radio").hidden = false;
   const name = store.get("name"), channel = store.get("channel"), token = store.get("token");
   $("where").textContent = `#${channel} as ${name}`;
-  radio = new Radio({ base, token, channel, name, source: silentSource(), sink: audio?.player, onChange: render });
+  radio = new Radio({ base, token, channel, name, source: mic, sink: audio?.player, onChange: render });
   radio.start();
 }
 
@@ -62,7 +82,7 @@ function render(v) {
   $("face").dataset.state = v.state;
   $("word").textContent = v.state;
   $("who").textContent = v.state === "LISTENING" ? v.talkerName : "";
-  let detail = v.note;
+  let detail = v.note || micProblem;
   if (v.state === "LISTENING" && v.framesHeard) detail = `${v.framesHeard} frames`;
   $("detail").textContent = detail;
   const ul = $("members");
@@ -76,7 +96,11 @@ function render(v) {
 }
 
 // Hold to talk: mouse, touch or pen on the button, or the space bar.
-function down() { $("talk").classList.add("down"); radio?.press(); }
+function down() {
+  $("talk").classList.add("down");
+  if (!mic) { $("detail").textContent = micProblem || "No microphone"; return; }
+  radio?.press();
+}
 function up() { $("talk").classList.remove("down"); radio?.release(); }
 
 const talk = $("talk");
@@ -102,12 +126,13 @@ addEventListener("blur", up); // never stay on air because the window lost the k
 addEventListener("offline", () => radio?.networkDown());
 addEventListener("online", () => radio?.networkUp());
 
-$("setup").addEventListener("submit", (e) => {
+$("setup").addEventListener("submit", async (e) => {
   e.preventDefault();
   store.set("name", $("name").value.trim());
   store.set("channel", $("channel").value.trim());
   store.set("token", $("token").value.trim());
   startAudio();
+  await startMic();
   join();
 });
 // If the browser suspended audio anyway (some phones do), the next tap resumes it.
