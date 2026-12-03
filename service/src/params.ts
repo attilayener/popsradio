@@ -29,6 +29,18 @@ export function transcriptTarget(params: URLSearchParams): TranscriptTarget | "b
   return { channel, who, spurt };
 }
 
+/**
+ * GET /transcripts' `channel` and `before` (protocol, "Transcripts"): the Channel,
+ * and the time (ms since 1970) to list the Transcripts before; "bad" for a 400.
+ */
+export function transcriptsQuery(params: URLSearchParams): { channel: string; before: number } | "bad" {
+  const channel = params.get("channel") ?? "";
+  const digits = params.get("before") ?? "";
+  const before = /^\d{1,16}$/.test(digits) ? Number(digits) : NaN;
+  if (!CHANNEL_RE.test(channel) || !Number.isSafeInteger(before)) return "bad";
+  return { channel, before };
+}
+
 /** A whole number from 0 to 65535, written in plain digits; otherwise null. */
 function uint16(s: string | null): number | null {
   if (s === null || !/^\d{1,5}$/.test(s)) return null;
