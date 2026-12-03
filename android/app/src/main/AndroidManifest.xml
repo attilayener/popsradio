@@ -6,6 +6,10 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- The radio screen's low-latency Wi-Fi lock, which keeps Wi-Fi out of power save. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- RadioService (#97): stays on the Channel, with the microphone, while the screen sleeps. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Lets the home screen find and open Zello (Android 11+ package visibility). -->
     <queries>
@@ -17,7 +21,7 @@
         android:allowBackup="false"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
         android:supportsRtl="true">
-        <!-- The screen stays on and upright: it's a radio face, not a phone app. -->
+        <!-- Upright: it's a radio face, not a phone app. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -29,6 +33,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service
+            android:name=".RadioService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
         <!-- The R1's home screen: big buttons for our radio and Zello. -->
         <activity
             android:name=".HomeActivity"
