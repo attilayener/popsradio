@@ -1,0 +1,51 @@
+# Pop's Radio
+
+A push-to-talk family radio: a person holds a button, speaks, and everyone else on the channel hears them. These are the words the docs, the code, the issues and the coding agents all use.
+
+## Talking
+
+**Radio**:
+Any device a person talks and listens through: a flashed R1, a browser, and later an ESP32 build.
+_Avoid_: client, device, endpoint, handset
+
+**R1**:
+The Rabbit R1 hardware, flashed with LineageOS and running our app. One kind of Radio.
+_Avoid_: rabbit, handset
+
+**Channel**:
+A named group of Radios that hear each other, such as `family`.
+_Avoid_: room, group, chat
+
+**Member**:
+A Radio that is joined to a Channel right now.
+_Avoid_: participant, peer, user
+
+**Floor**:
+The right to talk on a Channel. Only one Member holds it at a time.
+_Avoid_: lock, token, mic
+
+**Talker**:
+The Member that holds the Floor.
+_Avoid_: speaker, sender
+
+**Turn**:
+One hold of the talk button by the Talker, from `granted` to `end`. Numbered on the wire by the `spurt` field.
+_Avoid_: spurt (except for the wire field itself), transmission, message, over
+
+**Frame**:
+20 ms of audio in one binary message, with its 8-byte header.
+_Avoid_: packet, chunk, buffer
+
+**Pre-roll**:
+The audio a Radio captures between the button going down and `granted` arriving, sent at the start of the Turn.
+_Avoid_: pre-buffer, lead-in
+
+**Transcript**:
+The text of one Turn, made on request by a listening Radio.
+_Avoid_: caption, subtitles, voice-to-text
+
+## Building
+
+**Channel service**:
+The Cloudflare Worker and its one Durable Object per Channel, which runs the Floor and passes Frames between Members.
+_Avoid_: server, backend, relay, gateway
