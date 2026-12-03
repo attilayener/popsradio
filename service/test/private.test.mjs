@@ -1,70 +1,9 @@
 // Unit tests for the Channel's Transcribe / Private mode (#123): the mode is kept
 // in the Channel's storage, so a fresh Channel instance (after the old one is
-// evicted with everyone off) still has it. The Durable Object runs here against a
-// small fake of its state, since `wrangler dev` can't be told to evict one.
+// evicted with everyone off) still has it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { register } from "node:module";
-
-// Lets Node load src/channel.ts: a stand-in for cloudflare:workers, and ".ts" on its imports.
-register(
-  "data:text/javascript," +
-    encodeURIComponent(`
-      export function resolve(spec, ctx, next) {
-        if (spec === "cloudflare:workers")
-          return { shortCircuit: true, url: "data:text/javascript,export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }" };
-        return next(/^\\.\\/\\w+$/.test(spec) ? spec + ".ts" : spec, ctx);
-      }`),
-);
-globalThis.WebSocketRequestResponsePair = class {};
-globalThis.WebSocketPair = function () {
-  return [socket(), socket()];
-};
-globalThis.Response = class {
-  constructor(_body, init) {
-    Object.assign(this, init);
-  }
-};
-const { Channel } = await import("../src/channel.ts");
-
-function socket() {
-  return {
-    readyState: 1,
-    sent: [],
-    send(m) {
-      this.sent.push(JSON.parse(m));
-    },
-    serializeAttachment(a) {
-      this.attachment = a;
-    },
-    deserializeAttachment() {
-      return this.attachment ?? null;
-    },
-    close() {},
-  };
-}
-
-/** A Channel instance over `stored`, with nobody on it yet. */
-async function channel(stored) {
-  const sockets = [];
-  const ctx = {
-    storage: {
-      get: async (k) => stored.get(k),
-      put: async (k, v) => void stored.set(k, v),
-      delete: async (k) => stored.delete(k),
-      setAlarm: async () => {},
-      deleteAlarm: async () => {},
-    },
-    setWebSocketAutoResponse() {},
-    getWebSocketAutoResponseTimestamp: () => null,
-    blockConcurrencyWhile: (fn) => fn(),
-    acceptWebSocket: (ws) => sockets.push(ws),
-    getWebSockets: () => sockets,
-  };
-  const ch = new Channel(ctx, {});
-  await new Promise((r) => setImmediate(r)); // the constructor's storage read
-  return { ch, join: async (name) => (await ch.fetch({ url: `http://x/?name=${name}` }), sockets.at(-1)) };
-}
+import { channel } from "./fake-channel.mjs";
 
 test("the mode survives a fresh Channel instance", async () => {
   const stored = new Map();
