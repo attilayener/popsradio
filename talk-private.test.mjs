@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { Radio, silentSource } from "./talk-radio.js";
 import { sendTurn } from "./talk-transcript.js";
 import { PCM_BYTES } from "./talk-wire.js";
+import { privateChip } from "./talk-private.js";
 
 class FakeWS {
   static last = null;
@@ -43,6 +44,11 @@ function fakeRadio(joined = {}) {
   };
   return { r, ws, posts, flips, turn, source };
 }
+
+test("the Private control reads Private: off with an open padlock, Private: on with a closed one (#136)", () => {
+  assert.deepEqual(privateChip(false), { text: "Private: off", icon: "open", label: "Private is off: tap for Private" });
+  assert.deepEqual(privateChip(true), { text: "Private: on", icon: "locked", label: "Private is on: tap to transcribe" });
+});
 
 test("the mode comes from joined: Private when it says so, Transcribe otherwise", () => {
   const a = fakeRadio({ private: true });

@@ -131,7 +131,7 @@ export class Radio {
     this.#refresh();
   }
 
-  /** The Transcribe / Private switch. The mode changes when the service's private comes back. */
+  /** The Private control (#136). The mode changes when the service's private comes back. */
   setPrivate(on) {
     this.#send([{ t: "private", on }]);
   }
