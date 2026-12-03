@@ -14,6 +14,8 @@ Use the words in [`CONTEXT.md`](CONTEXT.md) in code, issues, PRs and comments: R
 4. **Build what the issue asks, in its lane.** Post progress and findings as comments on the issue as you go.
 5. **Finish when every acceptance criterion is ticked.** Paste the evidence into the PR: the command output, a WAV file, or a link to a short video that a person took. Mark the PR ready, and comment on the issue asking the other person to have a look. Your person merges it once CI is green.
 
+**When a change alters a screen,** put a picture of it in the PR description: a screenshot of the R1 app or a web page, or a photo of the ESP32's screen. [`tools/changes.html`](tools/changes.html) shows each day's changes for both people and puts that picture on the change's card. It draws web pages in the repo by itself, so those need a picture only when the change is behind a sign-in or a button press.
+
 **When you are stuck,** for example because a decision belongs to a person, the spec looks wrong, or a check needs hands on an R1, comment on the issue with the question, mention your person, and wait or take another ready issue.
 
 ## Lanes
