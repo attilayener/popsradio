@@ -37,7 +37,7 @@ To press the side button from the laptop, at the kernel so it goes through the M
 - **The same sound levels on every R1.** The home screen sets them each time it starts, including at boot: media 19/25, ring 5/7, notifications 5/7, alarm 5/7 and calls 3/5. It also puts the ringer back to normal if it has been left on vibrate or silent. On the R1, the system volume is linked to ring, so it isn't set separately: setting it to 3 had pulled ring down to 3.
 - **The home screen** (`HomeActivity`) has two big buttons: **Pop's Radio** (orange) and **Zello** (grey, the hack-day fallback). It replaces Olauncher as the R1's home app. Settings and the power menu stay in Quick Settings: swipe down twice.
 
-**Known limit:** the radio screen is only connected while it's open. Pressing Home disconnects it, so an R1 only hears the channel with Pop's Radio on screen. Staying connected in the background needs a foreground service, which is later work.
+**Screen asleep (#97):** the screen dims after 30 s and sleeps after the R1's normal timeout (60 s), and the radio stays on the Channel. A foreground service (`RadioService`, with the notification "Pop's Radio is on") holds a partial wake lock and the Wi-Fi lock. A heard Turn wakes the screen and plays. Holding the side button on a sleeping R1 wakes it and takes the Floor in one press: Android swallows a press that wakes the screen, so `SideButton` reads the button's input device (`mtk-kpd`) as root while the screen is asleep. `install-app.sh` grants the app root in Magisk; without it, the press only wakes the screen. Pressing Home, or opening Zello, with the screen on still takes the radio off the Channel, so two radios never talk at once.
 
 ## Build
 

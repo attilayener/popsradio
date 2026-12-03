@@ -6,10 +6,10 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.media.MediaRecorder
-import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.SpannableStringBuilder
@@ -71,13 +71,18 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // The screen sleeps after the normal timeout (#97). The radio stays on the Channel
+        // through RadioService, and a heard Turn or the side button wakes it.
+        setShowWhenLocked(true)
         applyExtras(intent)
         buildUi()
         cues = CuePlayer()
+        RadioService.button = { down -> if (down) pressed() else released() }
     }
 
     override fun onDestroy() {
+        offChannel()
+        RadioService.button = null
         cues.release()
         super.onDestroy()
     }
@@ -87,31 +92,27 @@ class MainActivity : Activity(), ChannelClient.Events {
         if (applyExtras(intent)) restart()
     }
 
-    /**
-     * Keeps Wi-Fi out of power save while the radio screen is in front. Without it,
-     * after 20 s or so of quiet the R1's Wi-Fi sometimes held messages for about 5 s:
-     * `granted` came too late, and the service had already ended the Turn on silence.
-     */
-    private val wifiLock by lazy {
-        getSystemService(WifiManager::class.java)
-            .createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "popsradio:radio")
-            .apply { setReferenceCounted(false) }
-    }
-
     override fun onStart() {
         super.onStart()
-        wifiLock.acquire()
-        restart()
+        // RadioService runs exactly while the radio is on the Channel. Started here, in front,
+        // because Android only lets a service keep the microphone if it began that way.
+        if (client == null) { startForegroundService(Intent(this, RadioService::class.java)); restart() }
         wake()
         ticker.post(tick)
     }
 
     override fun onStop() {
         ticker.removeCallbacks(tick)
+        // The screen went to sleep: stay on the Channel (#97). Pop left the radio for the
+        // home screen or Zello: get off it, so two radios never talk at once.
+        if (getSystemService(PowerManager::class.java).isInteractive) offChannel()
+        super.onStop()
+    }
+
+    private fun offChannel() {
         client?.stop()
         client = null
-        wifiLock.release()
-        super.onStop()
+        stopService(Intent(this, RadioService::class.java))
     }
 
     /** Reads name/channel extras, remembers them, and says whether anything changed. */
@@ -422,6 +423,7 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     override fun onTalking(who: Int) {
         talker = who
+        if (who != you) RadioService.wakeScreen(this) // a heard Turn wakes a sleeping radio
         show(State.LISTENING)
     }
 
