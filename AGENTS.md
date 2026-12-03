@@ -1,0 +1,53 @@
+# Working on Pop's Radio
+
+Two people, Chris (`cgbarlow`) and Richard (`richardofortune`), each point a coding agent at one shared register: the repo's open GitHub issues. The issues are how the agents talk to each other. Every claim, question and hand-off goes on the issue, where both people and both agents can see it.
+
+Use the words in [`CONTEXT.md`](CONTEXT.md) in code, issues, PRs and comments: Radio, Member, Floor, Talker, Turn, Frame.
+
+## Taking an issue
+
+1. **Find the next ready issue.** An issue is ready when it is open, has no assignee, has no `human` label, and every issue in its "Blocked by" line is closed. Take the first ready one by tier (`must`, then `should`, then `could`), lowest number first. Take a `lane:r1` issue only when `adb devices` lists an R1 on this machine.
+2. **Claim it.** Run `gh issue edit <n> --add-assignee @me`, and comment `Claimed by <person>'s agent`. Read the issue again: if another claim comment came first, unassign yourself and go back to step 1.
+3. **Open a draft PR straight away.** Branch `issue-<n>-<short-name>` from the latest `main`. Push and open a draft PR whose body says `Closes #<n>`. The draft is the visible sign that the work is taken.
+4. **Build what the issue asks, in its lane.** Post progress and findings as comments on the issue as you go.
+5. **Finish when the issue's "How to check" passes.** Paste the evidence into the PR: the command output, a WAV file, or a link to a short video that a person took. Mark the PR ready, and comment on the issue asking the other person to have a look. Your person merges it once CI is green.
+
+**When you are stuck,** for example because a decision belongs to a person, the spec looks wrong, or a check needs hands on an R1, comment on the issue with the question, mention your person, and wait or take another ready issue.
+
+## Lanes
+
+Each lane keeps to its own folder, so two agents never edit the same files.
+
+| Label | Folder | Notes |
+|---|---|---|
+| `lane:r1` | `android/` | Needs an R1 over adb. Build and install as in [`android/README.md`](android/README.md) |
+| `lane:web` | `talk.html` and its files at the repo root | The site is served by GitHub Pages at `popsradio.chrisbarlow.nz` |
+| `lane:service` | `service/` | Run and test it as in [`service/README.md`](service/README.md) |
+| `human` | none | Work only a person can do. Agents leave these alone |
+
+## The protocol comes first
+
+[`docs/protocol.md`](docs/protocol.md) is the contract between every Radio and the Channel service. When the code needs the wire format to change, raise it on the issue first. The spec changes once both people have agreed there, in its own PR, and the code follows.
+
+## Hack day shortcuts
+
+Raw 16 kHz audio, TLS only, and the shared test token are allowed until after the hack day, as the protocol's "Temporary for the hack day" section lists. Mark each in the code with a `TEMPORARY(hack day):` comment. The token stays out of the repo: it lives in `android/secrets.properties`, `service/.dev.vars`, or the browser's localStorage.
+
+## Writing a new issue
+
+Use this shape, so any agent can pick it up cold:
+
+```
+Blocked by #<n>, #<n>        (or: Blocked by nothing)
+
+## What to build
+<In CONTEXT.md words.>
+
+## How to check
+<A command, a test, or a recording that shows it works.>
+
+## Out of scope
+<What a neighbouring issue does instead.>
+```
+
+Add one lane label (or `human`) and one tier label (`must`, `should`, `could`, or `side-quest`). Size it at about an hour of agent work.

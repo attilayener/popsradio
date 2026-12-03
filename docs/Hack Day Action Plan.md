@@ -19,6 +19,16 @@ That fits in one day only if the slow, risky setup is done beforehand. So the ne
 > - **Stage 1b, done 29 November:** the backend and the app skeleton. Task 5 (Cloudflare and Wrangler), task 6 (channel service v0, deployed and checked from the laptop) and task 7 (the app skeleton on both R1s, which was brought forward from the day).
 > - **Stage 1c, the day:** real audio. Task 8 (the dry run over the phone hotspot), then capture, playback, the chirp and roger beep, and the delay measurement. The side button already works as push-to-talk in our app, so that "Should" is done. Zello stays the fallback.
 
+> **Update, 3 December: the register replaces the timetable.** From the [Team Sync on 2 December](Popsradio%20%E2%80%93%202026_12_02%2014_14%20NZDT%20%E2%80%93%20Notes%20by%20Gemini.md) and a grilling session the night before:
+>
+> - **Richard joins remotely,** from about 10:40 until just before 3:00, without an R1. The side button he would have taken is already done.
+> - **The work is the repo's [GitHub issues](https://github.com/cgbarlow/popsradio/issues).** Both of us point a coding agent at the same register, and the agents claim issues and report on them there. The rules are in [`AGENTS.md`](../AGENTS.md) and the words in [`CONTEXT.md`](../CONTEXT.md). Who takes which lane is decided together when Richard arrives.
+> - **A new Should: a browser Radio,** `talk.html` on the site, so someone offsite can talk with an R1 over the web.
+> - **The Coulds are now** Opus, the wheel changing Channel, and a Transcript of each Turn on `talk.html`. LTE is out of the day.
+> - **Side quests,** as `human` issues: a 3D-printed face for a top-down photo, and an old Kindle showing the site in a frame.
+>
+> The timetable in "The day" below is kept as a record; the register replaces it.
+
 Deliberately left out of the day: the ESP32 radio, end-to-end encryption, kiosk lock-down, automatic updates, key-pair sign-in and the family app. They all come later, as planned in the R1 doc and service design.
 
 This is a plan, not sourced research. Effort figures are my estimates.
@@ -28,8 +38,8 @@ This is a plan, not sourced research. Effort figures are my estimates.
 | Tier | Outcome |
 |---|---|
 | Must | Two R1s running our app. Hold an on-screen button on one, and the other plays it, through the channel service on Wi-Fi |
-| Should | The side button works as push-to-talk. One talker at a time, with a busy tone. Chirp and roger beep. Mouth-to-ear delay measured |
-| Could | Opus in place of raw audio. A try on LTE. The wheel changes channel |
+| Should | The side button works as push-to-talk (done 29 November). One talker at a time, with a busy tone. Chirp and roger beep. Mouth-to-ear delay measured. A browser Radio, `talk.html`, talks with an R1 from offsite |
+| Could | Opus in place of raw audio. The wheel changes channel. A Transcript of each Turn on `talk.html`. ~~A try on LTE~~ (out of the day, 3 December) |
 
 **The fallback:** if the app isn't working by the afternoon, Zello from the bench night is the demo, and what we learned is the result.
 
