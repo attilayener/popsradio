@@ -4,7 +4,7 @@
 // Only a listening page asks, and only with its "Show Transcripts" switch on (off
 // by default), so nobody's voice goes to transcription unless a listener asks.
 
-import { CODEC_PCM, FRAME_SAMPLES, SAMPLE_RATE } from "./talk-wire.js";
+import { CODEC_PCM, FRAME_SAMPLES, PCM_BYTES, SAMPLE_RATE } from "./talk-wire.js";
 
 /** A 16 kHz mono 16-bit WAV of the given little-endian sample bytes. */
 export function wav(bytes) {
@@ -34,21 +34,28 @@ export class TurnCollector {
   }
 
   frame({ codec, sender, spurt, seq, audio }) {
-    if (codec !== CODEC_PCM) return; // TEMPORARY(hack day): codec 0 only
+    // TEMPORARY(hack day): codec 0 only, and only whole 20 ms Frames.
+    if (codec !== CODEC_PCM || audio.byteLength !== PCM_BYTES) return;
     if (!this.turn || this.turn.sender !== sender || this.turn.spurt !== spurt) {
-      this.turn = { sender, spurt, frames: new Map() };
+      // From the first seq heard: switched on mid-Turn, the WAV starts there.
+      this.turn = { sender, spurt, base: seq, frames: new Map() };
     }
-    this.turn.frames.set(seq, audio.slice());
+    if (seq < this.turn.base) return;
+    this.turn.frames.set(seq - this.turn.base, audio.slice());
   }
 
-  /** The finished Turn as { sender, spurt, frames, seconds, wav }, or null. */
+  /**
+   * The finished Turn from `who` as { sender, spurt, frames, seconds, wav }, or null.
+   * end(null) is a dropped connection: the half-heard Turn is thrown away.
+   */
   end(who) {
     const t = this.turn;
-    if (!t || (who != null && t.sender !== who) || !t.frames.size) return null;
+    if (who == null) { this.turn = null; return null; }
+    if (!t || t.sender !== who || !t.frames.size) return null;
     this.turn = null;
     const count = Math.max(...t.frames.keys()) + 1;
-    const bytes = new Uint8Array(count * FRAME_SAMPLES * 2); // gaps stay silent
-    for (const [seq, a] of t.frames) bytes.set(a, seq * FRAME_SAMPLES * 2);
+    const bytes = new Uint8Array(count * PCM_BYTES); // gaps stay silent
+    for (const [i, a] of t.frames) bytes.set(a, i * PCM_BYTES);
     return { sender: t.sender, spurt: t.spurt, frames: t.frames.size, seconds: (count * FRAME_SAMPLES) / SAMPLE_RATE, wav: wav(bytes) };
   }
 }

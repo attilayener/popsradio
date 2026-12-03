@@ -38,10 +38,17 @@ test("the site's origin passes the CORS preflight; others don't", { skip }, asyn
   assert.equal((await pre("https://evil.example")).headers.get("access-control-allow-origin"), null);
 });
 
-test("not a WAV is 400, over 60 s is 413, and GET is 405", { skip }, async () => {
+test("not a WAV is 400, over 62 s is 413, and GET is 405", { skip }, async () => {
   assert.equal((await post(transcribeUrl(BASE, TOKEN), new Uint8Array(100))).status, 400);
-  assert.equal((await post(transcribeUrl(BASE, TOKEN), wav(new Uint8Array(61 * 32000)))).status, 413);
+  assert.equal((await post(transcribeUrl(BASE, TOKEN), wav(new Uint8Array(63 * 32000)))).status, 413);
   assert.equal((await fetch(transcribeUrl(BASE, TOKEN))).status, 405);
+});
+
+test("a full Turn fits: 60 s from the grant, plus up to 1 s of Pre-roll and a little more", { skip }, async () => {
+  // 61.5 s of bytes that aren't a WAV: refused as not a WAV (400), not for size (413),
+  // so this checks the limit without a Whisper call.
+  const body = new Uint8Array(44 + 61.5 * 32000);
+  assert.equal((await post(transcribeUrl(BASE, TOKEN), body)).status, 400);
 });
 
 test("the Channel route still refuses a wrong token", { skip }, async () => {

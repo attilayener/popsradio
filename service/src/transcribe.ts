@@ -6,13 +6,16 @@
 //   curl -X POST --data-binary @turn.wav -H 'Content-Type: audio/wav' \
 //        'http://127.0.0.1:8787/transcribe?token=<token>'
 //
-// Answers: 200 {"text": …}, 401 wrong token, 400 not a WAV, 413 over 60 s of
+// Answers: 200 {"text": …}, 401 wrong token, 400 not a WAV, 413 over 62 s of
 // codec 0 audio, 405 not POST, 502 if Whisper fails. CORS lets the site call it.
 
 import { tokenOk } from "./token";
 
 const MODEL = "@cf/openai/whisper-large-v3-turbo";
-const MAX_BYTES = 44 + 60 * 16000 * 2 + 1024; // a 60 s Turn at 16 kHz mono 16-bit, and a little spare
+// The longest Turn: 60 s from the grant (the service's limit), up to 1 s of Pre-roll
+// from before it, and a second spare, at 16 kHz mono 16-bit.
+const MAX_SECONDS = 62;
+const MAX_BYTES = 44 + MAX_SECONDS * 16000 * 2;
 
 /** The site, and a page served from this laptop for testing. */
 function allowedOrigin(origin: string | null): string | null {
@@ -39,9 +42,9 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
   if (!(await tokenOk(url.searchParams.get("token"), env))) return json({ error: "Unauthorised" }, 401, request);
 
   const length = Number(request.headers.get("Content-Length") ?? 0);
-  if (length > MAX_BYTES) return json({ error: "Over 60 s of audio" }, 413, request);
+  if (length > MAX_BYTES) return json({ error: `Over ${MAX_SECONDS} s of audio` }, 413, request);
   const body = new Uint8Array(await request.arrayBuffer());
-  if (body.byteLength > MAX_BYTES) return json({ error: "Over 60 s of audio" }, 413, request);
+  if (body.byteLength > MAX_BYTES) return json({ error: `Over ${MAX_SECONDS} s of audio` }, 413, request);
   const tag = (at: number) => String.fromCharCode(...body.subarray(at, at + 4));
   if (body.byteLength < 44 || tag(0) !== "RIFF" || tag(8) !== "WAVE") return json({ error: "Not a WAV" }, 400, request);
 

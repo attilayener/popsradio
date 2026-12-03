@@ -38,6 +38,37 @@ test("a Turn's Frames come out as one WAV when it ends, gaps as silence", () => 
   assert.equal(v.getInt16(44 + 1280, true), 300);
 });
 
+test("a collector switched on mid-Turn starts the WAV at the first seq it heard", () => {
+  const c = new TurnCollector();
+  c.frame(frame(500, 100));
+  c.frame(frame(502, 300)); // 501 lost
+  const t = c.end(1);
+  assert.equal(t.seconds, 0.06, "three Frames' worth, not 503");
+  const v = new DataView(t.wav.buffer);
+  assert.equal(v.getUint32(40, true), 3 * 640);
+  assert.equal(v.getInt16(44, true), 100);
+  assert.equal(v.getInt16(44 + 640, true), 0);
+  assert.equal(v.getInt16(44 + 1280, true), 300);
+});
+
+test("a codec 0 Frame whose audio isn't 640 bytes is left out", () => {
+  const c = new TurnCollector();
+  c.frame({ ...frame(0, 1), audio: new Uint8Array(100) });
+  assert.equal(c.end(1), null);
+  c.frame(frame(0, 7));
+  c.frame({ ...frame(1, 1), audio: new Uint8Array(700) });
+  const t = c.end(1);
+  assert.equal(t.frames, 1);
+  assert.equal(t.wav.byteLength, 44 + 640);
+});
+
+test("a dropped connection (end with no one) throws the half-heard Turn away", () => {
+  const c = new TurnCollector();
+  c.frame(frame(0, 1, 1));
+  assert.equal(c.end(null), null, "a drop isn't a finished Turn");
+  assert.equal(c.end(1), null, "and nothing stale comes back later");
+});
+
 test("end for someone else, or with nothing heard, gives nothing", () => {
   const c = new TurnCollector();
   assert.equal(c.end(1), null);

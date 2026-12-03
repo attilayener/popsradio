@@ -42,8 +42,7 @@ const sink = {
   },
   end(who) {
     audio?.player.end(who);
-    if (who == null || !collector) return; // a dropped connection isn't a finished Turn
-    const turn = collector.end(who);
+    const turn = collector?.end(who); // end(null), a drop, throws a half-heard Turn away
     if (turn) showTranscript(turn);
   },
 };
