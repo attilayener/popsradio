@@ -15,7 +15,27 @@
 import { mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { radio, readFrame, BASE, FRAME_MS, FRAME_SAMPLES, SAMPLE_RATE } from "./radio.mjs";
+import { radio, readFrame, sleep, BASE, CODEC_PCM, FRAME_MS, FRAME_SAMPLES, SAMPLE_RATE } from "./radio.mjs";
+
+export const PING_MS = 30_000;
+export const PONG_TIMEOUT_MS = 10_000;
+
+/**
+ * Keeps the link alive as protocol v0.1 asks: `{"t":"ping"}` every 30 s, and if no
+ * pong arrives within 10 s, the link is down. Call pong() on each pong, stop() at the end.
+ */
+export function keepAlive(send, onDown) {
+  let waiting = null;
+  const ping = setInterval(() => {
+    send('{"t":"ping"}');
+    clearTimeout(waiting);
+    waiting = setTimeout(onDown, PONG_TIMEOUT_MS);
+  }, PING_MS);
+  return {
+    pong: () => clearTimeout(waiting),
+    stop: () => (clearInterval(ping), clearTimeout(waiting)),
+  };
+}
 
 /** A WAV file of 16 kHz mono signed 16-bit samples. TEMPORARY(hack day): codec 0 only. */
 export function wav(samples, rate = SAMPLE_RATE) {
@@ -63,8 +83,9 @@ export const fileName = (talker, spurt) => `${talker.replace(/[^A-Za-z0-9]+/g, "
  * Feed it every control message and Frame; it calls onTurn with each finished Turn.
  */
 export class Recorder {
-  constructor(onTurn) {
+  constructor(onTurn, onSkip = () => {}) {
     this.onTurn = onTurn;
+    this.onSkip = onSkip;
     this.names = new Map();
     this.turn = null; // { sender, spurt, bySeq }
   }
@@ -78,6 +99,12 @@ export class Recorder {
   frame(bytes) {
     const f = readFrame(bytes);
     if (!f) return;
+    // TEMPORARY(hack day): only codec 0 (raw 16 kHz PCM) can be written to the WAV.
+    // Anything else (Opus is codec 1) would be noise, so it's left out and becomes silence.
+    if (f.codec !== CODEC_PCM) {
+      this.onSkip(`Skipped a codec ${f.codec} Frame (sender ${f.sender}, spurt ${f.spurt}, seq ${f.seq}): the recorder only writes codec 0`);
+      return;
+    }
     if (this.turn && (this.turn.sender !== f.sender || this.turn.spurt !== f.spurt)) this.finish(null);
     this.turn ??= { sender: f.sender, spurt: f.spurt, bySeq: new Map() };
     if (!this.turn.bySeq.has(f.seq)) this.turn.bySeq.set(f.seq, f.samples);
@@ -144,7 +171,7 @@ export async function record({ channel, name, out, turns }, log = console.log) {
       log(`  gap: seq ${g.from}${n > 1 ? ` to ${g.to}` : ""}, ${n * FRAME_MS} ms of silence`);
     }
     if (turns && ++written >= turns) done(0);
-  });
+  }, log);
 
   r.onControl((m) => {
     rec.control(m);
@@ -158,16 +185,23 @@ export async function record({ channel, name, out, turns }, log = console.log) {
     log(`Couldn't join #${channel} at ${BASE}: check BASE and TOKEN`);
     return 2;
   }
-  // Keep the connection alive, as protocol v0.1 asks.
-  const ping = setInterval(() => r.send('{"t":"ping"}'), 30_000);
+  let why = "The connection closed";
+  const alive = keepAlive(
+    (m) => r.send(m),
+    () => {
+      why = `The link is down: no pong within ${PONG_TIMEOUT_MS / 1000} s`;
+      done(1);
+    },
+  );
+  r.onControl((m) => m.t === "pong" && alive.pong());
   r.closed.then(() => done(1));
   process.once("SIGINT", () => done(0));
 
   const code = await finished;
-  clearInterval(ping);
+  alive.stop();
   rec.flush();
-  if (code === 1) log("The connection closed");
-  await r.close();
+  if (code === 1) log(why);
+  await Promise.race([r.close(), sleep(2000)]); // a dead link may never answer the close
   return code;
 }
 

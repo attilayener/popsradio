@@ -4,18 +4,21 @@
 //
 //   node test/recorder-check.mjs [--keep <dir>]    # against `wrangler dev`, or set BASE and TOKEN
 //
-// With --keep the WAVs and the recorder's log are left in <dir>.
+// With --keep the WAVs and the recorder's log are left in a fresh run-* folder
+// inside <dir>, so runs never mix. Without it, they go in a temporary folder that
+// is removed at the end.
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { radio, pcmFrame, sleep, BASE, FRAME_SAMPLES, SAMPLE_RATE } from "./radio.mjs";
+import { radio, pcmFrame, frame, sleep, BASE, FRAME_SAMPLES, SAMPLE_RATE } from "./radio.mjs";
 
 const keepAt = process.argv.indexOf("--keep");
-const out = keepAt > 0 ? process.argv[keepAt + 1] : mkdtempSync(join(tmpdir(), "recorder-check-"));
-mkdirSync(out, { recursive: true });
+const keepIn = keepAt > 0 ? process.argv[keepAt + 1] : null;
+if (keepIn) mkdirSync(keepIn, { recursive: true });
+const out = mkdtempSync(join(keepIn ?? tmpdir(), keepIn ? "run-" : "recorder-check-"));
 const channel = `rec-${Math.random().toString(36).slice(2, 8)}`;
 let failed = 0;
 const check = (ok, what) => (ok || failed++, console.log(`${ok ? "  ok  " : "  FAIL"} ${what}`));
@@ -40,8 +43,8 @@ check(await talker.opened, "the test Talker joins");
 const { you } = await talker.waitFor((m) => m.t === "joined");
 for (let i = 0; i < 100 && !talker.got.some((m) => m.t === "member" && m.name === "Recorder"); i++) await sleep(50);
 
-/** One real-time Turn of `frames` Frames, leaving out the seqs in `drop`. */
-async function turn(spurt, frames, drop = new Set()) {
+/** One real-time Turn of `frames` Frames, leaving out the seqs in `drop` and sending the seqs in `opus` as codec 1. */
+async function turn(spurt, frames, drop = new Set(), opus = new Set()) {
   talker.got.length = 0;
   talker.send({ t: "floor" });
   await talker.waitFor((m) => m.t === "granted");
@@ -49,14 +52,15 @@ async function turn(spurt, frames, drop = new Set()) {
   for (let seq = 0; seq < frames; seq++) {
     const wait = start + seq * 20 - performance.now();
     if (wait > 0) await sleep(wait);
-    if (!drop.has(seq)) talker.ws.send(pcmFrame(you, spurt, seq, tone(seq)));
+    if (opus.has(seq)) talker.ws.send(frame(you, spurt, seq, 60, 1));
+    else if (!drop.has(seq)) talker.ws.send(pcmFrame(you, spurt, seq, tone(seq)));
   }
   talker.send({ t: "end" });
   await talker.waitFor((m) => m.t === "end");
 }
 
 await turn(0, 150);
-await turn(1, 100, new Set([40, 41, 42]));
+await turn(1, 100, new Set([40, 41, 42]), new Set([60]));
 const code = await Promise.race([exited, sleep(5000).then(() => "timeout")]);
 await talker.close();
 writeFileSync(join(out, "recorder.log"), log);
@@ -84,7 +88,14 @@ const gappy = readWav("Test-Talker-spurt1.wav");
 check(gappy.samples.length === 100 * 320, `the Turn with seq 40 to 42 missing is still 2.00 s long (${(gappy.samples.length / 16000).toFixed(2)} s)`);
 check(gappy.samples.subarray(40 * 320, 43 * 320).every((s) => s === 0), "the missing Frames are silence");
 check(same(gappy.samples.subarray(43 * 320, 44 * 320), tone(43)) && same(gappy.samples.subarray(39 * 320, 40 * 320), tone(39)), "and the Frames either side are in their places");
-check(/spurt 1: 97 Frames, 1 gap\(s\), 3 Frame\(s\) missing, 2\.00 s/.test(log) && /gap: seq 40 to 42, 60 ms of silence/.test(log), "the gap is logged");
+check(gappy.samples.subarray(60 * 320, 61 * 320).every((s) => s === 0), "the codec 1 Frame at seq 60 is silence, not noise");
+check(/Skipped a codec 1 Frame \(sender \d+, spurt 1, seq 60\)/.test(log), "and the recorder logs that it skipped it");
+check(
+  /spurt 1: 96 Frames, 2 gap\(s\), 4 Frame\(s\) missing, 2\.00 s/.test(log) && /gap: seq 40 to 42, 60 ms of silence/.test(log) && /gap: seq 60, 20 ms of silence/.test(log),
+  "the gaps are logged",
+);
 
+if (keepIn) console.log(`\nWAVs and recorder.log kept in ${out}`);
+else rmSync(out, { recursive: true, force: true });
 console.log(`\n${failed ? "FAILED" : "All passed"}`);
 process.exit(failed ? 1 : 0);

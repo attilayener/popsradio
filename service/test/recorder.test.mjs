@@ -1,8 +1,8 @@
 // Unit tests for the recorder's pure parts (node --test).
-import { test } from "node:test";
+import { test, mock } from "node:test";
 import assert from "node:assert/strict";
-import { wav, assembleTurn, Recorder, fileName } from "./recorder.mjs";
-import { pcmFrame } from "./radio.mjs";
+import { wav, assembleTurn, Recorder, fileName, keepAlive } from "./recorder.mjs";
+import { pcmFrame, frame } from "./radio.mjs";
 
 const filled = (v, n = 320) => new Int16Array(n).fill(v);
 
@@ -79,6 +79,48 @@ test("an end for nobody's Turn records nothing", () => {
   rec.control({ t: "end", who: 1, reason: "silence" });
   rec.flush();
   assert.equal(turns.length, 0);
+});
+
+test("the Recorder skips a Frame that isn't codec 0, says so, and keeps the Turn it's in", () => {
+  const turns = [];
+  const skipped = [];
+  const rec = new Recorder((turn) => turns.push(turn), (why) => skipped.push(why));
+  rec.frame(pcmFrame(1, 0, 0, filled(5)));
+  rec.frame(frame(1, 0, 1, new Uint8Array(60), 1)); // an Opus Frame
+  rec.frame(pcmFrame(1, 0, 2, filled(5)));
+  rec.control({ t: "end", who: 1, reason: "end" });
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0].frames, 2);
+  assert.ok(turns[0].samples.subarray(320, 640).every((s) => s === 0), "the skipped Frame is silence, not noise");
+  assert.equal(skipped.length, 1);
+  assert.match(skipped[0], /codec 1/);
+});
+
+test("keepAlive pings every 30 s, and calls the link down if no pong comes within 10 s", () => {
+  mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  try {
+    const sent = [];
+    let down = 0;
+    const k = keepAlive((m) => sent.push(m), () => down++);
+    mock.timers.tick(29_999);
+    assert.deepEqual(sent, []);
+    mock.timers.tick(1);
+    assert.deepEqual(sent, ['{"t":"ping"}']);
+    mock.timers.tick(5_000);
+    k.pong();
+    mock.timers.tick(25_000); // the second ping, at 60 s
+    assert.equal(sent.length, 2);
+    assert.equal(down, 0, "a pong in time keeps the link up");
+    mock.timers.tick(9_999);
+    assert.equal(down, 0);
+    mock.timers.tick(1);
+    assert.equal(down, 1, "no pong within 10 s: the link is down");
+    k.stop();
+    mock.timers.tick(120_000);
+    assert.equal(sent.length, 2, "stop ends the pings");
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 test("file names are the Talker's name and the spurt, safe for any file system", () => {
