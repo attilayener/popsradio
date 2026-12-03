@@ -1,10 +1,15 @@
-// Transcripts on the browser Radio: collect each heard Turn, and when it ends,
-// send it as a WAV to the Channel service's /transcribe endpoint.
+// Transcripts on the browser Radio, as docs/protocol.md's "Transcripts" sets out.
 //
-// Only a listening page asks, and only with its "Show Transcripts" switch on (off
-// by default), so nobody's voice goes to transcription unless a listener asks.
+// When our own Turn ends, the page sends it (the Frames it sent, Pre-roll included)
+// as a WAV to the Channel service's /transcribe, naming the Channel, who we are and
+// the spurt. The service transcribes it once and sends a `transcript` to every
+// Member, us included. We send it whatever the "Show Transcripts" switch says, so
+// everyone else's screen gets the words. Heard Turns are not sent: their Talker does it.
 
-import { CODEC_PCM, FRAME_SAMPLES, PCM_BYTES, SAMPLE_RATE } from "./talk-wire.js";
+import { PCM_BYTES, SAMPLE_RATE } from "./talk-wire.js";
+
+/** 62 s of 20 ms Frames: the most /transcribe takes (a 60 s Turn, plus Pre-roll). */
+export const MAX_TURN_FRAMES = 3100;
 
 /** A 16 kHz mono 16-bit WAV of the given little-endian sample bytes. */
 export function wav(bytes) {
@@ -27,47 +32,29 @@ export function wav(bytes) {
   return out;
 }
 
-/** Keeps the Frames of the Turn being heard; end(who) gives it back as a WAV. */
-export class TurnCollector {
-  constructor() {
-    this.turn = null;
-  }
-
-  frame({ codec, sender, spurt, seq, audio }) {
-    // TEMPORARY(hack day): codec 0 only, and only whole 20 ms Frames.
-    if (codec !== CODEC_PCM || audio.byteLength !== PCM_BYTES) return;
-    if (!this.turn || this.turn.sender !== sender || this.turn.spurt !== spurt) {
-      // From the first seq heard: switched on mid-Turn, the WAV starts there.
-      this.turn = { sender, spurt, base: seq, frames: new Map() };
-    }
-    if (seq < this.turn.base) return;
-    this.turn.frames.set(seq - this.turn.base, audio.slice());
-  }
-
-  /**
-   * The finished Turn from `who` as { sender, spurt, frames, seconds, wav }, or null.
-   * end(null) is a dropped connection: the half-heard Turn is thrown away.
-   */
-  end(who) {
-    const t = this.turn;
-    if (who == null) { this.turn = null; return null; }
-    if (!t || t.sender !== who || !t.frames.size) return null;
-    this.turn = null;
-    const count = Math.max(...t.frames.keys()) + 1;
-    const bytes = new Uint8Array(count * PCM_BYTES); // gaps stay silent
-    for (const [i, a] of t.frames) bytes.set(a, i * PCM_BYTES);
-    return { sender: t.sender, spurt: t.spurt, frames: t.frames.size, seconds: (count * FRAME_SAMPLES) / SAMPLE_RATE, wav: wav(bytes) };
-  }
+/** Our own Turn's sent Frames (640 bytes each, in seq order) as one WAV, at most 62 s. */
+export function turnWav(frames) {
+  const kept = frames.slice(0, MAX_TURN_FRAMES);
+  const bytes = new Uint8Array(kept.length * PCM_BYTES);
+  kept.forEach((pcm, i) => bytes.set(pcm.subarray(0, PCM_BYTES), i * PCM_BYTES));
+  return wav(bytes);
 }
 
-export function transcribeUrl(base, token) {
+/** /transcribe on the service; with { channel, who, spurt } its transcript goes to the Channel. */
+export function transcribeUrl(base, token, turn) {
   // TEMPORARY(hack day): the shared test token, as on the Channel route.
-  return `${base.replace(/\/+$/, "")}/transcribe?token=${encodeURIComponent(token)}`;
+  let url = `${base.replace(/\/+$/, "")}/transcribe?token=${encodeURIComponent(token)}`;
+  if (turn) url += `&channel=${encodeURIComponent(turn.channel)}&who=${turn.who}&spurt=${turn.spurt}`;
+  return url;
 }
 
-/** Sends one Turn's WAV for transcription and returns its text. */
-export async function transcribe(base, token, wavBytes) {
-  const r = await fetch(transcribeUrl(base, token), { method: "POST", headers: { "Content-Type": "audio/wav" }, body: wavBytes });
+/** Sends our own ended Turn ({ who, spurt, frames }) for its Transcript, and returns the text. */
+export async function sendTurn(base, token, channel, { who, spurt, frames }, fetchImpl = globalThis.fetch) {
+  const r = await fetchImpl(transcribeUrl(base, token, { channel, who, spurt }), {
+    method: "POST",
+    headers: { "Content-Type": "audio/wav" },
+    body: turnWav(frames),
+  });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const { text } = await r.json();
   return (text ?? "").trim();

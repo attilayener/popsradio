@@ -12,7 +12,7 @@
 import { Radio } from "./talk-radio.js";
 import { createPlayer } from "./talk-player.js";
 import { openMic } from "./talk-mic.js";
-import { TurnCollector, transcribe } from "./talk-transcript.js";
+import { sendTurn } from "./talk-transcript.js";
 import { safeBase } from "./talk-wire.js";
 
 const params = new URLSearchParams(location.search);
@@ -30,40 +30,27 @@ let stats = null;
 let mic = null; // the microphone, opened on the Join tap; null means listen only
 let micProblem = "";
 
-// Transcripts (#52): off unless this listener turns them on, and never remembered,
-// so nobody's voice goes to transcription without a listener asking.
-let collector = null;
-
-/** The Radio's sink: the player, and the Transcript collector while the switch is on. */
+/** The Radio's sink: heard audio goes to the player. */
 const sink = {
-  frame(f) {
-    audio?.player.frame(f);
-    collector?.frame(f);
-  },
-  end(who) {
-    audio?.player.end(who);
-    const turn = collector?.end(who); // end(null), a drop, throws a half-heard Turn away
-    if (turn) showTranscript(turn);
-  },
+  frame: (f) => audio?.player.frame(f),
+  end: (who) => audio?.player.end(who),
 };
 
-async function showTranscript(turn) {
-  const li = document.createElement("li");
-  const who = document.createElement("span");
-  who.className = "who";
-  who.textContent = radio?.members.get(turn.sender) ?? "Someone";
-  const said = document.createElement("span");
-  said.className = "pending";
-  said.textContent = `… (${turn.seconds.toFixed(1)} s)`;
-  li.append(who, said);
-  $("transcripts").append(li);
+// Transcripts (#105): our own Turns always go for transcription, whatever the switch
+// says, so everyone sees the words. The switch only shows or hides them here.
+async function sendOwnTurn(turn) {
   try {
-    const text = await transcribe(base, store.get("token"), turn.wav);
-    said.textContent = text || "(nothing heard)";
-    said.className = "";
+    await sendTurn(base, store.get("token"), store.get("channel"), turn);
   } catch (e) {
-    said.textContent = `(no Transcript: ${e.message})`;
+    console.warn("talk: no Transcript:", e.message);
+    showTranscript(store.get("name"), `(No Transcript: ${e.message})`);
   }
+}
+
+/** Shows one Transcript with its Talker's name, until the next. */
+function showTranscript(name, text) {
+  $("transcript-who").textContent = name;
+  $("transcript-text").textContent = text || "(nothing heard)";
 }
 
 /** Called inside the Join tap, so the browser lets audio start. */
@@ -111,7 +98,13 @@ function join() {
   $("radio").hidden = false;
   const name = store.get("name"), channel = store.get("channel"), token = store.get("token");
   $("where").textContent = `#${channel} as ${name}`;
-  radio = new Radio({ base, token, channel, name, source: mic, sink, onChange: render });
+  $("transcript-who").textContent = "";
+  $("transcript-text").textContent = ""; // earlier Transcripts aren't sent to a new Member either
+  radio = new Radio({
+    base, token, channel, name, source: mic, sink, onChange: render,
+    onSent: sendOwnTurn,
+    onTranscript: (t) => showTranscript(t.name, t.text),
+  });
   radio.start();
 }
 
@@ -176,8 +169,7 @@ $("setup").addEventListener("submit", async (e) => {
 // If the browser suspended audio anyway (some phones do), the next tap resumes it.
 addEventListener("pointerdown", () => { if (audio?.ctx.state === "suspended") audio.ctx.resume(); });
 $("show-transcripts").addEventListener("change", (e) => {
-  collector = e.target.checked ? new TurnCollector() : null;
-  $("transcripts").hidden = !e.target.checked;
+  $("transcript").hidden = !e.target.checked;
 });
 $("change").addEventListener("click", (e) => { e.preventDefault(); showSetup(); });
 

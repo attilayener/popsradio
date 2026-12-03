@@ -19,9 +19,9 @@ class FakeWS {
   frames() { return this.sent.filter((m) => m.seq !== undefined); }
 }
 
-function fakeRadio() {
+function fakeRadio(opts = {}) {
   const source = { push: null, start(p) { this.push = p; }, stop() { this.push = null; } };
-  const r = new Radio({ base: "http://x", token: "t", channel: "c", name: "Me", source, WebSocketImpl: FakeWS });
+  const r = new Radio({ base: "http://x", token: "t", channel: "c", name: "Me", source, WebSocketImpl: FakeWS, ...opts });
   r.start();
   const ws = FakeWS.last;
   ws.open();
@@ -115,6 +115,110 @@ test("after a drop, nothing is owed: the next press asks at once", () => {
   r.release();
   r.stop();
   assert.equal(ws.floors(), 1);
+});
+
+// Transcripts (#105): the Talker sends its own Turn; everyone shows the service's transcript.
+
+function sentRadio() {
+  const sent = [];
+  const transcripts = [];
+  const f = fakeRadio({ onSent: (t) => sent.push(t), onTranscript: (t) => transcripts.push(t) });
+  return { ...f, sent, transcripts };
+}
+
+test("when our own Turn ends, its sent Frames come out once, Pre-roll first, in seq order", () => {
+  const { r, ws, source, sent } = sentRadio();
+  r.press();
+  source.push(pcm(1));
+  source.push(pcm(2)); // Pre-roll
+  ws.from({ t: "granted" });
+  source.push(pcm(3));
+  r.release();
+  assert.equal(sent.length, 0, "not until the service's end comes back");
+  ws.from({ t: "end", who: 1, reason: "end" });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].who, 1);
+  assert.equal(sent[0].spurt, 0);
+  assert.deepEqual(sent[0].frames.map((a) => a[0]), [1, 2, 3]);
+  assert.deepEqual(ws.frames().map((f) => f.audio[0]), [1, 2, 3], "the same Frames that went");
+  ws.from({ t: "end", who: 1, reason: "end" });
+  assert.equal(sent.length, 1, "only once");
+  r.stop();
+});
+
+test("a Turn the service ends (silence, limit) is sent too, with its own spurt", () => {
+  const { r, ws, source, sent } = sentRadio();
+  r.press();
+  ws.from({ t: "granted" });
+  source.push(pcm(5));
+  r.release();
+  ws.from({ t: "end", who: 1, reason: "end" }); // spurt 0
+  r.press();
+  ws.from({ t: "granted" });
+  source.push(pcm(6));
+  ws.from({ t: "end", who: 1, reason: "silence" }); // spurt 1, button still down
+  r.release();
+  assert.deepEqual(sent.map((t) => [t.spurt, t.frames.map((a) => a[0])]), [[0, [5]], [1, [6]]]);
+  r.stop();
+});
+
+test("a press let go before the grant still sends its Pre-roll", () => {
+  const { r, ws, source, sent } = sentRadio();
+  r.press();
+  source.push(pcm(7));
+  r.release();
+  ws.from({ t: "granted" }); // Pre-roll, then end
+  ws.from({ t: "end", who: 1, reason: "end" });
+  assert.deepEqual(sent.map((t) => t.frames.map((a) => a[0])), [[7]]);
+  r.stop();
+});
+
+test("nothing is sent for a denied press, someone else's Turn, or a drop", () => {
+  const { r, ws, source, sent } = sentRadio();
+  r.press();
+  source.push(pcm(1));
+  ws.from({ t: "denied", who: 2 });
+  r.release();
+  ws.from({ t: "talking", who: 2 });
+  ws.from({ t: "end", who: 2, reason: "end" });
+  r.press();
+  ws.from({ t: "granted" });
+  source.push(pcm(2));
+  ws.onclose({ code: 1006 }); // dropped mid-Turn: no longer a Member, so nobody would see it
+  r.stop();
+  assert.equal(sent.length, 0);
+});
+
+test("a transcript comes out with the Talker's name, our own included", () => {
+  const { r, ws, transcripts } = sentRadio();
+  ws.from({ t: "member", id: 2, name: "Nana", present: true });
+  ws.from({ t: "transcript", who: 2, spurt: 4, text: "Dinner's at six" });
+  ws.from({ t: "transcript", who: 1, spurt: 0, text: " On my way " });
+  ws.from({ t: "transcript", who: 9, spurt: 0, text: "Hello" });
+  assert.deepEqual(transcripts, [
+    { who: 2, spurt: 4, name: "Nana", text: "Dinner's at six", you: false },
+    { who: 1, spurt: 0, name: "Me", text: "On my way", you: true },
+    { who: 9, spurt: 0, name: "Someone", text: "Hello", you: false },
+  ]);
+  r.stop();
+});
+
+test("a Talker who left before their transcript came keeps their name", () => {
+  const { r, ws, transcripts } = sentRadio();
+  ws.from({ t: "member", id: 2, name: "Nana", present: true });
+  ws.from({ t: "member", id: 2, present: false });
+  ws.from({ t: "transcript", who: 2, spurt: 0, text: "Bye" });
+  assert.equal(transcripts[0].name, "Nana");
+  r.stop();
+});
+
+test("a transcript without text or who is ignored", () => {
+  const { r, ws, transcripts } = sentRadio();
+  ws.from({ t: "transcript", who: 1, spurt: 0 });
+  ws.from({ t: "transcript", spurt: 0, text: "x" });
+  ws.from({ t: "transcript", who: 1, spurt: 0, text: 5 });
+  assert.equal(transcripts.length, 0);
+  r.stop();
 });
 
 test("safeBase: only our service, or this laptop, gets the token", () => {
