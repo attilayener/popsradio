@@ -121,3 +121,17 @@ What each saw:
 All of it matches [protocol v0.1](../docs/protocol.md). Right got `granted`, not `denied`, because left's turn had already ended on silence. With no audio, a turn lasts only 1.5 s, which is too quick to see `denied` by hand. `test/smoke.mjs` checks that case.
 
 `websocat` is in Arch's `extra` repository (`sudo pacman -S websocat`, version 1.14.1). If it says `WebSocketError: I/O failure` straight away, the name didn't resolve or the token was wrong. A 401 shows as a failed connection, with no status code.
+
+## Transcripts: `POST /transcribe` (#52)
+
+A Worker route apart from the Channel's Durable Object, which still never reads audio. `talk.html` sends it one finished Turn as a 16 kHz mono 16-bit WAV, but only when a listener has turned on **Show Transcripts** (off by default). It answers `{"text": …}` from Workers AI Whisper (`@cf/openai/whisper-large-v3-turbo`).
+
+```
+curl -X POST --data-binary @turn.wav -H 'Content-Type: audio/wav' "http://127.0.0.1:8787/transcribe?token=$TOKEN"
+```
+
+- **Token:** the same check as the Channel route, in `src/token.ts` (`TEMPORARY(hack day):`). A wrong token is 401.
+- **Other answers:** 400 if the body isn't a WAV, 413 over 60 s of audio, 405 for anything but POST and OPTIONS, and 502 if Whisper fails.
+- **CORS** allows `https://popsradio.chrisbarlow.nz`, and `localhost` or `127.0.0.1` on any port for testing.
+- **Workers AI runs on Cloudflare even under `wrangler dev`,** so a local check makes real, small calls on the account. The binding is `"ai"` in `wrangler.jsonc`.
+- **The contract** is checked by `talk-transcribe.test.mjs` at the repo root: `BASE=http://127.0.0.1:8787 node --test talk-transcribe.test.mjs`. Add `WAV=<file>` for one real Whisper call.

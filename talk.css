@@ -47,5 +47,12 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
   touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
 #talk.down { background: #b94f0f; transform: scale(0.98); }
+.switch { display: flex; gap: 0.5rem; align-items: center; justify-content: center; font-weight: 600; cursor: pointer; }
+.switch input { width: 1.2rem; height: 1.2rem; accent-color: #e86a1c; }
+#transcripts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column-reverse; gap: 0.5rem; }
+#transcripts[hidden] { display: none; }
+#transcripts li { background: #2a2a2a; border-radius: 0.6rem; padding: 0.5rem 0.75rem; }
+#transcripts .who { display: block; font-weight: 700; color: #8fd694; font-size: 0.85rem; }
+#transcripts .pending { opacity: 0.6; font-style: italic; }
 .small { font-size: 0.85rem; opacity: 0.75; text-align: center; margin: 0; }
 .small a { color: inherit; }
