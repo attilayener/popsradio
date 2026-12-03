@@ -32,6 +32,9 @@ export const STATES = {
   LISTENING: "LISTENING",
 };
 
+/** A drop keeps the screen it had for this long while the Radio rejoins (decided on #112). */
+export const DROP_GRACE_MS = 2000;
+
 export class Radio {
   constructor({
     base, token, channel, name, source, sink = null, onChange = () => {},
@@ -44,7 +47,7 @@ export class Radio {
     this.attempt = 0;
     this.you = 0;
     this.members = new Map();
-    this.names = new Map(); // every name seen, kept after a Member leaves, for a late transcript
+    this.names = new Map(); // the last name seen for each sender id, kept after a Member leaves
     this.talker = null;
     this.buttonDown = false;
     this.waiting = false; // denied while the button is still down
@@ -135,7 +138,7 @@ export class Radio {
     return {
       state: this.status,
       talker: this.talker,
-      talkerName: this.talker != null ? (this.members.get(this.talker) ?? "?") : null,
+      talkerName: this.talker != null ? this.#nameOf(this.talker) : null,
       members,
       you: this.you,
       channel: this.channel,
@@ -148,7 +151,6 @@ export class Radio {
 
   #connect() {
     if (!this.running) return;
-    this.#show(STATES.CONNECTING);
     const ws = new this.WebSocketImpl(channelUrl(this.base, this.channel, this.token, this.name));
     ws.binaryType = "arraybuffer";
     this.ws = ws;
@@ -168,6 +170,7 @@ export class Radio {
     };
     // A browser can't see the HTTP status of a refused WebSocket, only that it failed.
     ws.onerror = () => {};
+    this.#refresh();
   }
 
   #dropped(why) {
@@ -179,18 +182,25 @@ export class Radio {
     this.turn.floorDue = false;
     this.asking = null;
     this.holder = null;
+    const wasMember = this.you !== 0;
     this.you = 0;
     this.members.clear();
     this.talker = null;
     this.waiting = false;
     this.sink?.end?.(null);
-    this.note = why;
-    this.#show(STATES.NOT_CONNECTED);
-    if (!this.running) return;
+    if (!this.running) {
+      this.note = why;
+      return this.#refresh();
+    }
     const delay = backoffMs(this.attempt++);
-    this.note = `${why}. Trying again in ${Math.round(delay / 1000)} s`;
-    this.#show(STATES.NOT_CONNECTED);
+    const note = `${why}. Trying again in ${Math.round(delay / 1000)} s`;
+    // A drop keeps the screen, note included, for 2 s. Only a drop from being a Member
+    // starts that: a rejoin that fails doesn't buy the old screen more time.
+    if (wasMember) this.#timer("grace", DROP_GRACE_MS, () => { this.note = this.dropNote; this.#refresh(); });
+    if (this._t_grace) this.dropNote = note;
+    else this.note = note;
     this.#timer("reconnect", delay, () => this.#connect());
+    this.#refresh();
   }
 
   #schedulePing() {
@@ -214,10 +224,11 @@ export class Radio {
         this.#clearTimer("pong");
         break;
       case "joined":
+        this.#clearTimer("grace");
         this.you = m.you;
         this.turn.sender = m.you;
         this.members = new Map((m.members ?? []).map((x) => [x.id, x.name]));
-        for (const [id, n] of this.members) this.names.set(id, n);
+        for (const [id, n] of this.members) if (n) this.names.set(id, n);
         this.talker = m.talking ?? null;
         this.private = m.private === true;
         this.note = "";
@@ -226,7 +237,7 @@ export class Radio {
       case "member":
         if (m.present) {
           this.members.set(m.id, m.name);
-          this.names.set(m.id, m.name);
+          if (m.name) this.names.set(m.id, m.name);
         } else this.members.delete(m.id);
         break;
       case "granted": {
@@ -248,7 +259,7 @@ export class Radio {
         if (t === this.turn && this.buttonDown) {
           this.#stopSource();
           this.waiting = true;
-          this.note = `${this.members.get(m.who) ?? "Someone"} is talking`;
+          this.note = `${this.#nameOf(m.who)} is talking`;
         }
         this.#pump();
         break;
@@ -279,8 +290,7 @@ export class Radio {
         break;
       case "transcript": {
         if (typeof m.who !== "number" || typeof m.text !== "string") return;
-        const name = this.members.get(m.who) ?? this.names.get(m.who) ?? "Someone";
-        this.onTranscript?.({ who: m.who, spurt: m.spurt, name, text: m.text.trim(), you: m.who === this.you });
+        this.onTranscript?.({ who: m.who, spurt: m.spurt, name: this.#nameOf(m.who), text: m.text.trim(), you: m.who === this.you });
         return;
       }
       case "private":
@@ -313,12 +323,22 @@ export class Radio {
   }
 
   #refresh() {
-    if (!this.you) return this.#show(this.ws ? STATES.CONNECTING : STATES.NOT_CONNECTED);
+    if (!this.you) {
+      if (this._t_grace) return; // a short drop: the screen stays as it was
+      // NOT CONNECTED is for a press with no connection, for as long as the button is down.
+      const pressed = this.buttonDown && this.status === STATES.NOT_CONNECTED;
+      return this.#show(pressed ? STATES.NOT_CONNECTED : STATES.CONNECTING);
+    }
     if (this.waiting && this.buttonDown) return this.#show(STATES.WAIT);
     if (this.buttonDown && this.turn.state === "asking") return this.#show(STATES.ASKING);
     if (this.buttonDown && this.turn.state === "talking") return this.#show(STATES.TALKING);
     if (this.talker != null && this.talker !== this.you) return this.#show(STATES.LISTENING);
     this.#show(STATES.READY);
+  }
+
+  /** The last name seen for a sender id, even after they left; "Someone" if none ever was. */
+  #nameOf(id) {
+    return this.members.get(id) || this.names.get(id) || "Someone";
   }
 
   #show(state) {

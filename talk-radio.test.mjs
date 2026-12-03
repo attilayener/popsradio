@@ -85,7 +85,8 @@ test("after the connection drops, the Radio reconnects by itself", { skip: !reac
   const a = radios.find((r) => r.name === "Tab A");
   const b = radios.find((r) => r.name === "Tab B");
   a.ws.close(1000); // as if the network dropped
-  assert.ok(await until(() => a.view().state === STATES.NOT_CONNECTED, 1000), "shows NOT CONNECTED");
+  assert.ok(await until(() => a.view().you === 0, 1000), "it is no longer a Member");
+  assert.notEqual(a.view().state, STATES.NOT_CONNECTED, "the drop alone never shows NOT CONNECTED");
   assert.ok(await until(() => !b.view().members.some((m) => m.name === "Tab A")), "others see it leave");
   assert.ok(await until(() => a.view().state === STATES.READY, 4000), "back to READY after 1 to 2 s");
   assert.ok(await until(() => b.view().members.some((m) => m.name === "Tab A")), "others see it join again");
