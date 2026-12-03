@@ -16,7 +16,7 @@ import kotlin.random.Random
  * | `granted`                            | [chirp] (muffled static)    |
  * | Button down with no connection       | [buzz]                      |
  * | `denied`                             | [busy]                      |
- * | First Frame of someone else's Turn   | [kerchunk], then speech     |
+ * | First Frame of someone else's Turn   | [kerchunk] (a faint click)  |
  * | `end` of someone else's Turn         | [roger] (beep, squelch tail)|
  *
  * Not in the protocol's table: [tick], played when the wheel changes Channel (#57),
@@ -30,6 +30,8 @@ object Sounds {
     const val BUZZ_HZ = 150.0
     /** The static's peak, as a share of [PEAK]. */
     const val CHIRP_LEVEL = 0.28
+    /** The kerchunk's peak, as a share of [PEAK]: a faint click (#92). */
+    const val KERCHUNK_LEVEL = 0.15
     const val ROGER_HZ = 1_000.0
     private const val FADE_MS = 4
 
@@ -80,15 +82,24 @@ object Sounds {
         0.45 * (sin(2 * PI * 480 * i / RATE) + sin(2 * PI * 620 * i / RATE))
     })
 
-    /** Kerchunk: a 70 ms thump of noise and a low knock, as a radio's squelch opens. */
+    /**
+     * Kerchunk: a faint click as someone else's Turn starts, like a classic radio's squelch
+     * opening (#92). A burst of noise softened above about 2 kHz that's over in a few ms,
+     * padded to 40 ms, at about half the static's level. It was 70 ms of loud noise, which a Talker's
+     * open microphone nearby picked up and sent round again; a classic radio keeps the
+     * start of a Turn quiet and makes its noise at the end, after the Talker lets go.
+     */
     fun kerchunk(): ShortArray {
         val rnd = Random(1)
-        return render(DoubleArray(samples(70)) { i ->
-            val t = i.toDouble() / RATE
-            val noise = (rnd.nextDouble() * 2 - 1) * exp(-t / 0.012)
-            val knock = sin(2 * PI * 110 * t) * exp(-t / 0.030)
-            0.5 * noise + 0.6 * knock
-        })
+        val lp = onePole(2_000.0)
+        var soft = 0.0
+        val x = DoubleArray(samples(40)) { i ->
+            val t = i.toDouble() / RATE - 0.001 // starts 1 ms in, clear of the fade
+            soft += lp * ((rnd.nextDouble() * 2 - 1) - soft)
+            if (t < 0) 0.0 else soft * exp(-t / 0.001)
+        }
+        val loudest = x.maxOf { kotlin.math.abs(it) }
+        return render(DoubleArray(x.size) { KERCHUNK_LEVEL * x[it] / loudest }, fadeMs = 0.25)
     }
 
     /** Roger beep, then a squelch tail: 100 ms at 1 kHz, 20 ms quiet, 150 ms of fading noise. */

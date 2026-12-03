@@ -37,7 +37,9 @@ class SoundsTest {
 
     @Test fun everySoundIsShortAndNeverClips() = all.forEach { (name, s) ->
         assertTrue("$name is ${ms(s)} ms", ms(s) in 40..700)
-        assertTrue("$name peaks at ${peak(s)}", peak(s) in 3000..Sounds.PEAK)
+        // Loud enough to hear, except the kerchunk, which is meant to be faint (#92).
+        val floor = if (name == "kerchunk") 1500 else 3000
+        assertTrue("$name peaks at ${peak(s)}", peak(s) in floor..Sounds.PEAK)
     }
 
     @Test fun everySoundStartsAndEndsQuietly() = all.forEach { (name, s) ->
@@ -46,6 +48,18 @@ class SoundsTest {
     }
 
     @Test fun theKerchunkFitsInsideThe80msBeforeSpeech() = assertTrue(ms(Sounds.kerchunk()) <= 80)
+
+    /**
+     * A faint click, like a classic radio's squelch opening (#92): a loud kerchunk reached
+     * the Talker's open microphone from a listening R1 nearby and went round and round.
+     */
+    @Test fun theKerchunkIsAFaintClick() {
+        val s = Sounds.kerchunk()
+        assertTrue("short: ${ms(s)} ms", ms(s) <= 50)
+        assertTrue("a click, over in about 10 ms", rms(s, 10, ms(s)) < rms(s, 0, 4) / 10)
+        val click = rms(s, 0, ms(s)); val static = rms(Sounds.chirp(), 0, ms(Sounds.chirp()))
+        assertTrue("faint: $click vs the static's $static", click < static / 4)
+    }
 
     @Test fun theBuzzIsLowAndDouble() {
         val s = Sounds.buzz()
