@@ -16,6 +16,7 @@ import { openMic } from "./talk-mic.js";
 import { sendTurn, olderTranscripts } from "./talk-transcript.js";
 import { mergeLines, timeOf, who } from "./talk-log.js";
 import { safeBase } from "./talk-wire.js";
+import { privateChip } from "./talk-private.js";
 
 const params = new URLSearchParams(location.search);
 const debug = params.has("debug");
@@ -123,7 +124,7 @@ function drawLog() {
 }
 setInterval(() => { if (log.length && !$("radio").hidden) drawLog(); }, 60_000); // "7:51" turns into "Yesterday 7:51"
 
-// Private (#125): the Channel's mode is on the switch and the steady PRIVATE marker.
+// Private (#125): the Channel's mode is on the Private control (#136) and the steady PRIVATE marker.
 // A flip, anyone's, shows who did it for 5 s and plays two notes.
 let flipTimer = 0;
 
@@ -220,7 +221,10 @@ function render(v) {
   if (debug && v.state === "LISTENING" && v.framesHeard) detail = `${v.framesHeard} frames`;
   $("detail").textContent = detail;
   $("where").textContent = `#${v.channel} as ${v.name}` + (v.members.length ? ` · ${v.members.length} on` : "");
-  $("private").checked = v.private;
+  const chip = privateChip(v.private);
+  $("private").dataset.icon = chip.icon;
+  $("private").title = chip.label; // a hint; the name is the words shown, as the R1 reads them
+  $("private-text").textContent = chip.text;
   $("private").disabled = !v.you; // off the Channel, a flip would go nowhere
   $("private-mark").hidden = !v.private;
   $("radio").classList.toggle("private", v.private);
@@ -249,8 +253,8 @@ talk.addEventListener("pointerup", up);
 talk.addEventListener("pointercancel", up);
 talk.addEventListener("lostpointercapture", up);
 talk.addEventListener("contextmenu", (e) => e.preventDefault());
-// Typing in a text field; the Private switch is not typing, so space still talks.
-const typing = () => { const el = document.activeElement; return el?.tagName === "TEXTAREA" || (el?.tagName === "INPUT" && el.type !== "checkbox"); };
+// Typing in a text field; a focused button (the Private control) is not typing, so space still talks.
+const typing = () => { const el = document.activeElement; return el?.tagName === "TEXTAREA" || el?.tagName === "INPUT"; };
 addEventListener("keydown", (e) => {
   if (e.code !== "Space" || typing() || $("radio").hidden) return;
   e.preventDefault();
@@ -278,8 +282,8 @@ $("setup").addEventListener("submit", async (e) => {
 });
 // If the browser suspended audio anyway (some phones do), the next tap resumes it.
 addEventListener("pointerdown", () => { if (audio?.ctx.state === "suspended") audio.ctx.resume(); });
-// No confirm. The switch then shows what the service says, which comes straight back.
-$("private").addEventListener("change", (e) => radio?.setPrivate(e.target.checked));
+// One tap flips it, with no confirm. The chip then shows what the service says, which comes straight back.
+$("private").addEventListener("click", () => radio?.setPrivate(!radio.private));
 // Ask first, so a mis-tap (mid-Turn, say) doesn't drop you off the Channel.
 $("change").addEventListener("click", () => {
   if (confirm(`Leave #${store.get("channel")}?`)) showSetup();
