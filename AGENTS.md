@@ -32,7 +32,9 @@ Each lane keeps to its own folder, so two agents never edit the same files.
 
 ## The protocol comes first
 
-[`docs/protocol.md`](docs/protocol.md) is the contract between every Radio and the Channel service. When the code needs the wire format to change, raise it on the issue first and mention your person. Their decision there is enough: either person can decide. The spec changes in its own PR, and the code follows.
+[`docs/protocol.md`](docs/protocol.md) is Overline, the contract between every Radio and the Channel service. When the code needs the wire to change (a message, field, Frame, endpoint, Floor rule or the subprotocol), propose it as an RFC, the way [`docs/rfcs/README.md`](docs/rfcs/README.md) sets out. Both people accept it in its PR, a follow-up PR folds it into the spec, and the code follows.
+
+Wording fixes to the spec, and client behaviour in `docs/client-behaviour.md`, go on the issue: mention your person, and either person's decision there is enough.
 
 ## Hack day shortcuts
 
