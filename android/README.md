@@ -29,6 +29,7 @@ The app for the flashed Rabbit R1s. It talks to the [channel service](../service
   - a roger beep and squelch tail after it
 
   The kerchunk and roger beep go through playback, which only ever plays other people's Turns, so the Talker never hears their own roger beep. `adb logcat -s PopsSounds PopsPlayback` shows each one. The screen shows amber **NOT CONNECTED** (with "Connecting…" below) until it has joined.
+- **The wheel changes Channel** (`Wheel`, #57). It moves through `family` and `test` (`CHANNELS` in `MainActivity`), leaving the old Channel and joining the new one, whose name shows under the state word. The wheel sends DPAD up and down, about 23 events for one felt click, so the app counts events: the first move comes after 15, a whole click is spent per move, and a leftover part-click is forgotten after 600 ms. Down moves forward through the list, up moves back. It does nothing while the talk button is down. To turn it from the laptop: `tools/r1/turn-wheel.sh <adb serial> <up|down> [events]`.
 - **Wi-Fi** is kept out of power save with a low-latency Wi-Fi lock while the radio screen is in front.
 
 To press the side button from the laptop, at the kernel so it goes through the Magisk remap: `tools/r1/hold-talk.sh <adb serial> <seconds>`.
