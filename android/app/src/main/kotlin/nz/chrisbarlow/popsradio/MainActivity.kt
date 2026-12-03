@@ -62,7 +62,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     private var mic = DEFAULT_MIC
     private var you = 0
     /** The Members on the Channel now, and the Talker, for the strip and the who's-on panel (#126). */
-    private val whosOn = WhosOn()
+    private val whosOn = WhosOn(PANEL_MS)
     private lateinit var panel: TextView // who's on, over the middle of the screen when the strip is tapped
     /** The touch going on now began on a dimmed screen: it only brightens it (#111's rule for taps). */
     private var wakeTouch = false
@@ -177,6 +177,8 @@ class MainActivity : Activity(), ChannelClient.Events {
                 val now = SystemClock.elapsedRealtime()
                 if (whosOn.isOpen(now)) whosOn.close() else whosOn.open(now)
                 showPanel()
+                ticker.removeCallbacks(closePanel)
+                ticker.postDelayed(closePanel, PANEL_MS) // on the dot, not at the next tick
             }
         }
         panel = TextView(this).apply {
@@ -480,6 +482,8 @@ class MainActivity : Activity(), ChannelClient.Events {
         }
     }
 
+    private val closePanel = Runnable { showPanel() }
+
     /** The who's-on panel, open or not, with who's on now. Called on every change and each second. */
     private fun showPanel() {
         val open = whosOn.isOpen(SystemClock.elapsedRealtime())
@@ -503,6 +507,8 @@ class MainActivity : Activity(), ChannelClient.Events {
         const val DIM_BRIGHTNESS = 0.01f
         /** The talk button's height: big enough for a thumb, small enough to leave the Transcript room. */
         const val TALK_HEIGHT_PX = 112
+        /** How long the who's-on panel stays open (#126). */
+        const val PANEL_MS = 5_000L
         const val CHIRP_MUTE_MS = 360L // the 100 ms chirp, about 240 ms of R1 speaker latency (measured, #90), and a margin
 
         /** The Channels the wheel moves through (#57), in order. */

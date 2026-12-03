@@ -9,7 +9,7 @@ import org.junit.Test
 class WhosOnTest {
     private val w = WhosOn().apply { joined(you = 3, members = mapOf(1 to "Pop", 3 to "R1 A", 2 to "Chris"), talking = null) }
 
-    @Test fun listsEveryMemberInJoinOrderWithYouMarked() =
+    @Test fun listsEveryMemberBySenderIdWithYouMarked() =
         assertEquals(listOf("Pop", "Chris", "R1 A (you)"), w.lines())
 
     @Test fun countsTheMembers() = assertEquals(3, w.count)

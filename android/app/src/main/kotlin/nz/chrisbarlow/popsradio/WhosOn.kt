@@ -7,7 +7,8 @@ package nz.chrisbarlow.popsradio
  * Plain Kotlin, so the JVM tests can check it; the caller gives the time.
  */
 class WhosOn(private val openMs: Long = 5_000) {
-    private val members = sortedMapOf<Int, String>() // by sender id, which is join order
+    // By sender id, so the list holds still. Not join order: the service reuses a leaver's id.
+    private val members = sortedMapOf<Int, String>()
     private var you = 0
     var talker: Int? = null
     private var openedAt: Long? = null
