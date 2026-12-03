@@ -62,11 +62,15 @@ class SoundsTest {
         assertEquals(3, pulses)
     }
 
-    @Test fun theChirpRises() {
+    /** Walkie-talkie static, not a whistle: loud all through, with no pitch to it. */
+    @Test fun theChirpIsAShortBurstOfStatic() {
         val s = Sounds.chirp()
-        val end = ms(s)
-        assertTrue(share(s, Sounds.CHIRP_FROM_HZ, 0, end / 3) > share(s, Sounds.CHIRP_FROM_HZ, 2 * end / 3, end))
-        assertTrue(share(s, Sounds.CHIRP_TO_HZ, 2 * end / 3, end) > share(s, Sounds.CHIRP_TO_HZ, 0, end / 3))
+        assertTrue("short enough for the 200 ms capture mute: ${ms(s)} ms", ms(s) <= 100)
+        assertTrue("heard all through", (0 until 8).all { rms(s, 10 + it * 10, 20 + it * 10) > 1500 })
+        // Static spreads across the voice band; a whistle or a sweep sits in part of it.
+        fun band(from: Int, to: Int) = (from until to step 50).map { share(s, it.toDouble(), 10, 90) }.average()
+        val bands = listOf(band(400, 1_000), band(1_000, 2_000), band(2_000, 3_000))
+        assertTrue("spread across the voice band: $bands", bands.max() < 4 * bands.min())
     }
 
     @Test fun theRogerBeepIsATonePlusASquelchTail() {

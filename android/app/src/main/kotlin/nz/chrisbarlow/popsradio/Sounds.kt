@@ -13,7 +13,7 @@ import kotlin.random.Random
  *
  * | Moment                               | Sound                       |
  * |--------------------------------------|-----------------------------|
- * | `granted`                            | [chirp]                     |
+ * | `granted`                            | [chirp] (a burst of static) |
  * | Button down with no connection       | [buzz]                      |
  * | `denied`                             | [busy]                      |
  * | First Frame of someone else's Turn   | [kerchunk], then speech     |
@@ -24,22 +24,32 @@ object Sounds {
     /** The loudest any sound gets: about -8.7 dBFS, well short of clipping. */
     const val PEAK = 12_000
 
-    const val CHIRP_FROM_HZ = 1_200.0
-    const val CHIRP_TO_HZ = 2_400.0
     const val BUZZ_HZ = 150.0
     const val ROGER_HZ = 1_000.0
     private const val FADE_MS = 4
 
-    /** Squelch chirp: a quick rising sweep, 100 ms. */
+    /**
+     * Squelch chirp: a short burst of walkie-talkie static, 100 ms. White noise kept to
+     * the voice band (about 300 Hz to 3.4 kHz, like a radio's speaker) with a little
+     * crackle in its loudness, so it sounds like a radio keying up, not a whistle.
+     */
     fun chirp(): ShortArray {
-        val n = samples(100)
-        var phase = 0.0
-        return render(DoubleArray(n) { i ->
-            val f = CHIRP_FROM_HZ + (CHIRP_TO_HZ - CHIRP_FROM_HZ) * i / n
-            phase += 2 * PI * f / RATE
-            0.8 * sin(phase)
-        })
+        val rnd = Random(4)
+        val hp = onePole(300.0); val lp = onePole(3_400.0)
+        var low = 0.0; var band = 0.0; var crackle = 1.0
+        val x = DoubleArray(samples(100)) { i ->
+            val white = rnd.nextDouble() * 2 - 1
+            low += hp * (white - low)            // what's below 300 Hz, taken off next
+            band += lp * ((white - low) - band)  // then smoothed above 3.4 kHz
+            if (i % samples(5) == 0) crackle = 0.75 + 0.25 * rnd.nextDouble()
+            band * crackle
+        }
+        val loudest = x.maxOf { kotlin.math.abs(it) }
+        return render(DoubleArray(x.size) { x[it] / loudest })
     }
+
+    /** The smoothing factor of a one-pole filter with its corner at [hz]. */
+    private fun onePole(hz: Double) = 1 - exp(-2 * PI * hz / RATE)
 
     /** Low double buzz: two 120 ms buzzes at 150 Hz, 100 ms apart. */
     fun buzz(): ShortArray = join(buzzOnce(), silence(100), buzzOnce())
