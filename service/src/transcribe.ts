@@ -16,11 +16,16 @@
 // POST, 502 if Whisper fails.
 // CORS lets the site call it.
 //
+// GET /transcripts?token=<token>&channel=<channel>&before=<at> (protocol,
+// "Transcripts", #119): {"list": […]}, up to 20 of the Channel's kept Transcripts
+// that ended before `before`, oldest first. Answers: 200, 401 wrong token, 400 a
+// missing or bad channel or before, 405 not GET. The same CORS.
+//
 // FAKE_TRANSCRIPT, a var for `wrangler dev --local` only (which has no Workers AI):
 // when set, it is the words of every Turn and Whisper isn't called. Never set it in
 // wrangler.jsonc or on the deployed service.
 
-import { transcriptTarget } from "./params";
+import { transcriptTarget, transcriptsQuery } from "./params";
 import { tokenOk } from "./token";
 
 const MODEL = "@cf/openai/whisper-large-v3-turbo";
@@ -40,7 +45,7 @@ function allowedOrigin(origin: string | null): string | null {
 function cors(request: Request): Record<string, string> {
   const origin = allowedOrigin(request.headers.get("Origin"));
   return origin
-    ? { "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Methods": "POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type", Vary: "Origin" }
+    ? { "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type", Vary: "Origin" }
     : { Vary: "Origin" };
 }
 
@@ -82,6 +87,16 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
     }
   }
   return json({ text }, 200, request);
+}
+
+export async function transcripts(request: Request, env: Env, url: URL): Promise<Response> {
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request) });
+  if (request.method !== "GET") return json({ error: "GET only" }, 405, request);
+  if (!(await tokenOk(url.searchParams.get("token"), env))) return json({ error: "Unauthorised" }, 401, request);
+  const query = transcriptsQuery(url.searchParams);
+  if (query === "bad") return json({ error: "Bad channel or before" }, 400, request);
+  const channel = env.CHANNEL.get(env.CHANNEL.idFromName(query.channel));
+  return json({ list: await channel.transcripts(query.before) }, 200, request);
 }
 
 /** The Turn's words: Whisper's, or FAKE_TRANSCRIPT's under `wrangler dev --local`. */

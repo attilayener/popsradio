@@ -1,0 +1,69 @@
+// The Channel's Durable Object, run under Node against a small fake of its state,
+// since `wrangler dev` can't be told to evict one. `channel(stored)` makes a fresh
+// instance over the Map `stored`, which stands for the storage that outlasts it.
+import { register } from "node:module";
+
+// Lets Node load src/channel.ts: a stand-in for cloudflare:workers, and ".ts" on its imports.
+register(
+  "data:text/javascript," +
+    encodeURIComponent(`
+      export function resolve(spec, ctx, next) {
+        if (spec === "cloudflare:workers")
+          return { shortCircuit: true, url: "data:text/javascript,export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }" };
+        return next(/^\\.\\/\\w+$/.test(spec) ? spec + ".ts" : spec, ctx);
+      }`),
+);
+globalThis.WebSocketRequestResponsePair = class {};
+globalThis.WebSocketPair = function () {
+  return [socket(), socket()];
+};
+globalThis.Response = class {
+  constructor(_body, init) {
+    Object.assign(this, init);
+  }
+};
+const { Channel } = await import("../src/channel.ts");
+
+function socket() {
+  return {
+    readyState: 1,
+    sent: [],
+    send(m) {
+      this.sent.push(JSON.parse(m));
+    },
+    serializeAttachment(a) {
+      this.attachment = a;
+    },
+    deserializeAttachment() {
+      return this.attachment ?? null;
+    },
+    close() {},
+  };
+}
+
+/** A Channel instance over `stored`, with nobody on it yet. */
+export async function channel(stored) {
+  const sockets = [];
+  const ctx = {
+    storage: {
+      get: async (k) => stored.get(k),
+      put: async (k, v) => void stored.set(k, v),
+      delete: async (k) => stored.delete(k),
+      list: async ({ prefix = "", end, reverse, limit } = {}) => {
+        const keys = [...stored.keys()].filter((k) => k.startsWith(prefix) && (end === undefined || k < end)).sort();
+        if (reverse) keys.reverse();
+        return new Map(keys.slice(0, limit).map((k) => [k, stored.get(k)]));
+      },
+      setAlarm: async () => {},
+      deleteAlarm: async () => {},
+    },
+    setWebSocketAutoResponse() {},
+    getWebSocketAutoResponseTimestamp: () => null,
+    blockConcurrencyWhile: (fn) => fn(),
+    acceptWebSocket: (ws) => sockets.push(ws),
+    getWebSockets: () => sockets,
+  };
+  const ch = new Channel(ctx, {});
+  await new Promise((r) => setImmediate(r)); // the constructor's storage read
+  return { ch, join: async (name) => (await ch.fetch({ url: `http://x/?name=${name}` }), sockets.at(-1)) };
+}
