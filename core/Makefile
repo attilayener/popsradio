@@ -2,13 +2,15 @@
 # Always rebuilds: macOS make compares times to the second, so quick edits can look up to date.
 CC ?= cc
 CFLAGS = -std=c11 -Wall -Wextra -Werror -pedantic -g -fsanitize=address,undefined
-SRCS = frame.c ptt.c preroll.c
+# Every test_*.c is its own test program, built with every other .c file here. A new module is
+# a new pair of files, so two branches can each add one without editing this file.
+SRCS = $(filter-out test_%.c,$(wildcard *.c))
+TESTS = $(patsubst %.c,%,$(wildcard test_*.c))
 
 test:
-	$(CC) $(CFLAGS) -o test_core $(SRCS) test_core.c
-	./test_core
+	@for t in $(TESTS); do echo "== $$t"; $(CC) $(CFLAGS) -o $$t $(SRCS) $$t.c -lm && ./$$t || exit 1; done
 
 clean:
-	rm -rf test_core test_core.dSYM
+	rm -rf $(TESTS) *.dSYM
 
 .PHONY: test clean
