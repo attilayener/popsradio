@@ -31,4 +31,9 @@ class TranscriptTest {
         assertEquals("Someone: Hi", Transcript(9, 0, "Hi").line(mapOf(1 to "Pop")))
         assertEquals("Pop: (nothing heard)", Transcript(1, 0, "").line(mapOf(1 to "Pop")))
     }
+
+    @Test fun theNameIsTheBoldPartOfTheLine() {
+        assertEquals("Pop", Transcript(1, 0, "Hi").name(mapOf(1 to "Pop")))
+        assertEquals("Someone", Transcript(9, 0, "Hi").name(mapOf(1 to "Pop")))
+    }
 }

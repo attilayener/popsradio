@@ -7,9 +7,11 @@ import org.json.JSONObject
  * docs/protocol.md "Transcripts"). Every Member gets one for every Turn, their own included.
  */
 data class Transcript(val who: Int, val spurt: Int, val text: String) {
+    /** The Talker's name, from the names known for each sender id. */
+    fun name(names: Map<Int, String>): String = names[who] ?: "Someone"
+
     /** What the radio screen shows: "Pop: Dinner's at six". */
-    fun line(members: Map<Int, String>): String =
-        "${members[who] ?: "Someone"}: ${text.ifEmpty { "(nothing heard)" }}"
+    fun line(names: Map<Int, String>): String = "${name(names)}: ${text.ifEmpty { "(nothing heard)" }}"
 
     companion object {
         /** The Transcript in a control message, or null if it isn't a whole `transcript`. */
