@@ -2,6 +2,7 @@ package nz.chrisbarlow.popsradio
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -26,6 +27,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 
 /**
@@ -144,8 +146,11 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     private fun restart() {
         client?.stop()
-        whosOn.clear(); known.clear(); you = 0
-        setTranscript(null) // the last Channel's words don't belong on this one
+        // The last Channel's words and names don't belong on this one (#116). A restart on the
+        // same Channel, for a new name or microphone, keeps them.
+        if (transcripts.channel(channel)) known.clear()
+        showTranscripts()
+        whosOn.clear(); you = 0
         // The audio seam: what this R1 sends, and where what it hears goes.
         val source: FrameSource = micSource().also { micIn = it }
         val sink: FrameSink = SinkFanOut(PlaybackSink(), counter)
@@ -255,19 +260,19 @@ class MainActivity : Activity(), ChannelClient.Events {
             gravity = Gravity.CENTER
             visibility = View.GONE
         }
-        transcript = TextView(this).apply {
-            textSize = 18f
-            maxLines = 8
-            ellipsize = TextUtils.TruncateAt.END
-            setTextColor(Color.WHITE)
-            gravity = Gravity.START or Gravity.TOP
-            setPadding(0, 8, 0, 8)
-            setAutoSizeTextTypeUniformWithConfiguration(16, 22, 1, TypedValue.COMPLEX_UNIT_SP)
+        // The Transcripts, newest at the top, scrolled by a finger (#116). Each is shown in full.
+        transcriptRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        transcriptScroll = WakeScrollView(this) { wakeTouch }.apply {
+            isFocusable = false // the wheel changes Channel; it never moves focus or scrolls here
+            isVerticalScrollBarEnabled = true
+            isScrollbarFadingEnabled = false // a thin bar says there's more below
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(transcriptRows, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
             visibility = View.GONE
         }
-        // The Transcript takes whatever height is left; the box holds that space when it's hidden.
+        // The Transcripts take whatever height is left; the box holds that space when they're hidden.
         val transcriptBox = FrameLayout(this).apply {
-            addView(transcript, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            addView(transcriptScroll, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         }
         talk = Button(this).apply {
             text = "HOLD TO TALK"
@@ -328,16 +333,23 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     // Transcripts (#99, docs/protocol.md "Transcripts"): ChannelClient sends each of our own
     // Turns to /transcribe, unless the Channel is Private (#124), and the service sends every
-    // Turn's words, ours included, to the whole Channel. They show under the state until the
-    // next one. There's no show/hide: the Channel's Transcribe / Private switch is the only control.
-    private lateinit var transcript: TextView
+    // Turn's words, ours included, to the whole Channel. They show under the state, newest at
+    // the top, and a finger scrolls back through the last 20 (#116). There's no show/hide: the
+    // Channel's Transcribe / Private switch is the only control.
+    private val transcripts = TranscriptList()
+    private lateinit var transcriptScroll: ScrollView
+    private lateinit var transcriptRows: LinearLayout
     private lateinit var modeChip: TextView
     private var chipShows: Boolean? = null // the mode the chip was last drawn for
     private lateinit var modeLine: TextView
 
     override fun onTranscript(t: Transcript) {
         Log.i(TAG, "Transcript of ${t.who}'s Turn ${t.spurt}: ${t.line(known)}")
-        setTranscript(t)
+        transcripts.add(t)
+        showTranscripts()
+        // Back to the top, so the newest is in view even if Pop had scrolled down (#116).
+        if (transcriptScroll.scrollY > 0) Log.i(TAG, "Transcripts: back to the top from ${transcriptScroll.scrollY} px")
+        transcriptScroll.post { transcriptScroll.smoothScrollTo(0, 0) }
         wake()
     }
 
@@ -383,17 +395,21 @@ class MainActivity : Activity(), ChannelClient.Events {
         }
     }
 
-    /** Shows [t] as "<b>Pop:</b> Dinner's at six", or nothing. */
-    private fun setTranscript(t: Transcript?) {
-        transcript.text = if (t == null) "" else SpannableStringBuilder(t.line(known)).apply {
-            setSpan(StyleSpan(Typeface.BOLD), 0, t.name(known).length + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
-        showTranscript()
+    /** Draws the list again: at most 20 short rows, so it's cheap. GONE when there's nothing to show. */
+    private fun showTranscripts() {
+        transcriptRows.removeAllViews()
+        transcripts.items.forEachIndexed { i, t -> transcriptRows.addView(transcriptRow(t, newest = i == 0)) }
+        transcriptScroll.visibility = if (transcripts.items.isEmpty()) View.GONE else View.VISIBLE
     }
 
-    /** GONE when there's nothing to show. */
-    private fun showTranscript() {
-        transcript.visibility = if (transcript.text.isNotEmpty()) View.VISIBLE else View.GONE
+    /** One Transcript as "<b>Pop:</b> Dinner's at six", in full. The newest is larger and brighter. */
+    private fun transcriptRow(t: Transcript, newest: Boolean) = TextView(this).apply {
+        text = SpannableStringBuilder(t.line(known)).apply {
+            setSpan(StyleSpan(Typeface.BOLD), 0, t.name(known).length + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        textSize = if (newest) 20f else 16f
+        setTextColor(if (newest) Color.WHITE else Color.argb(0xCC, 0xFF, 0xFF, 0xFF))
+        setPadding(0, if (newest) 8 else 14, 8, 0) // a little room on the right for the scroll bar
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -586,4 +602,15 @@ class MainActivity : Activity(), ChannelClient.Events {
 
         const val TAG = "PopsRadio"
     }
+}
+
+/**
+ * A [ScrollView] that holds still while [frozen] says so: a drag that began on a dimmed
+ * screen only brightens it (#116, #111's rule for taps). Once the screen is bright, it scrolls.
+ */
+private class WakeScrollView(context: Context, private val frozen: () -> Boolean) : ScrollView(context) {
+    override fun onInterceptTouchEvent(ev: MotionEvent) = !frozen() && super.onInterceptTouchEvent(ev)
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(ev: MotionEvent) = frozen() || super.onTouchEvent(ev)
 }
