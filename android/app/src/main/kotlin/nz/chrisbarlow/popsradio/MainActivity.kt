@@ -24,7 +24,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -191,26 +190,45 @@ class MainActivity : Activity(), ChannelClient.Events {
             visibility = View.GONE
             setOnClickListener { whosOn.close(); showPanel() }
         }
-        transcriptsOn = getSharedPreferences("radio", MODE_PRIVATE).getBoolean("transcripts", true)
-        // Up in the top strip, away from the talk button, so a thumb sliding off it can't hit it.
-        transcriptsBox = CheckBox(this).apply {
-            text = "Transcripts"
-            textSize = 13f
-            setTextColor(faint)
-            minHeight = 0; minimumHeight = 0
-            isChecked = transcriptsOn
-            setOnCheckedChangeListener { _, on ->
-                transcriptsOn = on
-                getSharedPreferences("radio", MODE_PRIVATE).edit().putBoolean("transcripts", on).apply()
-                showTranscript()
-                Log.i(TAG, "Transcripts ${if (on) "shown" else "hidden"}")
+        // The Channel's Transcribe / Private switch (#124), as a compact chip at the right end
+        // of the strip, so a long Channel name still fits (Chris's design: an icon and a few words).
+        // It always names Private: an open padlock and "Private: off", quiet, for Transcribe;
+        // a closed padlock and "Private: on", filled, which is also the steady Private marker.
+        // One tap flips it, with no confirm: it asks the service, and shows the mode the
+        // service sends back. Up in the strip, away from the talk button, so a thumb sliding
+        // off it can't hit it.
+        modeChip = TextView(this).apply {
+            textSize = 12f // readable, and short enough to leave the Channel name room
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            gravity = Gravity.CENTER
+            compoundDrawablePadding = CHIP_GAP_PX
+            setPadding(CHIP_PAD_PX, 8, CHIP_PAD_PX, 8)
+            minHeight = CHIP_MIN_HEIGHT_PX // a thumb-sized target
+            // The width of the longer label, for both, so the strip doesn't jump on a flip.
+            minWidth = (paint.measureText("Private: off") + CHIP_ICON_PX + CHIP_GAP_PX + 2 * CHIP_PAD_PX + 1).toInt()
+            setOnClickListener {
+                val c = client
+                // A touch that began on a dimmed screen only brightens it (#111's rule for taps).
+                if (wakeTouch || c == null || !c.connected) return@setOnClickListener
+                c.setPrivate(!c.mode.private)
             }
         }
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(strip, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            addView(transcriptsBox)
+            addView(modeChip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = 8 })
+        }
+        // For 5 s after a flip, who flipped it (#124). GONE the rest of the time.
+        modeLine = TextView(this).apply {
+            textSize = 14f
+            maxLines = 2 // a long name still fits: "Chris browser 2 turned transcripts back on"
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, 4, 0, 4)
+            visibility = View.GONE
         }
         word = TextView(this).apply {
             maxLines = 1
@@ -265,6 +283,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
         val full = LinearLayout.LayoutParams.MATCH_PARENT
         root.addView(top, LinearLayout.LayoutParams(full, wrap))
+        root.addView(modeLine, LinearLayout.LayoutParams(full, wrap))
         // Everything between the strip and the talk button, with the who's-on panel over it:
         // the Transcript's space alone holds only a line or two (#126).
         val middle = LinearLayout(this).apply {
@@ -308,18 +327,60 @@ class MainActivity : Activity(), ChannelClient.Events {
     private val wheel = Wheel()
 
     // Transcripts (#99, docs/protocol.md "Transcripts"): ChannelClient sends each of our own
-    // Turns to /transcribe, and the service sends every Turn's words, ours included, to the
-    // whole Channel. They show under the state until the next one. The toggle only shows or
-    // hides them: our Turns are sent whatever it says. On by default (Chris, 4 December),
-    // and remembered.
+    // Turns to /transcribe, unless the Channel is Private (#124), and the service sends every
+    // Turn's words, ours included, to the whole Channel. They show under the state until the
+    // next one. There's no show/hide: the Channel's Transcribe / Private switch is the only control.
     private lateinit var transcript: TextView
-    private lateinit var transcriptsBox: CheckBox
-    private var transcriptsOn = true
+    private lateinit var modeChip: TextView
+    private var chipShows: Boolean? = null // the mode the chip was last drawn for
+    private lateinit var modeLine: TextView
 
     override fun onTranscript(t: Transcript) {
         Log.i(TAG, "Transcript of ${t.who}'s Turn ${t.spurt}: ${t.line(known)}")
         setTranscript(t)
-        if (transcriptsOn) wake()
+        wake()
+    }
+
+    // Private (#124, docs/protocol.md "Private"): someone flipped the Channel's mode. Say who
+    // for 5 s and play the chime; a dimmed screen brightens, but a sleeping one isn't woken.
+    override fun onPrivate(f: ChannelMode.Flip) {
+        // While the button is down (the Pre-roll, or our Turn), the chime mustn't go out in it.
+        if (buttonDown) micIn?.muteFor(CHIME_MUTE_MS)
+        cues.play(if (f.on) CuePlayer.Cue.PRIVATE else CuePlayer.Cue.TRANSCRIBE)
+        wake()
+        showMode()
+        ticker.removeCallbacks(endBanner)
+        ticker.postDelayed(endBanner, ChannelMode.BANNER_MS) // on the dot, not at the next tick
+    }
+
+    private val endBanner = Runnable { showMode() }
+
+    /** The chip and the banner, as the Channel's mode says. */
+    private fun showMode() {
+        val c = client
+        val private = c?.mode?.private ?: false
+        modeChip.alpha = if (c?.connected == true) 1f else 0.5f // off the Channel a flip would go nowhere
+        if (chipShows != private) drawChip(private)
+        val banner = c?.mode?.banner(SystemClock.elapsedRealtime())
+        modeLine.text = banner ?: ""
+        modeLine.visibility = if (banner != null) View.VISIBLE else View.GONE
+    }
+
+    private fun drawChip(private: Boolean) {
+        chipShows = private
+        val ink = if (private) Color.WHITE else Color.argb(0xDD, 0xFF, 0xFF, 0xFF)
+        modeChip.text = if (private) "Private: on" else "Private: off"
+        modeChip.contentDescription = if (private) "Private is on: tap to transcribe" else "Private is off: tap for Private"
+        modeChip.setTextColor(ink)
+        val icon = getDrawable(if (private) R.drawable.ic_mode_locked else R.drawable.ic_mode_open)!!.mutate().apply {
+            setTint(ink)
+            setBounds(0, 0, CHIP_ICON_PX, CHIP_ICON_PX)
+        }
+        modeChip.setCompoundDrawables(icon, null, null, null)
+        modeChip.background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = 14f
+            if (private) setColor(PRIVATE_COLOUR) else setStroke(2, ink)
+        }
     }
 
     /** Shows [t] as "<b>Pop:</b> Dinner's at six", or nothing. */
@@ -330,9 +391,9 @@ class MainActivity : Activity(), ChannelClient.Events {
         showTranscript()
     }
 
-    /** GONE when the toggle is off or there's nothing to show. */
+    /** GONE when there's nothing to show. */
     private fun showTranscript() {
-        transcript.visibility = if (transcriptsOn && transcript.text.isNotEmpty()) View.VISIBLE else View.GONE
+        transcript.visibility = if (transcript.text.isNotEmpty()) View.VISIBLE else View.GONE
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -347,7 +408,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     private val ticker = Handler(Looper.getMainLooper())
     private var dimmed = false
     private val tick = object : Runnable {
-        override fun run() { applyDim(); showPanel(); ticker.postDelayed(this, 1_000) }
+        override fun run() { applyDim(); showPanel(); showMode(); ticker.postDelayed(this, 1_000) }
     }
 
     private fun wake() {
@@ -414,6 +475,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         talkerLine.visibility = if (who != null) View.VISIBLE else View.GONE
         strip.text = if (whosOn.count == 0) "#$channel" else "#$channel · ${whosOn.count} on"
         showPanel()
+        showMode()
         note.text = extra ?: ""
         note.visibility = if (extra != null) View.VISIBLE else View.GONE
     }
@@ -509,6 +571,14 @@ class MainActivity : Activity(), ChannelClient.Events {
         const val TALK_HEIGHT_PX = 112
         /** How long the who's-on panel stays open (#126). */
         const val PANEL_MS = 5_000L
+        /** The Transcribe / Private chip (#124): as wide as its words, tall enough for a thumb. */
+        const val CHIP_MIN_HEIGHT_PX = 52
+        const val CHIP_ICON_PX = 26
+        const val CHIP_GAP_PX = 6 // between the padlock and the words
+        const val CHIP_PAD_PX = 11
+        /** The Private chip's fill, as talk.html's PRIVATE marker (#125). */
+        val PRIVATE_COLOUR = Color.rgb(0x6A, 0x1B, 0x9A)
+        const val CHIME_MUTE_MS = 600L // the 330 ms chime, about 240 ms of R1 speaker latency (#90), and a margin
         const val CHIRP_MUTE_MS = 360L // the 100 ms chirp, about 240 ms of R1 speaker latency (measured, #90), and a margin
 
         /** The Channels the wheel moves through (#57), in order. */
