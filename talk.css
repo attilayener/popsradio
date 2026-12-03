@@ -46,6 +46,8 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 #face[data-state="TALKING"] { background: var(--talking); }
 #face[data-state="WAIT"] { background: var(--wait); }
 #face[data-state="LISTENING"] { background: var(--listening); }
+/* White on the amber is only about 3:1, so these two take dark text (#112). */
+#face[data-state="NOT CONNECTED"], #face[data-state="WAIT"] { color: #1c1c1c; }
 
 #members { grid-area: members; list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.4rem; }
 #members li { background: #333; border-radius: 99rem; padding: 0.25rem 0.75rem; }
