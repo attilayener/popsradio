@@ -56,10 +56,10 @@ class MainActivity : Activity(), ChannelClient.Events {
         LISTENING("LISTENING", Color.rgb(0x2E, 0x7D, 0x32)),
     }
 
-    /** Whether the R1 is joined, and what the screen shows while it isn't (#114). */
-    private val link = Link()
-    /** Why the last connection went, for under CONNECTING. */
-    private var linkNote: String? = null
+    /** Whether the R1 is on the Channel, and what the screen shows while it isn't (#114). */
+    private val onChannel = OnChannel()
+    /** Why the R1 last went off the Channel, for under CONNECTING. */
+    private var dropNote: String? = null
     /** Dark text for the amber states, white for the rest (#112). Null until the first state is drawn. */
     private var darkInk: Boolean? = null
 
@@ -165,8 +165,8 @@ class MainActivity : Activity(), ChannelClient.Events {
         if (transcripts.channel(channel)) known.clear()
         showTranscripts()
         whosOn.clear(); you = 0; waiting = false
-        link.restarted(); linkNote = null
-        ticker.removeCallbacks(graceOver)
+        onChannel.restarted(); dropNote = null
+        scheduleGraceOver()
         // The audio seam: what this R1 sends, and where what it hears goes.
         val source: FrameSource = micSource().also { micIn = it }
         val sink: FrameSink = SinkFanOut(PlaybackSink(), counter)
@@ -501,7 +501,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         channel = to
         getSharedPreferences("radio", MODE_PRIVATE).edit().putString("channel", to).apply()
         restart()
-        linkNote = "Channel #$to"
+        dropNote = "Channel #$to"
         refresh()
     }
 
@@ -514,12 +514,13 @@ class MainActivity : Activity(), ChannelClient.Events {
         if (buttonDown) return
         buttonDown = true
         val c = client
-        // A press with no connection: the low double buzz, and NOT CONNECTED while it's held (#114).
-        if (link.pressed() || c == null) {
+        // A press off the Channel: the low double buzz, and NOT CONNECTED while it's held (#114).
+        if (onChannel.pressed()) {
             cues.play(CuePlayer.Cue.BUZZ)
             refresh()
             return
         }
+        if (c == null) return
         show(State.ASKING)
         c.talkDown()
     }
@@ -528,7 +529,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         if (!buttonDown) return
         buttonDown = false
         waiting = false
-        link.released()
+        onChannel.released()
         client?.talkUp()
         refresh()
     }
@@ -551,26 +552,29 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     // ChannelClient.Events, all on the main thread.
 
-    // Grey CONNECTING until joined, and silent (#112). A drop keeps the screen for 2 s while
-    // the R1 rejoins, then shows CONNECTING with why it went below.
+    // Grey CONNECTING while off the Channel, and silent (#112). A drop keeps the screen for
+    // 2 s while the R1 rejoins, then shows CONNECTING with why it went below.
     override fun onConnecting() = refresh()
 
     override fun onDisconnected(why: String) {
         you = 0; whosOn.clear(); waiting = false
-        link.dropped(SystemClock.elapsedRealtime())
-        linkNote = why
-        link.graceEndsAt?.let {
-            ticker.removeCallbacks(graceOver)
-            ticker.postAtTime(graceOver, it) // on the dot, not at the next tick
-        }
+        onChannel.dropped(SystemClock.elapsedRealtime())
+        dropNote = why
+        scheduleGraceOver()
         refresh()
     }
 
     private val graceOver = Runnable { refresh() }
 
-    override fun onJoined(you: Int, members: Map<Int, String>, talking: Int?) {
-        link.joined(); linkNote = null
+    /** Redraws when a short drop's grace runs out, on the dot rather than at the next tick; or cancels it. */
+    private fun scheduleGraceOver() {
         ticker.removeCallbacks(graceOver)
+        onChannel.graceLeft(SystemClock.elapsedRealtime())?.let { ticker.postDelayed(graceOver, it) }
+    }
+
+    override fun onJoined(you: Int, members: Map<Int, String>, talking: Int?) {
+        onChannel.joined(); dropNote = null
+        scheduleGraceOver()
         this.you = you
         whosOn.joined(you, members, talking)
         known.putAll(members)
@@ -635,11 +639,11 @@ class MainActivity : Activity(), ChannelClient.Events {
         panel.text = if (lines.isEmpty()) "Not on #$channel yet" else lines.joinToString("\n")
     }
 
-    private fun refresh() = when (link.shows(SystemClock.elapsedRealtime())) {
-        Link.Shows.KEEP -> Unit // a short drop: the screen stays as it was
-        Link.Shows.CONNECTING -> show(State.CONNECTING, linkNote)
-        Link.Shows.NOT_CONNECTED -> show(State.NOT_CONNECTED, "Press again once connected")
-        Link.Shows.CHANNEL -> showChannel()
+    private fun refresh() = when (onChannel.shows(SystemClock.elapsedRealtime())) {
+        OnChannel.Shows.KEEP -> Unit // a short drop: the screen stays as it was
+        OnChannel.Shows.CONNECTING -> show(State.CONNECTING, dropNote)
+        OnChannel.Shows.NOT_CONNECTED -> show(State.NOT_CONNECTED, "Press again once connected")
+        OnChannel.Shows.CHANNEL -> showChannel()
     }
 
     /** The text colour for the state on screen now. */
