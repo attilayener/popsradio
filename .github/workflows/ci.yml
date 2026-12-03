@@ -1,0 +1,110 @@
+# CI for Pop's Radio (issue #39): on every pull request, whatever its base,
+# and on every push to main.
+#   service: typecheck, then the protocol v0.1 smoke checks against `wrangler dev`
+#   android: the R1 app's debug build
+# No real token is used or stored: the service job makes a throwaway one per run.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  service:
+    name: Channel service
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: service
+    env:
+      CI: "true"
+      WRANGLER_SEND_METRICS: "false"
+      BASE: http://127.0.0.1:8787
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: service/package-lock.json
+
+      - run: npm ci
+
+      - run: npm run typecheck
+
+      - name: Throwaway test token
+        run: |
+          token=$(openssl rand -hex 24)
+          echo "::add-mask::$token"
+          echo "TEST_TOKEN=$token" > .dev.vars
+
+      - name: Start wrangler dev
+        run: |
+          nohup npx wrangler dev --port 8787 --ip 127.0.0.1 > wrangler-dev.log 2>&1 &
+          for i in $(seq 1 60); do
+            if [ "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/")" = "200" ]; then
+              echo "wrangler dev is up after ${i} s"; exit 0
+            fi
+            sleep 1
+          done
+          echo "wrangler dev did not answer within 60 s"; cat wrangler-dev.log; exit 1
+
+      - name: Smoke checks (protocol v0.1)
+        run: npm test
+
+      - name: Unit tests, if there are any
+        run: |
+          if node -e 'process.exit(require("./package.json").scripts?.["test:unit"] ? 0 : 1)'; then
+            npm run test:unit
+          else
+            echo "No test:unit script yet"
+          fi
+
+      - name: wrangler dev log
+        if: always()
+        run: cat wrangler-dev.log || true
+
+  android:
+    name: R1 app
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-37.0 build-tools;37.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Local properties and a dummy token
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          echo "popsradio.token=ci-dummy" > secrets.properties
+
+      - name: Debug build
+        run: ./gradlew assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7
