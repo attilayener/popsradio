@@ -42,8 +42,11 @@ interface FrameSink {
     /** Someone's Turn ended (`end`), for any reason. */
     fun ended(who: Int) {}
 
-    /** The connection dropped or the screen closed: stop and let go of everything. */
+    /** The connection dropped: forget the Turn being heard. More may come after reconnecting. */
     fun stop() {}
+
+    /** The client is finished with this sink: let go of everything it holds. */
+    fun close() {}
 }
 
 /**
@@ -64,4 +67,5 @@ class SinkFanOut(private vararg val sinks: FrameSink) : FrameSink {
     override fun frame(header: FrameHeader, audio: ByteArray) = sinks.forEach { it.frame(header, audio) }
     override fun ended(who: Int) = sinks.forEach { it.ended(who) }
     override fun stop() = sinks.forEach { it.stop() }
+    override fun close() = sinks.forEach { it.close() }
 }
