@@ -192,13 +192,13 @@ test("nothing is sent for a denied press, someone else's Turn, or a drop", () =>
 test("a transcript comes out with the Talker's name, our own included", () => {
   const { r, ws, transcripts } = sentRadio();
   ws.from({ t: "member", id: 2, name: "Nana", present: true });
-  ws.from({ t: "transcript", who: 2, spurt: 4, text: "Dinner's at six" });
-  ws.from({ t: "transcript", who: 1, spurt: 0, text: " On my way " });
-  ws.from({ t: "transcript", who: 9, spurt: 0, text: "Hello" });
+  ws.from({ t: "transcript", who: 2, spurt: 4, text: "Dinner's at six", at: 10 });
+  ws.from({ t: "transcript", who: 1, spurt: 0, text: " On my way ", at: 20 });
+  ws.from({ t: "transcript", who: 9, spurt: 0, text: "Hello", at: 30 }); // no name: a service from before #119
   assert.deepEqual(transcripts, [
-    { who: 2, spurt: 4, name: "Nana", text: "Dinner's at six", you: false },
-    { who: 1, spurt: 0, name: "Me", text: "On my way", you: true },
-    { who: 9, spurt: 0, name: "Someone", text: "Hello", you: false },
+    { who: 2, spurt: 4, name: "Nana", text: "Dinner's at six", at: 10, you: false },
+    { who: 1, spurt: 0, name: "Me", text: "On my way", at: 20, you: true },
+    { who: 9, spurt: 0, name: "Someone", text: "Hello", at: 30, you: false },
   ]);
   r.stop();
 });

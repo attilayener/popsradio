@@ -14,13 +14,16 @@
 //   back). frames is the audio of every Frame it sent, Pre-roll first, in seq order,
 //   for its Transcript. Not called for a Turn lost to a drop: we're no longer a Member.
 //   Nor while the Channel is Private: no Turn is sent for a Transcript then.
-// onTranscript({ who, spurt, name, text, you }): the service's transcript of a Turn,
-//   anyone's, our own included.
+// onTranscript({ who, spurt, name, text, at, you }): the service's transcript of a Turn,
+//   anyone's, our own included. at is when the Turn ended, ms since 1970.
+// onTranscripts(list): coming on the Channel, its last 20 Transcripts, oldest first,
+//   each { who, spurt, name, text, at }. They replace whatever was shown.
 // onPrivate({ on, name }): a Member flipped the Channel's mode: on is true for Private,
 //   false for Transcribe, and name is who flipped it. radio.setPrivate(on) flips it.
 
 import { channelUrl, backoffMs, readFrame, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js";
 import { Turn } from "./talk-turn.js";
+import { keptList } from "./talk-transcript.js";
 
 export const STATES = {
   CONNECTING: "CONNECTING",
@@ -35,9 +38,9 @@ export const STATES = {
 export class Radio {
   constructor({
     base, token, channel, name, source, sink = null, onChange = () => {},
-    onSent = null, onTranscript = null, onPrivate = null, WebSocketImpl = globalThis.WebSocket,
+    onSent = null, onTranscript = null, onTranscripts = null, onPrivate = null, WebSocketImpl = globalThis.WebSocket,
   }) {
-    Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, onPrivate, WebSocketImpl });
+    Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, onTranscripts, onPrivate, WebSocketImpl });
     this.private = false; // the Channel's mode, as the service last gave it
     this.ws = null;
     this.running = false;
@@ -279,7 +282,7 @@ export class Radio {
       case "transcript": {
         if (typeof m.who !== "number" || typeof m.text !== "string") return;
         const name = this.members.get(m.who) ?? this.names.get(m.who) ?? "Someone";
-        this.onTranscript?.({ who: m.who, spurt: m.spurt, name, text: m.text.trim(), you: m.who === this.you });
+        this.onTranscript?.({ who: m.who, spurt: m.spurt, name: m.name || name, text: m.text.trim(), at: m.at, you: m.who === this.you });
         return;
       }
       case "private":
@@ -287,6 +290,9 @@ export class Radio {
         this.private = m.on;
         this.onPrivate?.({ on: m.on, name: m.name || "Someone" });
         break;
+      case "transcripts":
+        this.onTranscripts?.(keptList(m.list));
+        return;
       default:
         return; // unknown types are ignored, so later versions can add them
     }

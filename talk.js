@@ -13,8 +13,8 @@
 import { Radio } from "./talk-radio.js";
 import { createPlayer } from "./talk-player.js";
 import { openMic } from "./talk-mic.js";
-import { sendTurn } from "./talk-transcript.js";
-import { addLine, timeAgo, who } from "./talk-log.js";
+import { sendTurn, olderTranscripts } from "./talk-transcript.js";
+import { mergeLines, timeOf, who } from "./talk-log.js";
 import { safeBase } from "./talk-wire.js";
 
 const params = new URLSearchParams(location.search);
@@ -41,7 +41,12 @@ const sink = {
 
 // Transcripts (#105): our own Turns go for transcription, so everyone sees the words.
 // Not while the Channel is Private (#125): the Radio doesn't hand us those Turns.
-let log = []; // newest first, at most LOG_MAX
+// History (#121): coming on the Channel replaces the list with its last 20, and
+// scrolling to the end of the list loads the 20 before the oldest shown.
+let log = []; // newest first: { name, you, text, at }
+let more = false; // the service may keep Transcripts older than the oldest shown
+let loading = false;
+let joins = 0; // goes up when the list is replaced, so an answer for the old list is dropped
 
 async function sendOwnTurn(turn) {
   try {
@@ -52,13 +57,48 @@ async function sendOwnTurn(turn) {
   }
 }
 
-function addTranscript({ name, you, text }) {
-  log = addLine(log, { name, you, text: text || "(nothing heard)", at: Date.now() });
+function addTranscript({ name, you, text, at = Date.now() }) {
+  log = mergeLines(log, [{ name, you, text, at }]);
   drawLog();
 }
 
+// A kept Transcript's sender id may be someone else's by now, so "you" goes by its name.
+const kept = (list) => list.map((e) => ({ ...e, you: e.name === store.get("name") }));
+
+function replaceTranscripts(list) {
+  joins++;
+  log = mergeLines([], kept(list));
+  more = log.length > 0;
+  drawLog();
+}
+
+async function loadOlder() {
+  if (!more || loading) return;
+  const join = joins;
+  loading = true;
+  drawLog();
+  try {
+    const list = await olderTranscripts(base, store.get("token"), store.get("channel"), log.at(-1).at);
+    if (join === joins) {
+      more = list.length > 0; // an empty list: there are no more
+      log = mergeLines(log, kept(list));
+    }
+  } catch (e) {
+    console.warn("talk: no older Transcripts:", e.message);
+    await new Promise((r) => setTimeout(r, 5000)); // then watch again, which tries again if the end still shows
+  }
+  loading = false;
+  drawLog();
+}
+
+// The last item of the list. When it comes into view, the next older page loads.
+const older = document.createElement("li");
+older.id = "older";
+const atEnd = new IntersectionObserver((seen) => { if (seen.at(-1).isIntersecting) loadOlder(); });
+
 function drawLog() {
   const now = Date.now();
+  older.textContent = loading ? "Loading older Transcripts…" : "";
   $("transcripts").replaceChildren(...log.map((l) => {
     const li = document.createElement("li");
     const head = document.createElement("div");
@@ -66,19 +106,22 @@ function drawLog() {
     const name = document.createElement("span");
     name.className = "who";
     name.textContent = who(l);
-    const ago = document.createElement("span");
-    ago.className = "ago";
-    ago.textContent = timeAgo(now - l.at);
-    head.append(name, ago);
+    const at = document.createElement("span");
+    at.className = "at";
+    at.textContent = timeOf(l.at, now);
+    head.append(name, at);
     const said = document.createElement("div");
     said.className = "said";
-    said.textContent = l.text;
+    said.textContent = l.text || "(nothing heard)";
     li.append(head, said);
     if (l.you) li.classList.add("you");
     return li;
-  }));
+  }), ...(more ? [older] : []));
+  // Watching afresh reports at once, so a list too short to scroll still loads the rest.
+  atEnd.disconnect();
+  if (more) atEnd.observe(older);
 }
-setInterval(() => { if (log.length && !$("radio").hidden) drawLog(); }, 10_000); // keep "time ago" true
+setInterval(() => { if (log.length && !$("radio").hidden) drawLog(); }, 60_000); // "7:51" turns into "Yesterday 7:51"
 
 // Private (#125): the Channel's mode is on the switch and the steady PRIVATE marker.
 // A flip, anyone's, shows who did it for 5 s and plays two notes.
@@ -157,13 +200,13 @@ function join() {
   $("setup").hidden = true;
   $("radio").hidden = false;
   const name = store.get("name"), channel = store.get("channel"), token = store.get("token");
-  log = []; // a new Channel starts empty: earlier Transcripts aren't sent to a new Member either
-  drawLog();
+  replaceTranscripts([]); // until this Channel's own list comes
   $("flip").textContent = "";
   radio = new Radio({
     base, token, channel, name, source: mic, sink, onChange: render,
     onSent: sendOwnTurn,
-    onTranscript: addTranscript, // the Radio keeps each sender's last-known name
+    onTranscript: addTranscript,
+    onTranscripts: replaceTranscripts,
     onPrivate: flipped,
   });
   radio.start();
