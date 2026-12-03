@@ -7,6 +7,7 @@
   --talking: #c62828;
   --wait: #c77c02;
   --listening: #2e7d32;
+  --private: #6a1b9a;
   color-scheme: dark;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
@@ -74,12 +75,12 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 .chip .words > * { grid-area: 1 / 1; white-space: nowrap; }
 .chip .sizer { visibility: hidden; }
 .chip[data-icon="open"] .locked, .chip[data-icon="locked"] .open { display: none; }
-.chip[data-icon="locked"] { background: #6a1b9a; border-color: #6a1b9a; color: #fff; }
+.chip[data-icon="locked"] { background: var(--private); border-color: var(--private); color: #fff; }
 .chip:disabled { opacity: 0.5; cursor: default; }
 .chip:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 #mode { flex-basis: 100%; margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; min-height: 1.6rem; }
 #mode[hidden], #private-mark[hidden] { display: none; }
-#private-mark { background: #6a1b9a; border-radius: 0.3rem; padding: 0.1rem 0.5rem; letter-spacing: 0.05em; }
+#private-mark { background: var(--private); border-radius: 0.3rem; padding: 0.1rem 0.5rem; letter-spacing: 0.05em; }
 /* The Transcript log: newest first and large, older ones smaller. */
 #transcripts { grid-area: log; list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
 #transcripts:empty::before { content: "Transcripts show here"; opacity: 0.5; font-size: 0.9rem; }
