@@ -4,9 +4,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * The R1's wheel sends DPAD up and down, 5 or 6 events about 100 ms apart for one
- * felt click (measured on R1 B with getevent, 3 December 2026), so it counts events,
- * not presses. These tests use the app's defaults.
+ * The R1's wheel turns smoothly and sends DPAD up and down about 100 ms apart: a short
+ * deliberate turn is 5 or 6 events (measured on R1 B with getevent, 3 December 2026),
+ * so it counts events, not presses. These tests use the app's defaults.
  */
 class WheelTest {
     private val wheel = Wheel()
@@ -15,19 +15,19 @@ class WheelTest {
     /** [n] events in [dir], 100 ms apart, as the R1 sends them; returns the moves they made. */
     private fun turn(dir: Int, n: Int): List<Int> = (1..n).mapNotNull { now += 100; wheel.step(dir, now) }
 
-    @Test fun oneFeltClickMovesOnce() = assertEquals(listOf(1), turn(+1, 6))
+    @Test fun aShortTurnMovesOnce() = assertEquals(listOf(1), turn(+1, 6))
 
-    @Test fun aSmallerClickStillMovesOnce() = assertEquals(listOf(1), turn(+1, 4))
+    @Test fun aShorterTurnStillMovesOnce() = assertEquals(listOf(1), turn(+1, 4))
 
-    @Test fun aBiggerClickStillMovesOnce() = assertEquals(listOf(1), turn(+1, 8))
+    @Test fun aLongerTurnStillMovesOnce() = assertEquals(listOf(1), turn(+1, 8))
 
     @Test fun aNudgeDoesNothing() = assertEquals(emptyList<Int>(), turn(+1, 3))
 
     @Test fun downMovesTheOtherWay() = assertEquals(listOf(-1), turn(-1, 6))
 
-    @Test fun twoClicksInOneTurnMoveTwice() = assertEquals(listOf(1, 1), turn(+1, 12))
+    @Test fun twoShortTurnsInOneGoMoveTwice() = assertEquals(listOf(1, 1), turn(+1, 12))
 
-    @Test fun clicksWithAPauseBetweenEachMoveOnce() {
+    @Test fun shortTurnsWithAPauseBetweenEachMoveOnce() {
         assertEquals(listOf(1), turn(+1, 5)); now += 1000
         assertEquals(listOf(1), turn(+1, 6))
     }

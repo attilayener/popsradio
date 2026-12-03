@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Turn an R1's wheel from the laptop, at the kernel, so the events go through the same
 # path as a real turn: och1970_holl_key (event2), KEY_UP 103 / KEY_DOWN 108, which
-# Android reads as DPAD up and down. One felt click is 5 or 6 events (measured on
-# R1 B; the R1 Flashing Runbook said about 23), so the default is one click. Needs root on the R1 (Magisk).
+# Android reads as DPAD up and down. The wheel turns smoothly (no clicks to feel);
+# one Channel move is a short turn of 5 or 6 events (measured on R1 B; the R1
+# Flashing Runbook said about 23), so the default is one move. Needs root on the R1 (Magisk).
 #
 # Usage: turn-wheel.sh <adb serial> <up|down> [events=6]     e.g. turn-wheel.sh 9191... down
 set -euo pipefail

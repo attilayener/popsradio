@@ -1,19 +1,20 @@
 package nz.chrisbarlow.popsradio
 
 /**
- * Turns the R1 wheel's DPAD events into Channel moves (#57). The wheel is a hall-sensor
- * wheel that sends 5 or 6 events, about 100 ms apart, for one felt click (measured on
- * R1 B with getevent on 3 December 2026; the R1 Flashing Runbook's "about 23" was too
- * many), so this counts events, not presses. Plain Kotlin, for the JVM tests.
+ * Turns the R1 wheel's DPAD events into Channel moves (#57). The wheel is a Hall-sensor
+ * wheel that turns smoothly, with no clicks to feel, and sends events about 100 ms apart
+ * as it turns. A short deliberate turn sends 5 or 6 (measured on R1 B with getevent on
+ * 3 December 2026; the R1 Flashing Runbook's "about 23" was too many), so this counts
+ * events, not presses, and the app plays a tick for each move.
  *
- * - The first move comes after [firstMoveAfter] events, so a click a little smaller
- *   than usual still counts. Each further move in the same turn takes [stepsPerClick].
+ * - The first move comes after [firstMoveAfter] events, so a turn a little shorter
+ *   than usual still counts. Each further move in the same turn takes [eventsPerMove].
  * - Turning the other way starts the count again.
- * - After [idleResetMs] without events, a leftover part-click is forgotten, so nudges
+ * - After [idleResetMs] without events, a leftover part-step is forgotten, so nudges
  *   don't add up into a move.
  */
 class Wheel(
-    private val stepsPerClick: Int = 6,
+    private val eventsPerMove: Int = 6,
     private val firstMoveAfter: Int = 4,
     private val idleResetMs: Long = 600,
 ) {
@@ -27,11 +28,11 @@ class Wheel(
         if (now - lastAt > idleResetMs || direction != dir) { count = 0; moved = false; dir = direction }
         lastAt = now
         count++
-        val needed = if (moved) stepsPerClick else firstMoveAfter
+        val needed = if (moved) eventsPerMove else firstMoveAfter
         if (count < needed) return null
-        // A whole click is spent, even on the early first move, so the rest of that
-        // click doesn't count towards the next one.
-        count -= stepsPerClick
+        // A whole step is spent, even on the early first move, so the rest of that
+        // short turn doesn't count towards the next one.
+        count -= eventsPerMove
         moved = true
         return direction
     }

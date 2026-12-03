@@ -12,7 +12,7 @@ import kotlin.math.sqrt
 class SoundsTest {
     private val all = mapOf(
         "chirp" to Sounds.chirp(), "buzz" to Sounds.buzz(), "busy" to Sounds.busy(),
-        "kerchunk" to Sounds.kerchunk(), "roger" to Sounds.roger(),
+        "kerchunk" to Sounds.kerchunk(), "roger" to Sounds.roger(), "tick" to Sounds.tick(),
     )
 
     private fun ms(s: ShortArray) = s.size * 1000 / Sounds.RATE
@@ -75,6 +75,13 @@ class SoundsTest {
         val tail = ms(s) - 80
         assertTrue("the tail is noise, not the tone", share(s, Sounds.ROGER_HZ, tail, ms(s)) < 0.1)
         assertTrue("the tail is heard", rms(s, tail, tail + 40) > 500)
+    }
+
+    @Test fun theTickIsAShortBrightClickThatDiesAway() {
+        val s = Sounds.tick()
+        assertTrue("short: ${ms(s)} ms", ms(s) <= 50)
+        assertTrue("bright", share(s, Sounds.TICK_HZ, 0, 20) > 0.3)
+        assertTrue("dies away", rms(s, 30, ms(s)) < rms(s, 0, 15) / 4)
     }
 
     @Test fun pcmBytesAreLittleEndian() {

@@ -18,6 +18,9 @@ import kotlin.random.Random
  * | `denied`                             | [busy]                      |
  * | First Frame of someone else's Turn   | [kerchunk], then speech     |
  * | `end` of someone else's Turn         | [roger] (beep, squelch tail)|
+ *
+ * Not in the protocol's table: [tick], played when the wheel changes Channel (#57),
+ * because the R1's wheel turns smoothly with nothing to feel.
  */
 object Sounds {
     const val RATE = 16_000
@@ -28,6 +31,7 @@ object Sounds {
     const val CHIRP_TO_HZ = 2_400.0
     const val BUZZ_HZ = 150.0
     const val ROGER_HZ = 1_000.0
+    const val TICK_HZ = 2_500.0
     private const val FADE_MS = 4
 
     /** Squelch chirp: a quick rising sweep, 100 ms. */
@@ -76,6 +80,12 @@ object Sounds {
         })
         return join(beep, silence(20), tail)
     }
+
+    /** Tick: a 40 ms bright click that dies away, for each Channel the wheel moves. */
+    fun tick(): ShortArray = render(DoubleArray(samples(40)) { i ->
+        val t = i.toDouble() / RATE
+        0.9 * sin(2 * PI * TICK_HZ * t) * exp(-t / 0.006)
+    })
 
     /** Samples as signed 16-bit little-endian bytes, for an AudioTrack or a Frame. */
     fun toBytes(s: ShortArray): ByteArray = PreRollBuffer.toLittleEndian(s, s.size)

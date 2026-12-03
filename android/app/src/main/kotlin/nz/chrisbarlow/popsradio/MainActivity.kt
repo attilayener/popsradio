@@ -175,7 +175,8 @@ class MainActivity : Activity(), ChannelClient.Events {
         return super.onKeyDown(keyCode, event)
     }
 
-    // The wheel (#57): DPAD up and down, 5 or 6 events for one felt click. Caught here,
+    // The wheel (#57): DPAD up and down. It turns smoothly, with no clicks to feel, so
+    // [Wheel] counts events: a short turn of 4 to 6 events moves one Channel. Caught here,
     // before the views see them, so they never move focus around the screen.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val dir = when (event.keyCode) {
@@ -195,6 +196,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         val to = Wheel.next(CHANNELS, channel, by)
         if (to == channel) return
         Log.i(TAG, "Wheel: #$channel -> #$to")
+        cues.play(CuePlayer.Cue.TICK) // the wheel has nothing to feel, so each move is heard
         channel = to
         getSharedPreferences("radio", MODE_PRIVATE).edit().putString("channel", to).apply()
         restart()
