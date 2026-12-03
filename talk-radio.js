@@ -1,0 +1,343 @@
+// The browser Radio's connection to one Channel, protocol v0.1 (docs/protocol.md).
+// No DOM: it runs in the page and, for tests, in Node against `wrangler dev`.
+//
+//   const radio = new Radio({ base, token, channel, name, source, sink, onChange });
+//   radio.start();  radio.press();  radio.release();  radio.stop();
+//
+// source: where our audio comes from. source.start(push) is called when the talk
+//   button goes down, and push(pcm) is called with each 640-byte (20 ms) Frame of
+//   audio, from then until source.stop(). Pre-roll is kept here, in the Turn.
+// sink: where heard audio goes. sink.frame({ sender, spurt, seq, audio }) for each
+//   heard Frame, and sink.end(who) when a Turn ends. Both optional.
+// onChange(view): called whenever what the screen shows may have changed.
+
+import { channelUrl, backoffMs, readFrame, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js";
+import { Turn } from "./talk-turn.js";
+
+export const STATES = {
+  CONNECTING: "CONNECTING",
+  NOT_CONNECTED: "NOT CONNECTED",
+  READY: "READY",
+  ASKING: "…",
+  TALKING: "TALKING",
+  WAIT: "WAIT",
+  LISTENING: "LISTENING",
+};
+
+export class Radio {
+  constructor({ base, token, channel, name, source, sink = null, onChange = () => {}, WebSocketImpl = globalThis.WebSocket }) {
+    Object.assign(this, { base, token, channel, name, source, sink, onChange, WebSocketImpl });
+    this.ws = null;
+    this.running = false;
+    this.attempt = 0;
+    this.you = 0;
+    this.members = new Map();
+    this.talker = null;
+    this.buttonDown = false;
+    this.waiting = false; // denied while the button is still down
+    // Each press is its own Turn. A Turn's floor is sent only when nothing is owed:
+    // no floor still unanswered (asking), and no own end still to come (holder). The
+    // service answers in order, so each granted, denied and end then reaches the
+    // Turn it answers, even when the button is pressed again quickly.
+    this.turn = new Turn(0); // the latest press
+    this.asking = null; // the Turn whose floor is unanswered
+    this.holder = null; // the Turn that was granted, until our end comes back
+    this.spurt = -1;
+    this.framesHeard = 0;
+    this.note = "";
+    this.status = STATES.CONNECTING;
+    this.timers = new Set();
+  }
+
+  start() {
+    this.running = true;
+    this.#connect();
+  }
+
+  stop() {
+    this.running = false;
+    this.#stopSource();
+    for (const t of this.timers) clearTimeout(t);
+    this.timers.clear();
+    const ws = this.ws;
+    this.ws = null;
+    ws?.close(1000, "bye");
+  }
+
+  /** The browser says the network went away: don't wait 40 s for a missing pong. */
+  networkDown() {
+    const ws = this.ws;
+    if (!ws) return;
+    this.#dropped("network down");
+    try { ws.close(1000); } catch {}
+  }
+
+  /** The browser says the network is back: try now, not at the end of a long backoff. */
+  networkUp() {
+    if (!this.running || this.ws) return;
+    this.attempt = 0;
+    this.#clearTimer("reconnect");
+    this.#connect();
+  }
+
+  /** Talk button down. */
+  press() {
+    if (this.buttonDown) return;
+    this.buttonDown = true;
+    if (!this.you) {
+      this.note = "Press again once connected";
+      return this.#show(STATES.NOT_CONNECTED);
+    }
+    this.waiting = false;
+    this.note = "";
+    const t = (this.turn = new Turn(this.you));
+    t.spurt = this.spurt;
+    t.press(); // floor, sent now or once nothing is owed
+    this.spurt = t.spurt;
+    t.floorDue = true;
+    this.source?.start((pcm) => this.#send(t.frame(pcm)));
+    this.#pump();
+    this.#refresh();
+  }
+
+  /** Talk button up. */
+  release() {
+    if (!this.buttonDown) return;
+    this.buttonDown = false;
+    this.waiting = false;
+    this.#stopSource();
+    if (this.you) this.#send(this.turn.release());
+    if (this.talker === this.you && this.you) this.talker = null; // our own end follows from the service
+    this.#refresh();
+  }
+
+  view() {
+    const members = [...this.members].sort((a, b) => a[0] - b[0]).map(([id, name]) => ({ id, name, you: id === this.you }));
+    return {
+      state: this.status,
+      talker: this.talker,
+      talkerName: this.talker != null ? (this.members.get(this.talker) ?? "?") : null,
+      members,
+      you: this.you,
+      channel: this.channel,
+      name: this.name,
+      note: this.note,
+      framesHeard: this.framesHeard,
+    };
+  }
+
+  #connect() {
+    if (!this.running) return;
+    this.#show(STATES.CONNECTING);
+    const ws = new this.WebSocketImpl(channelUrl(this.base, this.channel, this.token, this.name));
+    ws.binaryType = "arraybuffer";
+    this.ws = ws;
+    ws.onopen = () => {
+      if (ws !== this.ws) return;
+      this.attempt = 0;
+      this.#schedulePing();
+    };
+    ws.onmessage = (e) => {
+      if (ws !== this.ws) return;
+      if (typeof e.data === "string") this.#handle(e.data);
+      else this.#heard(e.data);
+    };
+    ws.onclose = (e) => {
+      if (ws !== this.ws) return;
+      this.#dropped(e.code ? `closed (${e.code})` : "closed");
+    };
+    // A browser can't see the HTTP status of a refused WebSocket, only that it failed.
+    ws.onerror = () => {};
+  }
+
+  #dropped(why) {
+    this.ws = null;
+    this.#clearTimer("ping");
+    this.#clearTimer("pong");
+    this.#stopSource();
+    this.turn.ended();
+    this.turn.floorDue = false;
+    this.asking = null;
+    this.holder = null;
+    this.you = 0;
+    this.members.clear();
+    this.talker = null;
+    this.waiting = false;
+    this.sink?.end?.(null);
+    this.note = why;
+    this.#show(STATES.NOT_CONNECTED);
+    if (!this.running) return;
+    const delay = backoffMs(this.attempt++);
+    this.note = `${why}. Trying again in ${Math.round(delay / 1000)} s`;
+    this.#show(STATES.NOT_CONNECTED);
+    this.#timer("reconnect", delay, () => this.#connect());
+  }
+
+  #schedulePing() {
+    this.#timer("ping", PING_MS, () => {
+      this.#rawSend('{"t":"ping"}'); // exactly this, so the service's automatic reply answers
+      this.#timer("pong", PONG_TIMEOUT_MS, () => {
+        // No pong: treat the link as down.
+        const ws = this.ws;
+        this.#dropped("no answer to ping");
+        try { ws?.close(); } catch {}
+      });
+      this.#schedulePing();
+    });
+  }
+
+  #handle(text) {
+    let m;
+    try { m = JSON.parse(text); } catch { return; }
+    switch (m.t) {
+      case "pong":
+        this.#clearTimer("pong");
+        break;
+      case "joined":
+        this.you = m.you;
+        this.turn.sender = m.you;
+        this.members = new Map((m.members ?? []).map((x) => [x.id, x.name]));
+        this.talker = m.talking ?? null;
+        this.note = "";
+        if (this.buttonDown) this.note = "Let go and press again to talk";
+        break;
+      case "member":
+        if (m.present) this.members.set(m.id, m.name);
+        else this.members.delete(m.id);
+        break;
+      case "granted": {
+        const t = this.asking;
+        if (!t) break; // nothing asked: ignore
+        this.asking = null;
+        this.holder = t; // the floor is ours until our end comes back
+        const out = t.granted();
+        this.prerollSent = out.filter((x) => x instanceof Uint8Array).length; // for checks and logs
+        this.#send(out);
+        if (t === this.turn && t.state === "talking") this.talker = this.you;
+        break;
+      }
+      case "denied": {
+        const t = this.asking;
+        if (!t) break;
+        this.asking = null;
+        t.denied();
+        if (t === this.turn && this.buttonDown) {
+          this.#stopSource();
+          this.waiting = true;
+          this.note = `${this.members.get(m.who) ?? "Someone"} is talking`;
+        }
+        this.#pump();
+        break;
+      }
+      case "talking":
+        this.talker = m.who;
+        this.framesHeard = 0;
+        break;
+      case "end":
+        if (m.who === this.you) {
+          const t = this.holder;
+          this.holder = null;
+          if (t && t === this.turn && t.state === "talking") {
+            // The service ended the Turn we're holding (silence, limit).
+            t.ended();
+            this.#stopSource();
+            if (this.buttonDown) this.note = `Your turn ended (${m.reason}). Let go and press again`;
+          } else {
+            t?.ended(); // the end of a Turn we'd already let go of
+          }
+          this.#pump();
+        } else {
+          this.note = `${this.members.get(m.who) ?? "Turn"} ended (${m.reason})`;
+          this.sink?.end?.(m.who);
+        }
+        if (this.talker === m.who) this.talker = null;
+        break;
+      default:
+        return; // unknown types are ignored, so later versions can add them
+    }
+    this.#refresh();
+  }
+
+  /** Sends the latest press's floor, once nothing is owed. */
+  #pump() {
+    const t = this.turn;
+    if (!t.floorDue || this.asking || this.holder || !this.you) return;
+    t.floorDue = false;
+    this.asking = t;
+    this.#send([{ t: "floor" }]);
+  }
+
+  #heard(buf) {
+    const f = readFrame(buf);
+    if (!f) return;
+    this.framesHeard++;
+    this.sink?.frame?.(f);
+    if (this.framesHeard % 10 === 1) this.#refresh();
+  }
+
+  #refresh() {
+    if (!this.you) return this.#show(this.ws ? STATES.CONNECTING : STATES.NOT_CONNECTED);
+    if (this.waiting && this.buttonDown) return this.#show(STATES.WAIT);
+    if (this.buttonDown && this.turn.state === "asking") return this.#show(STATES.ASKING);
+    if (this.buttonDown && this.turn.state === "talking") return this.#show(STATES.TALKING);
+    if (this.talker != null && this.talker !== this.you) return this.#show(STATES.LISTENING);
+    this.#show(STATES.READY);
+  }
+
+  #show(state) {
+    this.status = state;
+    this.onChange(this.view());
+  }
+
+  #stopSource() {
+    this.source?.stop();
+  }
+
+  #send(out) {
+    for (const m of out) this.#rawSend(m instanceof Uint8Array ? m : JSON.stringify(m));
+  }
+
+  #rawSend(data) {
+    if (this.ws?.readyState === 1) this.ws.send(data);
+  }
+
+  #timer(key, ms, fn) {
+    this.#clearTimer(key);
+    const t = setTimeout(() => { this.timers.delete(t); this[`_t_${key}`] = null; fn(); }, ms);
+    this[`_t_${key}`] = t;
+    this.timers.add(t);
+  }
+
+  #clearTimer(key) {
+    const t = this[`_t_${key}`];
+    if (t) { clearTimeout(t); this.timers.delete(t); this[`_t_${key}`] = null; }
+  }
+}
+
+/**
+ * Silent Frames every 20 ms on a timer, catching up if the timer runs late, so the
+ * Turn stays alive (the service ends a Turn after 1.5 s without Frames). The
+ * skeleton's source until the microphone arrives.
+ */
+export function silentSource({ now = () => performance.now(), pcmBytes = 640 } = {}) {
+  let timer = null;
+  let next = 0;
+  return {
+    start(push) {
+      this.stop();
+      next = now();
+      const tick = () => {
+        while (now() >= next) {
+          push(new Uint8Array(pcmBytes));
+          next += 20;
+        }
+        timer = setTimeout(tick, Math.max(0, next - now()));
+      };
+      tick();
+    },
+    stop() {
+      if (timer) clearTimeout(timer);
+      timer = null;
+    },
+  };
+}
