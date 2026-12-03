@@ -6,16 +6,19 @@
 //                                The token goes wherever base points, so only our service
 //                                or this laptop is accepted (safeBase); anything else is ignored
 //   ?channel=test                the Channel to fill in
-//   ?debug                       window.talkDebug: the AudioContext, player, mic and Radio
+//   ?debug                       window.talkDebug: the AudioContext, player, mic and Radio;
+//                                and the count of Frames heard on the face
 //   ?rawmic                      the microphone without the browser's voice processing
 
 import { Radio } from "./talk-radio.js";
 import { createPlayer } from "./talk-player.js";
 import { openMic } from "./talk-mic.js";
 import { sendTurn } from "./talk-transcript.js";
+import { addLine, timeAgo, who } from "./talk-log.js";
 import { safeBase } from "./talk-wire.js";
 
 const params = new URLSearchParams(location.search);
+const debug = params.has("debug");
 const base = safeBase(params.get("base"));
 
 const $ = (id) => document.getElementById(id);
@@ -38,19 +41,50 @@ const sink = {
 
 // Transcripts (#105): our own Turns always go for transcription, whatever the switch
 // says, so everyone sees the words. The switch only shows or hides them here.
+let log = []; // newest first, at most LOG_MAX
+
 async function sendOwnTurn(turn) {
   try {
     await sendTurn(base, store.get("token"), store.get("channel"), turn);
   } catch (e) {
     console.warn("talk: no Transcript:", e.message);
-    showTranscript(store.get("name"), `(No Transcript: ${e.message})`);
+    addTranscript({ name: store.get("name"), you: true, text: `(No Transcript: ${e.message})` });
   }
 }
 
-/** Shows one Transcript with its Talker's name, until the next. */
-function showTranscript(name, text) {
-  $("transcript-who").textContent = name;
-  $("transcript-text").textContent = text || "(nothing heard)";
+function addTranscript({ name, you, text }) {
+  log = addLine(log, { name, you, text: text || "(nothing heard)", at: Date.now() });
+  drawLog();
+}
+
+function drawLog() {
+  const now = Date.now();
+  $("transcripts").replaceChildren(...log.map((l) => {
+    const li = document.createElement("li");
+    const head = document.createElement("div");
+    head.className = "head";
+    const name = document.createElement("span");
+    name.className = "who";
+    name.textContent = who(l);
+    const ago = document.createElement("span");
+    ago.className = "ago";
+    ago.textContent = timeAgo(now - l.at);
+    head.append(name, ago);
+    const said = document.createElement("div");
+    said.className = "said";
+    said.textContent = l.text;
+    li.append(head, said);
+    if (l.you) li.classList.add("you");
+    return li;
+  }));
+}
+setInterval(() => { if (log.length && !$("radio").hidden) drawLog(); }, 10_000); // keep "time ago" true
+
+/** The switch is per device: on unless this browser turned it off. */
+function showTranscripts(on) {
+  $("show-transcripts").checked = on;
+  $("transcripts").hidden = !on;
+  $("radio").classList.toggle("no-log", !on);
 }
 
 /** Called inside the Join tap, so the browser lets audio start. */
@@ -64,7 +98,7 @@ function startAudio() {
       },
     });
     audio = { ctx, player };
-    if (params.has("debug")) window.talkDebug = { ...audio, stats: () => stats, radio: () => radio, mic: () => mic };
+    if (debug) window.talkDebug = { ...audio, stats: () => stats, radio: () => radio, mic: () => mic };
   }
   audio.ctx.resume();
 }
@@ -97,13 +131,12 @@ function join() {
   $("setup").hidden = true;
   $("radio").hidden = false;
   const name = store.get("name"), channel = store.get("channel"), token = store.get("token");
-  $("where").textContent = `#${channel} as ${name}`;
-  $("transcript-who").textContent = "";
-  $("transcript-text").textContent = ""; // earlier Transcripts aren't sent to a new Member either
+  log = []; // a new Channel starts empty: earlier Transcripts aren't sent to a new Member either
+  drawLog();
   radio = new Radio({
     base, token, channel, name, source: mic, sink, onChange: render,
     onSent: sendOwnTurn,
-    onTranscript: (t) => showTranscript(t.name, t.text),
+    onTranscript: addTranscript, // the Radio keeps each sender's last-known name
   });
   radio.start();
 }
@@ -113,8 +146,9 @@ function render(v) {
   $("word").textContent = v.state;
   $("who").textContent = v.state === "LISTENING" ? v.talkerName : "";
   let detail = v.note || micProblem;
-  if (v.state === "LISTENING" && v.framesHeard) detail = `${v.framesHeard} frames`;
+  if (debug && v.state === "LISTENING" && v.framesHeard) detail = `${v.framesHeard} frames`;
   $("detail").textContent = detail;
+  $("where").textContent = `#${v.channel} as ${v.name}` + (v.members.length ? ` · ${v.members.length} on` : "");
   const ul = $("members");
   ul.replaceChildren(...v.members.map((m) => {
     const li = document.createElement("li");
@@ -169,8 +203,13 @@ $("setup").addEventListener("submit", async (e) => {
 // If the browser suspended audio anyway (some phones do), the next tap resumes it.
 addEventListener("pointerdown", () => { if (audio?.ctx.state === "suspended") audio.ctx.resume(); });
 $("show-transcripts").addEventListener("change", (e) => {
-  $("transcript").hidden = !e.target.checked;
+  store.set("transcripts", e.target.checked ? "on" : "off");
+  showTranscripts(e.target.checked);
 });
-$("change").addEventListener("click", (e) => { e.preventDefault(); showSetup(); });
+// Ask first, so a mis-tap (mid-Turn, say) doesn't drop you off the Channel.
+$("change").addEventListener("click", () => {
+  if (confirm(`Leave #${store.get("channel")}?`)) showSetup();
+});
 
+showTranscripts(store.get("transcripts") !== "off");
 showSetup();
