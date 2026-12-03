@@ -313,7 +313,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     companion object {
         /** Which microphone source the R1 uses unless told otherwise (#44). */
         const val DEFAULT_MIC = "voice"
-        const val CHIRP_MUTE_MS = 200L // the 100 ms chirp, and about 100 ms of speaker and microphone latency
+        const val CHIRP_MUTE_MS = 360L // the 100 ms chirp, about 240 ms of R1 speaker latency (measured, #90), and a margin
 
         /** The Channels the wheel moves through (#57), in order. */
         val CHANNELS = listOf("family", "test")
