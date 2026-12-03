@@ -6,6 +6,7 @@ import android.media.AudioRecord
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.sqrt
@@ -31,7 +32,8 @@ import kotlin.math.sqrt
 class MicSource(private val audioSource: Int, private val sourceName: String) : FrameSource {
     // TEMPORARY(hack day): raw 16 kHz PCM (codec 0); Opus (codec 1) comes in protocol v0.2.
     private val buffer = PreRollBuffer(maxFrames = PRE_ROLL_FRAMES)
-    private var reader: Reader? = null
+    /** The open microphone, if any. Its thread sets this back to null if the microphone fails. */
+    private val reader = AtomicReference<Reader?>(null)
     private var openedForPress = false
 
     /** A button press being kept: when it went down, and what's been captured so far. */
@@ -44,18 +46,18 @@ class MicSource(private val audioSource: Int, private val sourceName: String) : 
     @Volatile private var press: Press? = null
 
     override fun open() {
-        if (reader == null) reader = Reader().also { it.start() }
+        val r = Reader()
+        if (reader.compareAndSet(null, r)) r.start()
     }
 
     override fun close() {
         endPress()
-        reader?.running = false
-        reader = null
+        reader.getAndSet(null)?.running = false
     }
 
     override fun start() {
         buffer.discard()
-        if (reader == null) { open(); openedForPress = true }
+        if (reader.get() == null) { open(); openedForPress = true }
         press = Press(SystemClock.elapsedRealtime())
     }
 
@@ -63,10 +65,15 @@ class MicSource(private val audioSource: Int, private val sourceName: String) : 
 
     override fun stop() {
         endPress()
-        if (openedForPress) { openedForPress = false; reader?.running = false; reader = null }
+        if (openedForPress) { openedForPress = false; reader.getAndSet(null)?.running = false }
     }
 
     override fun discard() = buffer.discard()
+
+    private val mute = CaptureMute()
+
+    /** Send silence for [ms] from now, while a cue plays through the speaker (#46). */
+    fun muteFor(ms: Long) = mute.muteFor(ms, SystemClock.elapsedRealtime())
 
     private fun endPress() {
         val p = press ?: return
@@ -80,8 +87,19 @@ class MicSource(private val audioSource: Int, private val sourceName: String) : 
     private inner class Reader : Thread("capture") {
         @Volatile var running = true
 
-        @SuppressLint("MissingPermission") // granted at install time
         override fun run() {
+            try {
+                capture()
+            } catch (e: Exception) {
+                Log.e(TAG, "The microphone failed: $e")
+            } finally {
+                // Let open() or the next press open it again, unless it was already closed or replaced.
+                if (reader.compareAndSet(this, null) && running) Log.w(TAG, "The microphone stopped; it opens again on the next press")
+            }
+        }
+
+        @SuppressLint("MissingPermission") // granted at install time
+        private fun capture() {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             val openedAt = SystemClock.elapsedRealtime()
             val minBytes = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -106,13 +124,14 @@ class MicSource(private val audioSource: Int, private val sourceName: String) : 
                     if (got < SAMPLES) break // closing mid-Frame: drop the part
                     if (first) { first = false; Log.i(TAG, "Microphone open ($sourceName): first 20 ms read ${SystemClock.elapsedRealtime() - openedAt} ms after opening") }
                     val p = press ?: continue // the button is up: throw it away
+                    mute.apply(samples, SystemClock.elapsedRealtime()) // the chirp plays: send silence
                     if (p.frames == 0) Log.i(TAG, "First kept Frame ${SystemClock.elapsedRealtime() - p.downAt} ms after button down")
                     for (s in samples) { p.sumSquares += s * s.toDouble(); if (abs(s.toInt()) > p.peak) p.peak = abs(s.toInt()) }
                     p.frames++
                     buffer.add(PreRollBuffer.toLittleEndian(samples, SAMPLES))
                 }
             } finally {
-                rec.stop()
+                try { rec.stop() } catch (_: IllegalStateException) {}
                 rec.release()
                 Log.i(TAG, "Microphone closed")
             }
