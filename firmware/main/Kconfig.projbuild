@@ -1,0 +1,32 @@
+menu "Pop's Radio"
+
+    config PR_WIFI_SSID
+        string "Wi-Fi name"
+        default ""
+
+    config PR_WIFI_PASSWORD
+        string "Wi-Fi password"
+        default ""
+
+    config PR_SERVER_URL
+        string "Channel service URL"
+        default "wss://pops-api.chrisbarlow.nz"
+        help
+            wss://host for the deployed Channel service, or ws://<LAN IP>:8787 for wrangler dev.
+            No trailing slash.
+
+    config PR_CHANNEL
+        string "Channel"
+        default "test"
+
+    config PR_NAME
+        string "This Radio's name"
+        default "Puck"
+
+    config PR_TOKEN
+        string "Token"
+        default ""
+        help
+            TEMPORARY(hack day): the shared test token. It lands in sdkconfig, which is gitignored.
+
+endmenu
