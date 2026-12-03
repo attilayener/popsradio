@@ -29,7 +29,6 @@ import android.widget.TextView
 class MainActivity : Activity(), ChannelClient.Events {
 
     private enum class State(val word: String, val colour: Int) {
-        CONNECTING("CONNECTING", Color.rgb(0x55, 0x55, 0x55)),
         NOT_CONNECTED("NOT CONNECTED", Color.rgb(0xC7, 0x7C, 0x02)),
         READY("READY", Color.rgb(0x4A, 0x4A, 0x4A)),
         ASKING("…", Color.rgb(0x6A, 0x6A, 0x6A)),
@@ -43,6 +42,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     private lateinit var detail: TextView
     private lateinit var talk: Button
     private var client: ChannelClient? = null
+    private lateinit var cues: CuePlayer // the Talker's chirp, buzz and busy tone (#46)
 
     private var name = ""
     private var channel = ""
@@ -59,6 +59,12 @@ class MainActivity : Activity(), ChannelClient.Events {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyExtras(intent)
         buildUi()
+        cues = CuePlayer()
+    }
+
+    override fun onDestroy() {
+        cues.release()
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -106,6 +112,8 @@ class MainActivity : Activity(), ChannelClient.Events {
     }
 
     /** The microphone source: "voice" (VOICE_COMMUNICATION, the default) or "mic" (MIC). */
+    private var micIn: MicSource? = null
+
     private fun micSource() =
         if (mic == "mic") MicSource(MediaRecorder.AudioSource.MIC, "MIC")
         else MicSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "VOICE_COMMUNICATION")
@@ -114,7 +122,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         client?.stop()
         members.clear(); talker = null; you = 0
         // The audio seam: what this R1 sends, and where what it hears goes.
-        val source: FrameSource = micSource()
+        val source: FrameSource = micSource().also { micIn = it }
         val sink: FrameSink = SinkFanOut(PlaybackSink(), counter)
         // TEMPORARY(hack day): the shared test token, baked in from secrets.properties.
         client = ChannelClient(BuildConfig.SERVICE_URL, BuildConfig.TEST_TOKEN, channel, name, this, source, sink)
@@ -157,7 +165,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         root.addView(detail)
         root.addView(talk, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 170))
         setContentView(root)
-        show(State.CONNECTING)
+        show(State.NOT_CONNECTED, "Connecting…")
     }
 
     // The side button sends F9 (tools/r1/magisk-module-ptt). Ignore key repeats.
@@ -175,7 +183,11 @@ class MainActivity : Activity(), ChannelClient.Events {
         if (buttonDown) return
         buttonDown = true
         val c = client
-        if (c == null || !c.connected) { show(State.NOT_CONNECTED, "Press again once connected"); return }
+        if (c == null || !c.connected) {
+            cues.play(CuePlayer.Cue.BUZZ)
+            show(State.NOT_CONNECTED, "Press again once connected")
+            return
+        }
         show(State.ASKING)
         c.talkDown()
     }
@@ -202,7 +214,8 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     // ChannelClient.Events, all on the main thread.
 
-    override fun onConnecting() = show(State.CONNECTING)
+    // Amber NOT CONNECTED until joined, as protocol v0.1's table has it, with what it's doing below.
+    override fun onConnecting() = show(State.NOT_CONNECTED, "Connecting…")
 
     override fun onDisconnected(why: String) {
         you = 0; talker = null; members.clear()
@@ -221,12 +234,18 @@ class MainActivity : Activity(), ChannelClient.Events {
         refresh()
     }
 
+    // Only called while the button is still down: no chirp if it came up before granted.
     override fun onGranted() {
+        // The chirp plays through the speaker while the microphone captures: send silence
+        // for its 100 ms plus the speaker's and microphone's latency, so it isn't in the Turn.
+        micIn?.muteFor(CHIRP_MUTE_MS)
+        cues.play(CuePlayer.Cue.CHIRP)
         talker = you
         show(State.TALKING)
     }
 
     override fun onDenied(who: Int) {
+        cues.play(CuePlayer.Cue.BUSY)
         talker = who
         if (!buttonDown) return refresh()
         waiting = true // WAIT stays up until the button comes up or the Turn ends
@@ -265,5 +284,6 @@ class MainActivity : Activity(), ChannelClient.Events {
     companion object {
         /** Which microphone source the R1 uses unless told otherwise (#44). */
         const val DEFAULT_MIC = "voice"
+        const val CHIRP_MUTE_MS = 200L // the 100 ms chirp, and about 100 ms of speaker and microphone latency
     }
 }

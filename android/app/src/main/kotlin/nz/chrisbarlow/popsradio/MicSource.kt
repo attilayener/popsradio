@@ -70,6 +70,11 @@ class MicSource(private val audioSource: Int, private val sourceName: String) : 
 
     override fun discard() = buffer.discard()
 
+    private val mute = CaptureMute()
+
+    /** Send silence for [ms] from now, while a cue plays through the speaker (#46). */
+    fun muteFor(ms: Long) = mute.muteFor(ms, SystemClock.elapsedRealtime())
+
     private fun endPress() {
         val p = press ?: return
         press = null
@@ -119,6 +124,7 @@ class MicSource(private val audioSource: Int, private val sourceName: String) : 
                     if (got < SAMPLES) break // closing mid-Frame: drop the part
                     if (first) { first = false; Log.i(TAG, "Microphone open ($sourceName): first 20 ms read ${SystemClock.elapsedRealtime() - openedAt} ms after opening") }
                     val p = press ?: continue // the button is up: throw it away
+                    mute.apply(samples, SystemClock.elapsedRealtime()) // the chirp plays: send silence
                     if (p.frames == 0) Log.i(TAG, "First kept Frame ${SystemClock.elapsedRealtime() - p.downAt} ms after button down")
                     for (s in samples) { p.sumSquares += s * s.toDouble(); if (abs(s.toInt()) > p.peak) p.peak = abs(s.toInt()) }
                     p.frames++
