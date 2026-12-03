@@ -21,11 +21,11 @@ data class Transcript(val who: Int, val spurt: Int, val text: String, val name: 
 
         /**
          * The Channel's recent Transcripts, oldest first, from the `transcripts` message sent
-         * straight after `joined` (#120), or null if it isn't one. Broken entries are skipped.
+         * straight after `joined` (#120), or null if it isn't a whole one. Broken entries are skipped.
          */
         fun list(m: JSONObject): List<Transcript>? {
             if (m.optString("t") != "transcripts") return null
-            val arr = m.optJSONArray("list") ?: return emptyList()
+            val arr = m.optJSONArray("list") ?: return null // not to be read as "none", which would clear the screen
             return (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let(::entry) }
         }
 
@@ -36,7 +36,7 @@ data class Transcript(val who: Int, val spurt: Int, val text: String, val name: 
                 m.optInt("who"), m.optInt("spurt"), m.optString("text").trim(),
                 // isNull, as optString gives "null" for a JSON null.
                 name = if (m.isNull("name")) null else m.optString("name").ifEmpty { null },
-                at = if (m.isNull("at")) null else m.optLong("at"),
+                at = m.optLong("at", 0).takeIf { it > 0 }, // none, or not a time
             )
         }
     }

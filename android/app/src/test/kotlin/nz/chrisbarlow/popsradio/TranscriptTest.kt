@@ -66,5 +66,10 @@ class TranscriptTest {
         listOf(Transcript(2, 0, "Yes", "Nana", 200)),
         readList("""{"t":"transcripts","list":[{"who":1,"spurt":3},null,7,{"who":2,"name":"Nana","spurt":0,"text":"Yes","at":200}]}"""))
 
+    @Test fun aJoinListWithoutItsListIsIgnored() = assertNull(readList("""{"t":"transcripts"}"""))
+
+    @Test fun aTimeThatIsntOneIsNone() =
+        assertNull(read("""{"t":"transcript","who":1,"spurt":0,"text":"Hi","at":"soon"}""")!!.at)
+
     @Test fun anotherMessageIsNotAJoinList() = assertNull(readList("""{"t":"transcript","who":1,"spurt":1,"text":"x"}"""))
 }
