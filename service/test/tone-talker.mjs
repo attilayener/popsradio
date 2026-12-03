@@ -83,6 +83,7 @@ export async function talk({ channel, name, seconds, freq }, log = console.log) 
     const wait = dueAt(start, seq) - performance.now();
     if (wait > 0) await sleep(wait);
     worstLate = Math.max(worstLate, performance.now() - dueAt(start, seq));
+    // TEMPORARY(hack day): raw codec 0 audio (16 kHz PCM). Opus (codec 1) replaces it in v0.2.
     r.ws.send(pcmFrame(you, spurt, seq, toneSamples(seq, freq)));
   }
   const took = (performance.now() - start) / 1000;
