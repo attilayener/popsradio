@@ -192,6 +192,7 @@ export class Radio {
         break;
       case "granted": {
         const out = this.turn.granted();
+        this.prerollSent = out.filter((x) => x instanceof Uint8Array).length; // for checks and logs
         this.#send(out);
         if (this.buttonDown) this.talker = this.you;
         break;
