@@ -112,6 +112,8 @@ class MainActivity : Activity(), ChannelClient.Events {
     }
 
     /** The microphone source: "voice" (VOICE_COMMUNICATION, the default) or "mic" (MIC). */
+    private var micIn: MicSource? = null
+
     private fun micSource() =
         if (mic == "mic") MicSource(MediaRecorder.AudioSource.MIC, "MIC")
         else MicSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "VOICE_COMMUNICATION")
@@ -120,7 +122,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         client?.stop()
         members.clear(); talker = null; you = 0
         // The audio seam: what this R1 sends, and where what it hears goes.
-        val source: FrameSource = micSource()
+        val source: FrameSource = micSource().also { micIn = it }
         val sink: FrameSink = SinkFanOut(PlaybackSink(), counter)
         // TEMPORARY(hack day): the shared test token, baked in from secrets.properties.
         client = ChannelClient(BuildConfig.SERVICE_URL, BuildConfig.TEST_TOKEN, channel, name, this, source, sink)
@@ -234,6 +236,9 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     // Only called while the button is still down: no chirp if it came up before granted.
     override fun onGranted() {
+        // The chirp plays through the speaker while the microphone captures: send silence
+        // for its 100 ms plus the speaker's and microphone's latency, so it isn't in the Turn.
+        micIn?.muteFor(CHIRP_MUTE_MS)
         cues.play(CuePlayer.Cue.CHIRP)
         talker = you
         show(State.TALKING)
@@ -279,5 +284,6 @@ class MainActivity : Activity(), ChannelClient.Events {
     companion object {
         /** Which microphone source the R1 uses unless told otherwise (#44). */
         const val DEFAULT_MIC = "voice"
+        const val CHIRP_MUTE_MS = 200L // the 100 ms chirp, and about 100 ms of speaker and microphone latency
     }
 }
