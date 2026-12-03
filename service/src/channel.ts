@@ -7,6 +7,9 @@
 // member id and name live in its attachment, so they survive hibernation.
 // The floor is kept in storage too, with an alarm for the 60-second limit.
 //
+// The Channel's mode, Transcribe or Private (protocol, "Private", #123), lives
+// only in storage, so it outlasts this object and everyone going off.
+//
 // A Radio that vanishes without closing (a restart, power gone, Wi-Fi gone)
 // never fires webSocketClose, and its pings are answered without waking us,
 // so the same alarm also checks when each Member was last heard from: the
@@ -42,6 +45,9 @@ interface Floor {
 
 type EndReason = "end" | "silence" | "limit" | "left";
 
+/** What became of a Turn's words: sent to the Channel, or why not. */
+export type TranscriptOutcome = "sent" | "absent" | "private";
+
 export class Channel extends DurableObject<Env> {
   private floor: Floor | null = null;
   private silenceTimer: number | null = null;
@@ -70,6 +76,7 @@ export class Channel extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const name = new URL(request.url).searchParams.get("name") ?? "";
     await this.dropSilent(); // so joined never lists a Member that's gone
+    const isPrivate = await this.isPrivate();
     const members = this.members();
     if (members.length >= MAX_MEMBERS) return new Response("Channel full\n", { status: 409 });
 
@@ -88,6 +95,7 @@ export class Channel extends DurableObject<Env> {
       you: id,
       members: [...members, me],
       talking: this.floor?.who ?? null,
+      private: isPrivate,
     });
     this.broadcast({ t: "member", id, name, present: true }, server);
     await this.schedule();
@@ -103,7 +111,7 @@ export class Channel extends DurableObject<Env> {
     }
     ws.serializeAttachment({ ...me, seen: Date.now() } satisfies Attachment); // rare: kept across hibernation
 
-    let msg: { t?: unknown };
+    let msg: { t?: unknown; on?: unknown };
     try {
       msg = JSON.parse(message);
     } catch {
@@ -115,6 +123,8 @@ export class Channel extends DurableObject<Env> {
       case "end":
         if (this.floor?.who === me.id) await this.endTurn("end");
         return;
+      case "private":
+        return this.onPrivate(me, msg.on);
       case "ping": // a ping that isn't byte-for-byte {"t":"ping"} reaches here
         send(ws, { t: "pong" });
         return;
@@ -125,12 +135,18 @@ export class Channel extends DurableObject<Env> {
 
   /**
    * A Turn's words, from /transcribe (#104): sent to every Member, the Talker
-   * included, if `who` is here. True if it was sent.
+   * included, if `who` is here and the Channel isn't Private.
    */
-  async transcript(who: number, spurt: number, text: string): Promise<boolean> {
-    if (!this.socketOf(who)) return false;
+  async transcript(who: number, spurt: number, text: string): Promise<TranscriptOutcome> {
+    if (await this.isPrivate()) return "private";
+    if (!this.socketOf(who)) return "absent";
     this.broadcast({ t: "transcript", who, spurt, text });
-    return true;
+    return "sent";
+  }
+
+  /** The Channel's mode: true for Private, false for Transcribe, which it starts as. */
+  async isPrivate(): Promise<boolean> {
+    return (await this.ctx.storage.get<boolean>("private")) ?? false;
   }
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
@@ -167,6 +183,13 @@ export class Channel extends DurableObject<Env> {
     } else {
       send(ws, { t: "denied", who: this.floor.who });
     }
+  }
+
+  /** A Member flips the mode: kept, then told to every Member, the one who flipped it included. */
+  private async onPrivate(me: Member, on: unknown): Promise<void> {
+    if (typeof on !== "boolean" || on === (await this.isPrivate())) return;
+    await this.ctx.storage.put("private", on);
+    this.broadcast({ t: "private", on, who: me.id, name: me.name });
   }
 
   private onFrame(ws: WebSocket, me: Member, frame: ArrayBuffer): void {
