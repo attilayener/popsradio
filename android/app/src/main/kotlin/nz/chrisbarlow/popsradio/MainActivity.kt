@@ -92,9 +92,6 @@ class MainActivity : Activity(), ChannelClient.Events {
         if (applyExtras(intent)) restart()
     }
 
-    // RadioService holds the low-latency Wi-Fi lock now (from #45): without it, after 20 s
-    // or so of quiet the R1's Wi-Fi sometimes held messages for about 5 s.
-
     override fun onStart() {
         super.onStart()
         // RadioService runs exactly while the radio is on the Channel. Started here, in front,
@@ -426,7 +423,7 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     override fun onTalking(who: Int) {
         talker = who
-        if (who != you) RadioService.wakeScreen(this) // a call wakes a sleeping radio
+        if (who != you) RadioService.wakeScreen(this) // a heard Turn wakes a sleeping radio
         show(State.LISTENING)
     }
 

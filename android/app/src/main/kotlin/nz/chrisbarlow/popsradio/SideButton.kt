@@ -9,7 +9,8 @@ import android.util.Log
  * on, the radio screen gets F9 as an ordinary key. With it asleep, Android wakes the screen
  * but swallows the press (seen on R1 A, 4 December), so Pop would have to press twice. So
  * while it sleeps we read the device's raw events as root: a press that finds the screen asleep
- * is ours and starts a Turn, and so is its release. The R1s are rooted, and install-app.sh
+ * is ours and starts a Turn, and so is its release. The reader runs while the radio is on the
+ * Channel, and [Gate] passes on only those presses. The R1s are rooted, and install-app.sh
  * grants this app root. Without root the press only wakes the screen.
  */
 class SideButton(
@@ -19,6 +20,7 @@ class SideButton(
 ) {
     @Volatile private var proc: Process? = null
     @Volatile private var pid: String? = null // the root reader's, which killing su leaves running
+    @Volatile private var stopped = false
     private var thread: Thread? = null
 
     fun start() {
@@ -26,8 +28,13 @@ class SideButton(
         thread = Thread({ run() }, "side-button").also { it.isDaemon = true; it.start() }
     }
 
+    /** Ends the reader. Safe at any moment: if the reader is still starting, it ends itself. */
     fun stop() {
-        thread = null
+        stopped = true
+        end()
+    }
+
+    @Synchronized private fun end() {
         pid?.let { p -> Thread { runCatching { su("kill $p").waitFor() } }.start() }
         pid = null
         proc?.destroy()
@@ -36,7 +43,8 @@ class SideButton(
 
     private fun run() {
         try {
-            val path = devicePath(su("getevent -p").inputStream.bufferedReader().readText())
+            val path = su("getevent -p").let { p -> p.inputStream.bufferedReader().readText().also { p.waitFor() } }
+                .let(::devicePath)
             if (path == null) { Log.w(TAG, "Side button: no $DEVICE input device (or no root)"); return }
             // cat, not getevent: getevent's output sits in its buffer when it isn't a terminal.
             // It says its pid first, so stop() can kill it; and any left from before go first.
@@ -44,6 +52,7 @@ class SideButton(
             val input = java.io.DataInputStream(p.inputStream)
             pid = generateSequence { input.read().takeIf { it >= 0 && it != '\n'.code } }
                 .map { it.toChar() }.joinToString("").trim().takeIf { it.all(Char::isDigit) && it.isNotEmpty() }
+            if (stopped) { end(); return } // stop() came while it started: nothing to read for
             Log.i(TAG, "Side button: reading $path (pid $pid)")
             val gate = Gate()
             val event = ByteArray(EVENT_BYTES)
@@ -53,7 +62,9 @@ class SideButton(
                 gate.on(down, asleepAt(timeMs(event)))?.let { onButton(it) }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Side button: ${e.message}")
+            if (!stopped) Log.w(TAG, "Side button: ${e.message}")
+        } finally {
+            if (stopped) end()
         }
     }
 
@@ -88,7 +99,7 @@ class SideButton(
     }
 
     companion object {
-        const val TAG = "PopsRadio"
+        const val TAG = "PopsSideButton"
         /** The input device the side button is on, and its scancode. */
         const val DEVICE = "mtk-kpd"
         private const val KEY = 116
@@ -108,14 +119,16 @@ class SideButton(
 
         /** An input event's own time, wall clock in ms (the device's default clock is CLOCK_REALTIME). */
         fun timeMs(event: ByteArray): Long {
-            val b = java.nio.ByteBuffer.wrap(event).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val b = bytes(event)
             return b.getLong(0) * 1000 + b.getLong(8) / 1000
         }
+
+        private fun bytes(event: ByteArray) = java.nio.ByteBuffer.wrap(event).order(java.nio.ByteOrder.LITTLE_ENDIAN)
 
         /** One raw input event: true for the key's press, false for its release, else null. */
         fun parse(event: ByteArray): Boolean? {
             if (event.size < EVENT_BYTES) return null
-            val b = java.nio.ByteBuffer.wrap(event).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val b = bytes(event)
             val type = b.getShort(16).toInt(); val code = b.getShort(18).toInt(); val value = b.getInt(20)
             if (type != 1 || code != KEY) return null
             return when (value) { 1 -> true; 0 -> false; else -> null }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install the Pop's Radio app on a flashed R1, name it, make its two-button home
-# screen (Pop's Radio, Zello) the R1's home app, grant it root (for the side button), and turn off the lock screen and
-# LineageOS's "Discover Trust" hint, and stop it waking itself after screen-off.
+# screen (Pop's Radio, Zello) the R1's home app, grant it root (for the side button),
+# and turn off the lock screen and LineageOS's "Discover Trust" hint, and stop it waking itself after screen-off.
 # Restart the R1 afterwards to clear any Trust alert already showing.
 #
 # Usage: install-app.sh <adb serial> "<name>" [channel]     e.g. install-app.sh 9191... "R1 B" family
@@ -24,6 +24,7 @@ pkg=nz.chrisbarlow.popsradio
 # Root for the app, so the side button can wake a sleeping R1 and start a Turn in one
 # press (#97: the app reads the button's input device while the screen is asleep).
 uid=$("${adb[@]}" shell pm list packages -U "$pkg" | sed -n 's/.*uid://p' | tr -d '\r')
+[[ $uid =~ ^[0-9]+$ ]] || { echo "No uid for $pkg, so it can't be granted root" >&2; exit 1; }
 "${adb[@]}" shell su -c "'magisk --sqlite \"REPLACE INTO policies (uid,policy,until,logging,notification) VALUES($uid,2,0,1,0)\"'"
 # No lock screen: waking the R1 goes straight to the buttons. (No PIN is set on these R1s.)
 "${adb[@]}" shell locksettings set-disabled true
