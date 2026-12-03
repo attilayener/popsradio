@@ -2,6 +2,7 @@ package nz.chrisbarlow.popsradio
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -34,6 +35,7 @@ class ChannelClient(
     interface Events {
         fun onConnecting()
         fun onDisconnected(why: String)
+        /** Joined: [mode] has the Channel's Transcribe / Private mode now (#124). */
         fun onJoined(you: Int, members: Map<Int, String>, talking: Int?)
         fun onMember(id: Int, name: String, present: Boolean)
         /** Our Turn is live: `granted` while the button is still down. */
@@ -43,7 +45,12 @@ class ChannelClient(
         fun onEnd(who: Int, reason: String)
         /** The words of someone's Turn, our own included (`transcript`, #99). */
         fun onTranscript(t: Transcript)
+        /** Someone flipped the Channel's Transcribe / Private switch (#124); [mode] has the new mode. */
+        fun onPrivate(f: ChannelMode.Flip)
     }
+
+    /** The Channel's Transcribe / Private mode, from `joined` and `private` (#124). Main thread only. */
+    val mode = ChannelMode()
 
     private val main = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build()
@@ -57,7 +64,7 @@ class ChannelClient(
     // What TurnSender sends passes through [own] on its way out, which keeps our Turn for
     // its Transcript (#99) and hands it to [transcribe] when the Turn ends.
     private val own = OwnTurnCollector(object : TurnSender.Out {
-        override fun floor() { framesSent = 0; Log.d(TAG, "→ floor"); send(JSONObject().put("t", "floor")) }
+        override fun floor() { framesSent = 0; mode.turnStarted(); Log.d(TAG, "→ floor"); send(JSONObject().put("t", "floor")) }
         override fun end() { Log.d(TAG, "→ end, after $framesSent Frames"); send(JSONObject().put("t", "end")) }
         override fun frame(bytes: ByteArray) { framesSent++; socket?.send(bytes.toByteString()) }
     }) { transcribe(it) }
@@ -65,11 +72,15 @@ class ChannelClient(
     private val turn = TurnSender(source, own)
 
     /**
-     * Our Turn ended: POST it to /transcribe on its own thread, whatever the screen's
-     * Transcripts setting. The service sends its words back to everyone as `transcript`
-     * (docs/protocol.md "Transcripts").
+     * Our Turn ended: POST it to /transcribe on its own thread, unless the Channel was
+     * Private at any moment while it was held (#124, docs/protocol.md "Private"). The
+     * service sends its words back to everyone as `transcript` ("Transcripts").
      */
     private fun transcribe(t: OwnTurnCollector.Turn) {
+        if (!mode.mayTranscribe()) {
+            Log.i(TAG, "Not transcribing our Turn ${t.spurt}: the Channel is Private")
+            return
+        }
         // TEMPORARY(hack day): the shared test token, as on the Channel route.
         val url = Transcriber.url(baseUrl, token, channel, t.who, t.spurt)
         Thread {
@@ -110,6 +121,12 @@ class ChannelClient(
     /** Talk button up: the rest of the Turn's audio goes, then `end`. */
     fun talkUp() {
         turn.up()
+    }
+
+    /** The Transcribe / Private switch (#124): ask for [private]. The mode changes when the service's `private` comes back. */
+    fun setPrivate(private: Boolean) {
+        Log.i(TAG, "→ private $private")
+        send(JSONObject().put("t", "private").put("on", private))
     }
 
     /** While sending: every 20 ms, send what the source has ready. */
@@ -215,6 +232,7 @@ class ChannelClient(
                 val members = mutableMapOf<Int, String>()
                 val arr = m.optJSONArray("members")
                 for (i in 0 until (arr?.length() ?: 0)) arr!!.getJSONObject(i).let { members[it.getInt("id")] = it.getString("name") }
+                mode.joined(ChannelMode.fromJoined(m))
                 events.onJoined(you, members, if (m.isNull("talking")) null else m.optInt("talking"))
             }
             "member" -> events.onMember(m.optInt("id"), m.optString("name"), m.optBoolean("present"))
@@ -230,6 +248,11 @@ class ChannelClient(
             }
             "talking" -> events.onTalking(m.optInt("who"))
             "transcript" -> Transcript.from(m)?.let { events.onTranscript(it) }
+            "private" -> ChannelMode.Flip.from(m)?.let {
+                mode.flipped(it, SystemClock.elapsedRealtime())
+                Log.i(TAG, it.line)
+                events.onPrivate(it)
+            }
             "end" -> {
                 if (m.optInt("who") == you) {
                     turn.endedByService()

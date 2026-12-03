@@ -18,6 +18,7 @@ import kotlin.random.Random
  * | `denied`                             | [busy]                      |
  * | First Frame of someone else's Turn   | [kerchunk] (a faint click)  |
  * | `end` of someone else's Turn         | [roger] (beep, squelch tail)|
+ * | `private`: the mode changed (#124)   | [chime] (two notes)         |
  *
  * Not in the protocol's table: [tick], played when the wheel changes Channel (#57),
  * because the R1's wheel turns smoothly with nothing to feel.
@@ -35,6 +36,13 @@ object Sounds {
     const val KERCHUNK_LEVEL = 0.15
     const val ROGER_HZ = 1_000.0
     private const val FADE_MS = 4
+    /** The mode chime's two notes, the same as talk.html's (#125). */
+    const val CHIME_HIGH_HZ = 660.0
+    const val CHIME_LOW_HZ = 440.0
+    const val CHIME_NOTE_MS = 150
+    const val CHIME_GAP_MS = 30
+    /** The chime's peak, as a share of [PEAK]: quiet, since it isn't anyone's Turn. */
+    const val CHIME_LEVEL = 0.3
 
     /**
      * The chirp on `granted`: a short "go ahead" beep for the Talker, like a police radio's
@@ -105,6 +113,20 @@ object Sounds {
             (rnd.nextDouble() * 2 - 1) * exp(-t / 0.0008)
         }, fadeMs = 0.25)
     }
+
+    /**
+     * The mode chime (#124, docs/protocol.md "Private"): two short notes when someone flips
+     * the Channel's Transcribe / Private switch, falling for Private, rising for Transcribe.
+     * Each note dies away, like a doorbell's, so it's soft rather than a beep.
+     */
+    fun chime(private: Boolean): ShortArray {
+        val (first, second) = if (private) CHIME_HIGH_HZ to CHIME_LOW_HZ else CHIME_LOW_HZ to CHIME_HIGH_HZ
+        return join(chimeNote(first), silence(CHIME_GAP_MS), chimeNote(second))
+    }
+
+    private fun chimeNote(hz: Double) = render(DoubleArray(samples(CHIME_NOTE_MS)) { i ->
+        CHIME_LEVEL * sin(2 * PI * hz * i / RATE) * exp(-(i.toDouble() / RATE) / 0.08)
+    }, fadeMs = 10.0)
 
     /** Samples as signed 16-bit little-endian bytes, for an AudioTrack or a Frame. */
     fun toBytes(s: ShortArray): ByteArray = PreRollBuffer.toLittleEndian(s, s.size)
