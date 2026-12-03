@@ -7,6 +7,14 @@
 // member id and name live in its attachment, so they survive hibernation.
 // The floor is kept in storage too, with an alarm for the 60-second limit.
 //
+// The Channel's mode, Transcribe or Private (protocol, "Private", #123), lives
+// only in storage, so it outlasts this object and everyone going off.
+//
+// Every Transcript is kept in storage too (protocol, "Transcripts", #119): one
+// record per Turn under a key made from `at`, when the Turn ended. A new Turn
+// adds a record and rewrites none, and the keys sort by time, so the last 20,
+// or the 20 before a time, are one short read.
+//
 // A Radio that vanishes without closing (a restart, power gone, Wi-Fi gone)
 // never fires webSocketClose, and its pings are answered without waking us,
 // so the same alarm also checks when each Member was last heard from: the
@@ -31,16 +39,36 @@ interface Member {
 
 // A socket's attachment: the Member, and when we last heard from it other than
 // by an automatic ping (it starts as the time it joined).
+// `ended` is the Member's last Turn, until its words arrive from /transcribe.
 interface Attachment extends Member {
   seen?: number;
+  ended?: { spurt: number; at: number };
 }
 
 interface Floor {
   who: number;
   grantedAt: number;
+  spurt?: number; // from the Turn's Frames; not stored
 }
 
+/** A kept Transcript: a `transcript` message without its `t`. */
+export interface Transcript {
+  who: number;
+  name: string;
+  spurt: number;
+  text: string;
+  at: number; // when the Turn ended, ms since 1970: unique within the Channel
+}
+
+const TRANSCRIPTS_PAGE = 20;
+const TRANSCRIPT_PREFIX = "transcript:";
+// Zero-padded to the digits of Number.MAX_SAFE_INTEGER, so the keys sort by time.
+const transcriptKey = (at: number) => TRANSCRIPT_PREFIX + String(at).padStart(16, "0");
+
 type EndReason = "end" | "silence" | "limit" | "left";
+
+/** What became of a Turn's words: sent to the Channel, or why not. */
+export type TranscriptOutcome = "sent" | "absent" | "private";
 
 export class Channel extends DurableObject<Env> {
   private floor: Floor | null = null;
@@ -70,6 +98,8 @@ export class Channel extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const name = new URL(request.url).searchParams.get("name") ?? "";
     await this.dropSilent(); // so joined never lists a Member that's gone
+    const isPrivate = await this.isPrivate();
+    const kept = await this.transcripts();
     const members = this.members();
     if (members.length >= MAX_MEMBERS) return new Response("Channel full\n", { status: 409 });
 
@@ -88,7 +118,9 @@ export class Channel extends DurableObject<Env> {
       you: id,
       members: [...members, me],
       talking: this.floor?.who ?? null,
+      private: isPrivate,
     });
+    send(server, { t: "transcripts", list: kept });
     this.broadcast({ t: "member", id, name, present: true }, server);
     await this.schedule();
     return new Response(null, { status: 101, webSocket: client });
@@ -101,9 +133,9 @@ export class Channel extends DurableObject<Env> {
       this.heard.set(ws, Date.now());
       return this.onFrame(ws, me, message);
     }
-    ws.serializeAttachment({ ...me, seen: Date.now() } satisfies Attachment); // rare: kept across hibernation
+    ws.serializeAttachment({ ...attachmentOf(ws)!, seen: Date.now() } satisfies Attachment); // rare: kept across hibernation
 
-    let msg: { t?: unknown };
+    let msg: { t?: unknown; on?: unknown };
     try {
       msg = JSON.parse(message);
     } catch {
@@ -115,6 +147,8 @@ export class Channel extends DurableObject<Env> {
       case "end":
         if (this.floor?.who === me.id) await this.endTurn("end");
         return;
+      case "private":
+        return this.onPrivate(me, msg.on);
       case "ping": // a ping that isn't byte-for-byte {"t":"ping"} reaches here
         send(ws, { t: "pong" });
         return;
@@ -124,13 +158,39 @@ export class Channel extends DurableObject<Env> {
   }
 
   /**
-   * A Turn's words, from /transcribe (#104): sent to every Member, the Talker
-   * included, if `who` is here. True if it was sent.
+   * A Turn's words, from /transcribe (#104): kept, and sent to every Member, the
+   * Talker included, if `who` is here and the Channel isn't Private.
    */
-  async transcript(who: number, spurt: number, text: string): Promise<boolean> {
-    if (!this.socketOf(who)) return false;
-    this.broadcast({ t: "transcript", who, spurt, text });
-    return true;
+  async transcript(who: number, spurt: number, text: string): Promise<TranscriptOutcome> {
+    if (await this.isPrivate()) return "private";
+    const talker = this.socketOf(who);
+    const a = talker && attachmentOf(talker);
+    if (!a) return "absent";
+    // Words for a Turn we didn't see end (or a second Turn that ended before the
+    // first one's words came) are timed as they arrive.
+    let at = a.ended?.spurt === spurt ? a.ended.at : Date.now();
+    // `at` is the key, so it must be free: nothing kept is ever written over.
+    while ((await this.ctx.storage.get(transcriptKey(at))) !== undefined) at++;
+    const kept: Transcript = { who, name: a.name, spurt, text, at };
+    await this.ctx.storage.put(transcriptKey(at), kept);
+    this.broadcast({ t: "transcript", ...kept });
+    return "sent";
+  }
+
+  /** Up to 20 kept Transcripts, oldest first: the last ones, or those that ended before `before`. */
+  async transcripts(before?: number): Promise<Transcript[]> {
+    const found = await this.ctx.storage.list<Transcript>({
+      prefix: TRANSCRIPT_PREFIX,
+      end: before === undefined ? undefined : transcriptKey(before),
+      reverse: true,
+      limit: TRANSCRIPTS_PAGE,
+    });
+    return [...found.values()].reverse();
+  }
+
+  /** The Channel's mode: true for Private, false for Transcribe, which it starts as. */
+  async isPrivate(): Promise<boolean> {
+    return (await this.ctx.storage.get<boolean>("private")) ?? false;
   }
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
@@ -169,11 +229,19 @@ export class Channel extends DurableObject<Env> {
     }
   }
 
+  /** A Member flips the mode: kept, then told to every Member, the one who flipped it included. */
+  private async onPrivate(me: Member, on: unknown): Promise<void> {
+    if (typeof on !== "boolean" || on === (await this.isPrivate())) return;
+    await this.ctx.storage.put("private", on);
+    this.broadcast({ t: "private", on, who: me.id, name: me.name });
+  }
+
   private onFrame(ws: WebSocket, me: Member, frame: ArrayBuffer): void {
     const header = readHeader(frame);
     // Dropped silently: short, oversized or wrong-version frames, frames claiming
     // another sender, and frames from anyone who doesn't hold the floor.
     if (!header || header.sender !== me.id || this.floor?.who !== me.id) return;
+    this.floor.spurt = header.spurt;
     this.broadcast(frame, ws); // the exact bytes, never back to the talker
     this.armSilence();
   }
@@ -219,8 +287,12 @@ export class Channel extends DurableObject<Env> {
 
   private async endTurn(reason: EndReason): Promise<void> {
     if (!this.floor) return;
-    const who = this.floor.who;
+    const { who, spurt } = this.floor;
     this.floor = null;
+    const talker = this.socketOf(who);
+    if (talker && spurt !== undefined) {
+      talker.serializeAttachment({ ...attachmentOf(talker)!, ended: { spurt, at: Date.now() } } satisfies Attachment);
+    }
     this.clearSilence();
     this.broadcast({ t: "end", who, reason }); // everyone, the talker included
     await this.ctx.storage.delete("floor");
@@ -259,8 +331,12 @@ export class Channel extends DurableObject<Env> {
   }
 }
 
+function attachmentOf(ws: WebSocket): Attachment | null {
+  return ws.deserializeAttachment() as Attachment | null;
+}
+
 function memberOf(ws: WebSocket): Member | null {
-  const a = ws.deserializeAttachment() as Attachment | null;
+  const a = attachmentOf(ws);
   return a ? { id: a.id, name: a.name } : null;
 }
 

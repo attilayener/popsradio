@@ -4,7 +4,7 @@
 
 import { CHANNEL_RE, validName } from "./params";
 import { tokenOk } from "./token";
-import { transcribe } from "./transcribe";
+import { transcribe, transcripts } from "./transcribe";
 
 export { Channel } from "./channel";
 
@@ -17,6 +17,7 @@ export default {
       return new Response("Pop's Radio channel service, protocol v0.1\n");
     }
     if (url.pathname === "/transcribe") return transcribe(request, env, url);
+    if (url.pathname === "/transcripts") return transcripts(request, env, url);
     const m = PATH_RE.exec(url.pathname);
     if (!m) return new Response("Not found\n", { status: 404 });
 

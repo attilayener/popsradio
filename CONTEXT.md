@@ -17,8 +17,12 @@ A named group of Radios that hear each other, such as `family`.
 _Avoid_: room, group, chat
 
 **Member**:
-A Radio that is joined to a Channel right now.
+A Radio linked to a Channel. It stays a Member while it is off the Channel. One person's browser and R1 are two Members.
 _Avoid_: participant, peer, user
+
+**On the Channel**:
+A Member connected to its Channel right now, as in "3 on".
+_Avoid_: online, present, joined (except for the wire messages)
 
 **Floor**:
 The right to talk on a Channel. Only one Member holds it at a time.
@@ -44,7 +48,15 @@ _Avoid_: pre-buffer, lead-in
 The words of one Turn, made once from the Talker's recording and sent to every Member of the Channel.
 _Avoid_: caption, subtitles, voice-to-text
 
+**Private**:
+A Channel mode in which no Turn is transcribed or kept. Its opposite is Transcribe, the default.
+_Avoid_: incognito, off the record, mute
+
 ## Building
+
+**Portal**:
+The website, not built yet, where the family manages Channels and their Members.
+_Avoid_: admin, dashboard, console
 
 **Channel service**:
 The Cloudflare Worker and its one Durable Object per Channel, which runs the Floor and passes Frames between Members.
