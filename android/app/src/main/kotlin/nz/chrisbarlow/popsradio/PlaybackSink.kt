@@ -25,6 +25,8 @@ import android.util.Log
 class PlaybackSink : FrameSink {
     // TEMPORARY(hack day): raw 16 kHz PCM (codec 0); Opus (codec 1) comes in protocol v0.2.
     private val playout = Playout(startDelayMs = START_DELAY_MS)
+    private val kerchunk = Sounds.toBytes(Sounds.kerchunk())
+    private val roger = Sounds.toBytes(Sounds.roger())
     @Volatile private var running = true
     private val thread = Thread(::loop, "playback").apply { start() }
 
@@ -84,9 +86,21 @@ class PlaybackSink : FrameSink {
         }
     }
 
-    /** Hooks for the sounds around a heard Turn (#46). */
-    private fun turnStarted() {}
-    private fun turnFinished() {}
+    /** A Turn's first Frame: a short kerchunk, then speech (#46). */
+    private fun turnStarted() {
+        write(kerchunk)
+        Log.i(TAG, "Kerchunk")
+    }
+
+    /**
+     * Someone else's Turn played out to its end: roger beep and squelch tail (#46).
+     * Only heard Turns come here, so the Talker never hears their own.
+     */
+    private fun turnFinished() {
+        if (!playing) return
+        write(roger)
+        Log.i(TAG, "Roger beep")
+    }
 
     /** Makes the track if need be, and starts it. False, and no track, if that fails. */
     private fun startTrack(): Boolean = try {

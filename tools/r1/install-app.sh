@@ -18,7 +18,8 @@ apk="$(cd "$(dirname "$0")/../../android" && pwd)/app/build/outputs/apk/debug/ap
 pkg=nz.chrisbarlow.popsradio
 
 [[ -f $apk ]] || { echo "No APK at $apk. Build it first: cd android && ./gradlew assembleDebug" >&2; exit 1; }
-"${adb[@]}" install -r "$apk"
+# -g grants the microphone (RECORD_AUDIO) at install, so nobody taps a dialog on the R1.
+"${adb[@]}" install -r -g "$apk"
 "${adb[@]}" shell cmd role add-role-holder android.app.role.HOME "$pkg" 0
 # No lock screen: waking the R1 goes straight to the buttons. (No PIN is set on these R1s.)
 "${adb[@]}" shell locksettings set-disabled true

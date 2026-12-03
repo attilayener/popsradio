@@ -2,6 +2,7 @@ package nz.chrisbarlow.popsradio
 
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -27,7 +28,7 @@ class ChannelClient(
     private val channel: String,
     private val name: String,
     private val events: Events,
-    source: FrameSource,
+    private val source: FrameSource,
     private val sink: FrameSink,
 ) {
     interface Events {
@@ -44,27 +45,31 @@ class ChannelClient(
 
     private val main = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build()
-    private var socket: WebSocket? = null
+    @Volatile private var socket: WebSocket? = null
     private var running = false
     private var backoffMs = 1_000L
     private var you = 0
 
+    private var framesSent = 0 // in this Turn, for the log
+
     private val turn = TurnSender(source, object : TurnSender.Out {
-        override fun floor() = send(JSONObject().put("t", "floor"))
-        override fun end() = send(JSONObject().put("t", "end"))
-        override fun frame(bytes: ByteArray) { socket?.send(bytes.toByteString()) }
+        override fun floor() { framesSent = 0; Log.d(TAG, "→ floor"); send(JSONObject().put("t", "floor")) }
+        override fun end() { Log.d(TAG, "→ end, after $framesSent Frames"); send(JSONObject().put("t", "end")) }
+        override fun frame(bytes: ByteArray) { framesSent++; socket?.send(bytes.toByteString()) }
     })
 
     val connected get() = you != 0
 
     fun start() {
         running = true
+        source.open()
         connect()
     }
 
     fun stop() {
         running = false
         turn.reset()
+        source.close()
         sink.close()
         main.removeCallbacksAndMessages(null)
         socket?.close(1000, "bye")
@@ -92,6 +97,7 @@ class ChannelClient(
 
     private fun connect() {
         if (!running) return
+        Log.i(TAG, "Connecting to #$channel as $name")
         events.onConnecting()
         val url = "$baseUrl/channel/$channel/ws?token=${enc(token)}&name=${enc(name)}"
         socket = http.newWebSocket(Request.Builder().url(url).build(), Listener())
@@ -103,6 +109,7 @@ class ChannelClient(
         main.removeCallbacks(frameTick)
         socket = null
         you = 0
+        Log.i(TAG, "Disconnected: $why")
         events.onDisconnected(why)
         if (!running) return
         // 1 s, doubling to 30 s, plus up to 1 s of jitter (protocol: Reconnecting).
@@ -128,22 +135,28 @@ class ChannelClient(
 
     private inner class Listener : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) = main.post {
+            if (webSocket !== socket) return@post
             backoffMs = 1_000L
             main.removeCallbacks(ping)
             main.postDelayed(ping, PING_MS)
         }.let { }
 
+        // A socket that's been replaced or stopped may still deliver a message or two:
+        // only the current socket is listened to.
+
         override fun onMessage(webSocket: WebSocket, text: String) {
+            if (webSocket !== socket) return
             val m = try { JSONObject(text) } catch (e: Exception) { return }
             // The sink hears about Turns here, on the network thread, in order with the Frames.
             when (m.optString("t")) {
                 "talking" -> sink.talking(m.optInt("who"))
                 "end" -> sink.ended(m.optInt("who"))
             }
-            main.post { handle(m) }
+            main.post { if (webSocket === socket) handle(m) }
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            if (webSocket !== socket) return
             val frame = bytes.toByteArray()
             val header = FrameHeader.read(frame) ?: return
             sink.frame(header, frame.copyOfRange(FrameHeader.BYTES, frame.size))
@@ -166,10 +179,12 @@ class ChannelClient(
     }
 
     private fun handle(m: JSONObject) {
+        if (m.optString("t") != "pong") Log.d(TAG, "← $m")
         when (m.optString("t")) {
             "pong" -> main.removeCallbacks(pongMissed)
             "joined" -> {
                 you = m.optInt("you")
+                Log.i(TAG, "Joined #$channel as id $you")
                 turn.you = you
                 val members = mutableMapOf<Int, String>()
                 val arr = m.optJSONArray("members")
@@ -182,7 +197,11 @@ class ChannelClient(
                 main.postDelayed(frameTick, FrameHeader.FRAME_MS)
                 events.onGranted()
             }
-            "denied" -> { turn.denied(); events.onDenied(m.optInt("who")) }
+            "denied" -> {
+                turn.denied()
+                Log.d(TAG, "denied: $framesSent Frames sent, the Pre-roll thrown away")
+                events.onDenied(m.optInt("who"))
+            }
             "talking" -> events.onTalking(m.optInt("who"))
             "end" -> {
                 if (m.optInt("who") == you) turn.endedByService()
@@ -195,6 +214,7 @@ class ChannelClient(
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     companion object {
+        const val TAG = "PopsChannel"
         const val PING_MS = 30_000L
         const val PONG_TIMEOUT_MS = 10_000L
     }

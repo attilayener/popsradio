@@ -1,0 +1,97 @@
+package nz.chrisbarlow.popsradio
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sqrt
+
+/** The radio's sounds, protocol v0.1 ("What clients show and play"), made in code. */
+class SoundsTest {
+    private val all = mapOf(
+        "chirp" to Sounds.chirp(), "buzz" to Sounds.buzz(), "busy" to Sounds.busy(),
+        "kerchunk" to Sounds.kerchunk(), "roger" to Sounds.roger(),
+    )
+
+    private fun ms(s: ShortArray) = s.size * 1000 / Sounds.RATE
+    private fun peak(s: ShortArray) = s.maxOf { abs(it.toInt()) }
+
+    /** Goertzel power at [freq] over [from]..[to] ms, relative to the window's total power. */
+    private fun share(s: ShortArray, freq: Double, from: Int, to: Int): Double {
+        val a = from * Sounds.RATE / 1000; val b = to * Sounds.RATE / 1000
+        val k = 2 * cos(2 * PI * freq / Sounds.RATE)
+        var p1 = 0.0; var p2 = 0.0; var total = 0.0
+        for (i in a until b) { val x = s[i].toDouble(); total += x * x; val p = x + k * p1 - p2; p2 = p1; p1 = p }
+        val n = b - a
+        val power = (p1 * p1 + p2 * p2 - k * p1 * p2) * 2 / n
+        return power / (total + 1e-9)
+    }
+
+    /** RMS over [from]..[to] ms. */
+    private fun rms(s: ShortArray, from: Int, to: Int): Double {
+        val a = from * Sounds.RATE / 1000; val b = minOf(s.size, to * Sounds.RATE / 1000)
+        return sqrt((a until b).sumOf { s[it].toDouble() * s[it] } / (b - a))
+    }
+
+    @Test fun everySoundIsShortAndNeverClips() = all.forEach { (name, s) ->
+        assertTrue("$name is ${ms(s)} ms", ms(s) in 40..700)
+        assertTrue("$name peaks at ${peak(s)}", peak(s) in 3000..Sounds.PEAK)
+    }
+
+    @Test fun everySoundStartsAndEndsQuietly() = all.forEach { (name, s) ->
+        assertTrue("$name starts with a click", abs(s.first().toInt()) < 500)
+        assertTrue("$name ends with a click", abs(s.last().toInt()) < 500)
+    }
+
+    @Test fun theKerchunkFitsInsideThe80msBeforeSpeech() = assertTrue(ms(Sounds.kerchunk()) <= 80)
+
+    @Test fun theBuzzIsLowAndDouble() {
+        val s = Sounds.buzz()
+        assertTrue("low", share(s, Sounds.BUZZ_HZ, 0, 120) > 0.3)
+        assertTrue("first buzz", rms(s, 20, 120) > 2000)
+        assertTrue("a gap", rms(s, 160, 220) < 100)
+        assertTrue("second buzz", rms(s, 240, 340) > 2000)
+    }
+
+    @Test fun theBusyToneHasThreePulses() {
+        val s = Sounds.busy()
+        val on = (0 until ms(s) / 10).map { rms(s, it * 10, it * 10 + 10) > 1000 }
+        val pulses = on.zipWithNext().count { (a, b) -> !a && b } + if (on.first()) 1 else 0
+        assertEquals(3, pulses)
+    }
+
+    /** Walkie-talkie static, not a whistle: loud all through, with no pitch to it. */
+    @Test fun theChirpIsAShortBurstOfStatic() {
+        val s = Sounds.chirp()
+        assertTrue("short enough for the 200 ms capture mute: ${ms(s)} ms", ms(s) <= 100)
+        assertTrue("heard between the fades", (0 until 5).all { rms(s, 20 + it * 10, 30 + it * 10) > 400 })
+        // Static sounds much louder than a tone of the same level: keep it 12 dB under the roger beep.
+        val beep = rms(Sounds.roger(), 10, 90)
+        assertTrue("quiet: ${rms(s, 10, 90)} vs the beep's $beep", rms(s, 10, 90) < beep / 4)
+        // Static spreads across the low band; a whistle or a sweep sits at one pitch.
+        fun band(from: Int, to: Int) = (from until to step 50).map { share(s, it.toDouble(), 20, 80) }.average()
+        val low = listOf(band(300, 700), band(700, 1_200))
+        assertTrue("spread, no pitch: $low", low.max() < 4 * low.min())
+        // Muffled, not hissy: little of it up where the ear is sharpest.
+        assertTrue("muffled: ${band(2_500, 3_500)} vs ${band(400, 1_200)}", band(2_500, 3_500) < band(400, 1_200) / 8)
+        // Fades in and out, not a hard edge.
+        val middle = rms(s, 30, 60)
+        assertTrue("fades in", rms(s, 0, 5) < middle / 2)
+        assertTrue("fades out", rms(s, ms(s) - 8, ms(s)) < middle / 2)
+    }
+
+    @Test fun theRogerBeepIsATonePlusASquelchTail() {
+        val s = Sounds.roger()
+        assertTrue("the beep is the roger tone", share(s, Sounds.ROGER_HZ, 10, 90) > 0.5)
+        val tail = ms(s) - 80
+        assertTrue("the tail is noise, not the tone", share(s, Sounds.ROGER_HZ, tail, ms(s)) < 0.1)
+        assertTrue("the tail is heard", rms(s, tail, tail + 40) > 500)
+    }
+
+    @Test fun pcmBytesAreLittleEndian() {
+        val b = Sounds.toBytes(shortArrayOf(0x0102, -2))
+        assertEquals(listOf(0x02, 0x01, 0xfe, 0xff), b.map { it.toInt() and 0xff })
+    }
+}

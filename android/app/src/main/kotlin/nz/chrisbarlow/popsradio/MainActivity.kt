@@ -5,6 +5,8 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.media.MediaRecorder
+import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
@@ -17,17 +19,16 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * The R1 app skeleton (Hack Day plan, task 7): one big state word, an on-screen
- * talk button, and the side button (F9, from our Magisk remap), connected to the
- * channel service. No real audio yet: while talking it sends silent frames.
+ * The radio screen: one big state word, an on-screen talk button, and the side button
+ * (F9, from our Magisk remap), connected to the Channel service. It wires the
+ * microphone and playback into the Channel client through the audio seam.
  *
- * Name and channel can be set once over adb, and are remembered:
- *   adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es name "R1 A" --es channel family
+ * Name, channel and microphone source can be set once over adb, and are remembered:
+ *   adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es name "R1 A" --es channel family --es mic voice
  */
 class MainActivity : Activity(), ChannelClient.Events {
 
     private enum class State(val word: String, val colour: Int) {
-        CONNECTING("CONNECTING", Color.rgb(0x55, 0x55, 0x55)),
         NOT_CONNECTED("NOT CONNECTED", Color.rgb(0xC7, 0x7C, 0x02)),
         READY("READY", Color.rgb(0x4A, 0x4A, 0x4A)),
         ASKING("…", Color.rgb(0x6A, 0x6A, 0x6A)),
@@ -41,9 +42,11 @@ class MainActivity : Activity(), ChannelClient.Events {
     private lateinit var detail: TextView
     private lateinit var talk: Button
     private var client: ChannelClient? = null
+    private lateinit var cues: CuePlayer // the Talker's chirp, buzz and busy tone (#46)
 
     private var name = ""
     private var channel = ""
+    private var mic = DEFAULT_MIC
     private var you = 0
     private val members = mutableMapOf<Int, String>()
     private var talker: Int? = null
@@ -56,6 +59,12 @@ class MainActivity : Activity(), ChannelClient.Events {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyExtras(intent)
         buildUi()
+        cues = CuePlayer()
+    }
+
+    override fun onDestroy() {
+        cues.release()
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -63,35 +72,57 @@ class MainActivity : Activity(), ChannelClient.Events {
         if (applyExtras(intent)) restart()
     }
 
+    /**
+     * Keeps Wi-Fi out of power save while the radio screen is in front. Without it,
+     * after 20 s or so of quiet the R1's Wi-Fi sometimes held messages for about 5 s:
+     * `granted` came too late, and the service had already ended the Turn on silence.
+     */
+    private val wifiLock by lazy {
+        getSystemService(WifiManager::class.java)
+            .createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "popsradio:radio")
+            .apply { setReferenceCounted(false) }
+    }
+
     override fun onStart() {
         super.onStart()
+        wifiLock.acquire()
         restart()
     }
 
     override fun onStop() {
         client?.stop()
         client = null
+        wifiLock.release()
         super.onStop()
     }
 
     /** Reads name/channel extras, remembers them, and says whether anything changed. */
     private fun applyExtras(i: Intent): Boolean {
         val prefs = getSharedPreferences("radio", MODE_PRIVATE)
-        val before = name to channel
+        val before = Triple(name, channel, mic)
         i.getStringExtra("name")?.let { prefs.edit().putString("name", it).apply() }
         i.getStringExtra("channel")?.let { prefs.edit().putString("channel", it).apply() }
+        i.getStringExtra("mic")?.let { prefs.edit().putString("mic", it).apply() }
+        mic = prefs.getString("mic", null) ?: DEFAULT_MIC
         @SuppressLint("HardwareIds")
         val fallback = "R1-" + (Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: "0000").takeLast(4)
         name = prefs.getString("name", null) ?: fallback
         channel = prefs.getString("channel", null) ?: BuildConfig.DEFAULT_CHANNEL
-        return before != (name to channel)
+        return before != Triple(name, channel, mic)
     }
+
+    /** The microphone source: "voice" (VOICE_COMMUNICATION, the default) or "mic" (MIC). */
+    private var micIn: MicSource? = null
+
+    private fun micSource() =
+        if (mic == "mic") MicSource(MediaRecorder.AudioSource.MIC, "MIC")
+        else MicSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "VOICE_COMMUNICATION")
 
     private fun restart() {
         client?.stop()
         members.clear(); talker = null; you = 0
         // The audio seam: what this R1 sends, and where what it hears goes.
-        val source: FrameSource = SilentSource()
+        val source: FrameSource = micSource().also { micIn = it }
         val sink: FrameSink = SinkFanOut(PlaybackSink(), counter)
         // TEMPORARY(hack day): the shared test token, baked in from secrets.properties.
         client = ChannelClient(BuildConfig.SERVICE_URL, BuildConfig.TEST_TOKEN, channel, name, this, source, sink)
@@ -134,7 +165,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         root.addView(detail)
         root.addView(talk, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 170))
         setContentView(root)
-        show(State.CONNECTING)
+        show(State.NOT_CONNECTED, "Connecting…")
     }
 
     // The side button sends F9 (tools/r1/magisk-module-ptt). Ignore key repeats.
@@ -152,7 +183,11 @@ class MainActivity : Activity(), ChannelClient.Events {
         if (buttonDown) return
         buttonDown = true
         val c = client
-        if (c == null || !c.connected) { show(State.NOT_CONNECTED, "Press again once connected"); return }
+        if (c == null || !c.connected) {
+            cues.play(CuePlayer.Cue.BUZZ)
+            show(State.NOT_CONNECTED, "Press again once connected")
+            return
+        }
         show(State.ASKING)
         c.talkDown()
     }
@@ -179,7 +214,8 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     // ChannelClient.Events, all on the main thread.
 
-    override fun onConnecting() = show(State.CONNECTING)
+    // Amber NOT CONNECTED until joined, as protocol v0.1's table has it, with what it's doing below.
+    override fun onConnecting() = show(State.NOT_CONNECTED, "Connecting…")
 
     override fun onDisconnected(why: String) {
         you = 0; talker = null; members.clear()
@@ -198,12 +234,18 @@ class MainActivity : Activity(), ChannelClient.Events {
         refresh()
     }
 
+    // Only called while the button is still down: no chirp if it came up before granted.
     override fun onGranted() {
+        // The chirp plays through the speaker while the microphone captures: send silence
+        // for its 100 ms plus the speaker's and microphone's latency, so it isn't in the Turn.
+        micIn?.muteFor(CHIRP_MUTE_MS)
+        cues.play(CuePlayer.Cue.CHIRP)
         talker = you
         show(State.TALKING)
     }
 
     override fun onDenied(who: Int) {
+        cues.play(CuePlayer.Cue.BUSY)
         talker = who
         if (!buttonDown) return refresh()
         waiting = true // WAIT stays up until the button comes up or the Turn ends
@@ -237,5 +279,11 @@ class MainActivity : Activity(), ChannelClient.Events {
         talker == you -> show(State.TALKING)
         talker != null -> show(State.LISTENING)
         else -> show(State.READY)
+    }
+
+    companion object {
+        /** Which microphone source the R1 uses unless told otherwise (#44). */
+        const val DEFAULT_MIC = "voice"
+        const val CHIRP_MUTE_MS = 200L // the 100 ms chirp, and about 100 ms of speaker and microphone latency
     }
 }
