@@ -8,6 +8,9 @@ import android.graphics.Typeface
 import android.media.MediaRecorder
 import android.net.wifi.WifiManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.util.Log
@@ -88,9 +91,12 @@ class MainActivity : Activity(), ChannelClient.Events {
         super.onStart()
         wifiLock.acquire()
         restart()
+        wake()
+        ticker.post(tick)
     }
 
     override fun onStop() {
+        ticker.removeCallbacks(tick)
         client?.stop()
         client = null
         wifiLock.release()
@@ -179,6 +185,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     // [Wheel] counts events: a short turn of 4 to 6 events moves one Channel. Caught here,
     // before the views see them, so they never move focus around the screen.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        wake() // the side button and the wheel brighten a dimmed screen
         val dir = when (event.keyCode) {
             KeyEvent.KEYCODE_DPAD_DOWN -> +1
             KeyEvent.KEYCODE_DPAD_UP -> -1
@@ -189,6 +196,35 @@ class MainActivity : Activity(), ChannelClient.Events {
     }
 
     private val wheel = Wheel()
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        wake()
+        return super.dispatchTouchEvent(ev)
+    }
+
+    // Dim the screen after 30 s with nothing happening (#96): it has to stay on to stay
+    // connected (until #97), and the backlight is most of what that costs.
+    private val idleDim = IdleDim()
+    private val ticker = Handler(Looper.getMainLooper())
+    private var dimmed = false
+    private val tick = object : Runnable {
+        override fun run() { applyDim(); ticker.postDelayed(this, 1_000) }
+    }
+
+    private fun wake() {
+        idleDim.active(SystemClock.elapsedRealtime())
+        applyDim()
+    }
+
+    private fun applyDim() {
+        val dim = idleDim.dim(SystemClock.elapsedRealtime(), busy = buttonDown || talker != null)
+        if (dim == dimmed) return
+        dimmed = dim
+        window.attributes = window.attributes.apply {
+            screenBrightness = if (dim) DIM_BRIGHTNESS else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        }
+        Log.i(TAG, if (dim) "Screen dimmed" else "Screen bright")
+    }
 
     /** Leave this Channel and join the next one in [CHANNELS], and say which. */
     private fun changeChannel(by: Int) {
@@ -230,6 +266,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     }
 
     private fun show(state: State, extra: String? = null) {
+        wake() // every screen update comes from something happening
         val label = if (state == State.LISTENING) "${state.word}\n${members[talker] ?: "?"}" else state.word
         word.text = label
         root.setBackgroundColor(state.colour)
@@ -313,6 +350,8 @@ class MainActivity : Activity(), ChannelClient.Events {
     companion object {
         /** Which microphone source the R1 uses unless told otherwise (#44). */
         const val DEFAULT_MIC = "voice"
+        /** The dimmed screen's brightness, 0 to 1: the lowest that's still readable. */
+        const val DIM_BRIGHTNESS = 0.01f
         const val CHIRP_MUTE_MS = 360L // the 100 ms chirp, about 240 ms of R1 speaker latency (measured, #90), and a margin
 
         /** The Channels the wheel moves through (#57), in order. */
