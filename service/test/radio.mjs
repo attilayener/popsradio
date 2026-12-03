@@ -117,6 +117,8 @@ export function radio(channel, name, { base = BASE, token = TOKEN, keep = true }
     }
     return null;
   };
-  r.close = () => new Promise((ok) => (ws.readyState === 3 ? ok() : (ws.addEventListener("close", ok), ws.close())));
+  // Close with 1000, as the R1 does: a close with no code reaches the service as
+  // 1005, which it can't echo back, so the close would wait 10 s and end in 1006.
+  r.close = () => new Promise((ok) => (ws.readyState === 3 ? ok() : (ws.addEventListener("close", ok), ws.close(1000, "bye"))));
   return r;
 }
