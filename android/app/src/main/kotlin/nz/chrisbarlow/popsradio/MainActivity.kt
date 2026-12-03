@@ -61,10 +61,16 @@ class MainActivity : Activity(), ChannelClient.Events {
     private var channel = ""
     private var mic = DEFAULT_MIC
     private var you = 0
-    private val members = mutableMapOf<Int, String>()
+    /** The Members on the Channel now, and the Talker, for the strip and the who's-on panel (#126). */
+    private val whosOn = WhosOn(PANEL_MS)
+    private lateinit var panel: TextView // who's on, over the middle of the screen when the strip is tapped
+    /** The touch going on now began on a dimmed screen: it only brightens it (#111's rule for taps). */
+    private var wakeTouch = false
     /** The last name each sender id had on this Channel, kept after they leave, for a late Transcript. */
     private val known = mutableMapOf<Int, String>()
-    private var talker: Int? = null
+    private var talker: Int?
+        get() = whosOn.talker
+        set(v) { whosOn.talker = v }
     private var buttonDown = false
     private var waiting = false // denied, with the button still down
     private var lastReason = ""
@@ -139,7 +145,7 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     private fun restart() {
         client?.stop()
-        members.clear(); known.clear(); talker = null; you = 0
+        whosOn.clear(); known.clear(); you = 0
         setTranscript(null) // the last Channel's words don't belong on this one
         // The audio seam: what this R1 sends, and where what it hears goes.
         val source: FrameSource = micSource().also { micIn = it }
@@ -164,6 +170,26 @@ class MainActivity : Activity(), ChannelClient.Events {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             setTextColor(faint)
+            setPadding(0, 12, 0, 12) // a taller target for a thumb
+            // Tap to see who's on (#126); tap again, or wait 5 s, to close it.
+            setOnClickListener {
+                if (wakeTouch) return@setOnClickListener
+                val now = SystemClock.elapsedRealtime()
+                if (whosOn.isOpen(now)) whosOn.close() else whosOn.open(now)
+                showPanel()
+                ticker.removeCallbacks(closePanel)
+                ticker.postDelayed(closePanel, PANEL_MS) // on the dot, not at the next tick
+            }
+        }
+        panel = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(0x10, 0x10, 0x10)) // opaque: the state word mustn't show through
+            gravity = Gravity.START or Gravity.TOP
+            setPadding(16, 8, 16, 8)
+            // Up to ten Members (the service's limit) shrink to fit the space.
+            setAutoSizeTextTypeUniformWithConfiguration(12, 20, 1, TypedValue.COMPLEX_UNIT_SP)
+            visibility = View.GONE
+            setOnClickListener { whosOn.close(); showPanel() }
         }
         transcriptsOn = getSharedPreferences("radio", MODE_PRIVATE).getBoolean("transcripts", true)
         // Up in the top strip, away from the talk button, so a thumb sliding off it can't hit it.
@@ -239,11 +265,21 @@ class MainActivity : Activity(), ChannelClient.Events {
         val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
         val full = LinearLayout.LayoutParams.MATCH_PARENT
         root.addView(top, LinearLayout.LayoutParams(full, wrap))
-        // Autosize needs a fixed height: one line of 40sp.
-        root.addView(word, LinearLayout.LayoutParams(full, TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 52f, resources.displayMetrics).toInt()))
-        root.addView(talkerLine, LinearLayout.LayoutParams(full, wrap))
-        root.addView(note, LinearLayout.LayoutParams(full, wrap))
-        root.addView(transcriptBox, LinearLayout.LayoutParams(full, 0, 1f))
+        // Everything between the strip and the talk button, with the who's-on panel over it:
+        // the Transcript's space alone holds only a line or two (#126).
+        val middle = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            // Autosize needs a fixed height: one line of 40sp.
+            addView(word, LinearLayout.LayoutParams(full, TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 52f, resources.displayMetrics).toInt()))
+            addView(talkerLine, LinearLayout.LayoutParams(full, wrap))
+            addView(note, LinearLayout.LayoutParams(full, wrap))
+            addView(transcriptBox, LinearLayout.LayoutParams(full, 0, 1f))
+        }
+        val centre = FrameLayout(this).apply {
+            addView(middle, FrameLayout.LayoutParams(full, full))
+            addView(panel, FrameLayout.LayoutParams(full, full))
+        }
+        root.addView(centre, LinearLayout.LayoutParams(full, 0, 1f))
         root.addView(talk, LinearLayout.LayoutParams(full, TALK_HEIGHT_PX))
         setContentView(root)
         show(State.NOT_CONNECTED, "Connecting…")
@@ -300,6 +336,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) wakeTouch = dimmed
         wake()
         return super.dispatchTouchEvent(ev)
     }
@@ -310,7 +347,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     private val ticker = Handler(Looper.getMainLooper())
     private var dimmed = false
     private val tick = object : Runnable {
-        override fun run() { applyDim(); ticker.postDelayed(this, 1_000) }
+        override fun run() { applyDim(); showPanel(); ticker.postDelayed(this, 1_000) }
     }
 
     private fun wake() {
@@ -375,7 +412,8 @@ class MainActivity : Activity(), ChannelClient.Events {
         val who = if (state == State.LISTENING || state == State.WAIT) talker?.let { known[it] ?: "Someone" } else null
         talkerLine.text = who ?: ""
         talkerLine.visibility = if (who != null) View.VISIBLE else View.GONE
-        strip.text = if (members.isEmpty()) "#$channel" else "#$channel · ${members.size} on"
+        strip.text = if (whosOn.count == 0) "#$channel" else "#$channel · ${whosOn.count} on"
+        showPanel()
         note.text = extra ?: ""
         note.visibility = if (extra != null) View.VISIBLE else View.GONE
     }
@@ -386,20 +424,20 @@ class MainActivity : Activity(), ChannelClient.Events {
     override fun onConnecting() = show(State.NOT_CONNECTED, "Connecting…")
 
     override fun onDisconnected(why: String) {
-        you = 0; talker = null; members.clear()
+        you = 0; whosOn.clear()
         show(State.NOT_CONNECTED, why)
     }
 
     override fun onJoined(you: Int, members: Map<Int, String>, talking: Int?) {
         this.you = you
-        this.members.clear(); this.members.putAll(members)
+        whosOn.joined(you, members, talking)
         known.putAll(members)
-        talker = talking
         if (talking != null) show(State.LISTENING) else show(State.READY)
     }
 
     override fun onMember(id: Int, name: String, present: Boolean) {
-        if (present) { members[id] = name; known[id] = name } else members.remove(id)
+        whosOn.member(id, name, present)
+        if (present) known[id] = name
         refresh()
     }
 
@@ -444,6 +482,17 @@ class MainActivity : Activity(), ChannelClient.Events {
         }
     }
 
+    private val closePanel = Runnable { showPanel() }
+
+    /** The who's-on panel, open or not, with who's on now. Called on every change and each second. */
+    private fun showPanel() {
+        val open = whosOn.isOpen(SystemClock.elapsedRealtime())
+        panel.visibility = if (open) View.VISIBLE else View.GONE
+        if (!open) return
+        val lines = whosOn.lines()
+        panel.text = if (lines.isEmpty()) "Not on #$channel yet" else lines.joinToString("\n")
+    }
+
     private fun refresh() = when {
         waiting -> show(State.WAIT)
         talker == you -> show(State.TALKING)
@@ -458,6 +507,8 @@ class MainActivity : Activity(), ChannelClient.Events {
         const val DIM_BRIGHTNESS = 0.01f
         /** The talk button's height: big enough for a thumb, small enough to leave the Transcript room. */
         const val TALK_HEIGHT_PX = 112
+        /** How long the who's-on panel stays open (#126). */
+        const val PANEL_MS = 5_000L
         const val CHIRP_MUTE_MS = 360L // the 100 ms chirp, about 240 ms of R1 speaker latency (measured, #90), and a margin
 
         /** The Channels the wheel moves through (#57), in order. */
