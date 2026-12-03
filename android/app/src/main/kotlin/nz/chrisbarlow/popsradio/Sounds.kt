@@ -18,6 +18,9 @@ import kotlin.random.Random
  * | `denied`                             | [busy]                      |
  * | First Frame of someone else's Turn   | [kerchunk], then speech     |
  * | `end` of someone else's Turn         | [roger] (beep, squelch tail)|
+ *
+ * Not in the protocol's table: [tick], played when the wheel changes Channel (#57),
+ * because the R1's wheel turns smoothly with nothing to feel.
  */
 object Sounds {
     const val RATE = 16_000
@@ -98,6 +101,18 @@ object Sounds {
         return join(beep, silence(20), tail)
     }
 
+    /**
+     * Tick: a mechanical click for each Channel the wheel moves, like a detent. A burst
+     * of noise that's over in about 3 ms, so it has no pitch, padded to 40 ms.
+     */
+    fun tick(): ShortArray {
+        val rnd = Random(3)
+        return render(DoubleArray(samples(40)) { i ->
+            val t = i.toDouble() / RATE
+            (rnd.nextDouble() * 2 - 1) * exp(-t / 0.0008)
+        }, fadeMs = 0.25)
+    }
+
     /** Samples as signed 16-bit little-endian bytes, for an AudioTrack or a Frame. */
     fun toBytes(s: ShortArray): ByteArray = PreRollBuffer.toLittleEndian(s, s.size)
 
@@ -113,8 +128,8 @@ object Sounds {
     }
 
     /** -1..1 to 16-bit, with short raised-cosine fades so nothing clicks. */
-    private fun render(x: DoubleArray): ShortArray {
-        val fade = samples(FADE_MS)
+    private fun render(x: DoubleArray, fadeMs: Double = FADE_MS.toDouble()): ShortArray {
+        val fade = (RATE * fadeMs / 1000).toInt()
         return ShortArray(x.size) { i ->
             val edge = minOf(i, x.size - 1 - i)
             val gain = if (edge >= fade) 1.0 else 0.5 - 0.5 * cos(PI * edge / fade)

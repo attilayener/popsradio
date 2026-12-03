@@ -12,7 +12,7 @@ import kotlin.math.sqrt
 class SoundsTest {
     private val all = mapOf(
         "chirp" to Sounds.chirp(), "buzz" to Sounds.buzz(), "busy" to Sounds.busy(),
-        "kerchunk" to Sounds.kerchunk(), "roger" to Sounds.roger(),
+        "kerchunk" to Sounds.kerchunk(), "roger" to Sounds.roger(), "tick" to Sounds.tick(),
     )
 
     private fun ms(s: ShortArray) = s.size * 1000 / Sounds.RATE
@@ -88,6 +88,15 @@ class SoundsTest {
         val tail = ms(s) - 80
         assertTrue("the tail is noise, not the tone", share(s, Sounds.ROGER_HZ, tail, ms(s)) < 0.1)
         assertTrue("the tail is heard", rms(s, tail, tail + 40) > 500)
+    }
+
+    @Test fun theTickIsAClickNotABeep() {
+        val s = Sounds.tick()
+        assertTrue("short: ${ms(s)} ms", ms(s) <= 50)
+        assertTrue("all over in a few ms", rms(s, 8, ms(s)) < rms(s, 0, 4) / 20)
+        // A beep puts its power in one pitch; a click spreads it across many.
+        for (f in listOf(500.0, 1_000.0, 2_000.0, 2_500.0, 3_000.0, 4_000.0))
+            assertTrue("no pitch at $f Hz", share(s, f, 0, 8) < 0.3)
     }
 
     @Test fun pcmBytesAreLittleEndian() {

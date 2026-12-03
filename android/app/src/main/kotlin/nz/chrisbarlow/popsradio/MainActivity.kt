@@ -10,6 +10,7 @@ import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
+import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -174,6 +175,34 @@ class MainActivity : Activity(), ChannelClient.Events {
         return super.onKeyDown(keyCode, event)
     }
 
+    // The wheel (#57): DPAD up and down. It turns smoothly, with no clicks to feel, so
+    // [Wheel] counts events: a short turn of 4 to 6 events moves one Channel. Caught here,
+    // before the views see them, so they never move focus around the screen.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val dir = when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_DOWN -> +1
+            KeyEvent.KEYCODE_DPAD_UP -> -1
+            else -> return super.dispatchKeyEvent(event)
+        }
+        if (event.action == KeyEvent.ACTION_DOWN) wheel.step(dir, event.eventTime)?.let { changeChannel(it) }
+        return true
+    }
+
+    private val wheel = Wheel()
+
+    /** Leave this Channel and join the next one in [CHANNELS], and say which. */
+    private fun changeChannel(by: Int) {
+        if (buttonDown) return // not while talking
+        val to = Wheel.next(CHANNELS, channel, by)
+        if (to == channel) return
+        Log.i(TAG, "Wheel: #$channel -> #$to")
+        cues.play(CuePlayer.Cue.TICK) // the wheel has nothing to feel, so each move is heard
+        channel = to
+        getSharedPreferences("radio", MODE_PRIVATE).edit().putString("channel", to).apply()
+        restart()
+        show(State.NOT_CONNECTED, "Channel #$to")
+    }
+
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_F9) { released(); return true }
         return super.onKeyUp(keyCode, event)
@@ -285,5 +314,10 @@ class MainActivity : Activity(), ChannelClient.Events {
         /** Which microphone source the R1 uses unless told otherwise (#44). */
         const val DEFAULT_MIC = "voice"
         const val CHIRP_MUTE_MS = 200L // the 100 ms chirp, and about 100 ms of speaker and microphone latency
+
+        /** The Channels the wheel moves through (#57), in order. */
+        val CHANNELS = listOf("family", "test")
+
+        const val TAG = "PopsRadio"
     }
 }
