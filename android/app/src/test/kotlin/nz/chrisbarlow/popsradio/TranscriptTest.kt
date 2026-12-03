@@ -36,4 +36,35 @@ class TranscriptTest {
         assertEquals("Pop", Transcript(1, 0, "Hi").name(mapOf(1 to "Pop")))
         assertEquals("Someone", Transcript(9, 0, "Hi").name(mapOf(1 to "Pop")))
     }
+
+    // #120: each Transcript carries its Talker's name at the time, and when the Turn ended.
+
+    @Test fun theNameAndTimeAreRead() =
+        assertEquals(Transcript(1, 12, "Dinner's at six", "Pop", 1764792000000),
+            read("""{"t":"transcript","who":1,"name":"Pop","spurt":12,"text":"Dinner's at six","at":1764792000000}"""))
+
+    @Test fun itsOwnNameWinsOverTheIdsName() =
+        assertEquals("Pop", Transcript(1, 0, "Hi", name = "Pop").name(mapOf(1 to "Nana")))
+
+    @Test fun anEmptyNameFallsBackToTheIdsName() =
+        assertEquals("Nana", read("""{"t":"transcript","who":1,"name":"","spurt":0,"text":"Hi","at":5}""")!!.name(mapOf(1 to "Nana")))
+
+    @Test fun aNullNameOrTimeIsNone() =
+        assertEquals(Transcript(1, 0, "Hi"), read("""{"t":"transcript","who":1,"name":null,"spurt":0,"text":"Hi","at":null}"""))
+
+    private fun readList(s: String) = Transcript.list(JSONObject(s))
+
+    @Test fun theJoinListIsReadOldestFirst() = assertEquals(
+        listOf(Transcript(1, 3, "Hello", "Pop", 100), Transcript(2, 0, "Yes", "Nana", 200)),
+        readList("""{"t":"transcripts","list":[
+            {"who":1,"name":"Pop","spurt":3,"text":"Hello","at":100},
+            {"who":2,"name":"Nana","spurt":0,"text":" Yes ","at":200}]}"""))
+
+    @Test fun anEmptyJoinListIsEmpty() = assertEquals(emptyList<Transcript>(), readList("""{"t":"transcripts","list":[]}"""))
+
+    @Test fun aBrokenEntryInTheJoinListIsSkipped() = assertEquals(
+        listOf(Transcript(2, 0, "Yes", "Nana", 200)),
+        readList("""{"t":"transcripts","list":[{"who":1,"spurt":3},null,7,{"who":2,"name":"Nana","spurt":0,"text":"Yes","at":200}]}"""))
+
+    @Test fun anotherMessageIsNotAJoinList() = assertNull(readList("""{"t":"transcript","who":1,"spurt":1,"text":"x"}"""))
 }

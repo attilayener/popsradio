@@ -16,6 +16,8 @@ import android.provider.Settings
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import android.util.TypedValue
 import android.view.Gravity
@@ -29,6 +31,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import java.time.LocalDate
 
 /**
  * The radio screen: one big state word, an on-screen talk button, and the side button
@@ -334,11 +337,13 @@ class MainActivity : Activity(), ChannelClient.Events {
     // Transcripts (#99, docs/protocol.md "Transcripts"): ChannelClient sends each of our own
     // Turns to /transcribe, unless the Channel is Private (#124), and the service sends every
     // Turn's words, ours included, to the whole Channel. They show under the state, newest at
-    // the top, and a finger scrolls back through the last 20 (#116). There's no show/hide: the
-    // Channel's Transcribe / Private switch is the only control.
+    // the top, and a finger scrolls back through the last 20 (#116). On each join the service
+    // sends the Channel's recent ones, so Pop sees what he missed (#120). There's no show/hide:
+    // the Channel's Transcribe / Private switch is the only control.
     private val transcripts = TranscriptList()
     private lateinit var transcriptScroll: ScrollView
     private lateinit var transcriptRows: LinearLayout
+    private var drawnOn: LocalDate? = null // the day the times were drawn for: "7:51" turns into "Yesterday 7:51"
     private lateinit var modeChip: TextView
     private var chipShows: Boolean? = null // the mode the chip was last drawn for
     private lateinit var modeLine: TextView
@@ -351,6 +356,15 @@ class MainActivity : Activity(), ChannelClient.Events {
         if (transcriptScroll.scrollY > 0) Log.i(TAG, "Transcripts: back to the top from ${transcriptScroll.scrollY} px")
         transcriptScroll.post { transcriptScroll.smoothScrollTo(0, 0) }
         wake()
+    }
+
+    // Straight after each join, a rejoin after a drop included: what the R1 shows is replaced,
+    // so nothing shows twice (#120). It isn't news, so the screen isn't woken for it.
+    override fun onTranscripts(list: List<Transcript>) {
+        Log.i(TAG, "Transcripts on join: ${list.size}")
+        transcripts.replace(list)
+        showTranscripts()
+        transcriptScroll.post { transcriptScroll.scrollTo(0, 0) }
     }
 
     // Private (#124, docs/protocol.md "Private"): someone flipped the Channel's mode. Say who
@@ -398,14 +412,27 @@ class MainActivity : Activity(), ChannelClient.Events {
     /** Draws the list again: at most 20 short rows, so it's cheap. GONE when there's nothing to show. */
     private fun showTranscripts() {
         transcriptRows.removeAllViews()
+        drawnOn = LocalDate.now()
         transcripts.items.forEachIndexed { i, t -> transcriptRows.addView(transcriptRow(t, newest = i == 0)) }
         transcriptScroll.visibility = if (transcripts.items.isEmpty()) View.GONE else View.VISIBLE
     }
 
-    /** One Transcript as "<b>Pop:</b> Dinner's at six", in full. The newest is larger and brighter. */
+    /**
+     * One Transcript as "7:51 <b>Pop:</b> Dinner's at six", in full, the time small and faint
+     * (#120). The newest is larger and brighter.
+     */
     private fun transcriptRow(t: Transcript, newest: Boolean) = TextView(this).apply {
-        text = SpannableStringBuilder(t.line(known)).apply {
-            setSpan(StyleSpan(Typeface.BOLD), 0, t.name(known).length + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        text = SpannableStringBuilder().apply {
+            t.at?.let { at ->
+                val time = SaidAt.label(at, System.currentTimeMillis())
+                append(time)
+                setSpan(RelativeSizeSpan(0.8f), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(ForegroundColorSpan(Color.argb(0xAA, 0xFF, 0xFF, 0xFF)), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                append("  ")
+            }
+            val from = length
+            append(t.line(known))
+            setSpan(StyleSpan(Typeface.BOLD), from, from + t.name(known).length + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         textSize = if (newest) 20f else 16f
         setTextColor(if (newest) Color.WHITE else Color.argb(0xCC, 0xFF, 0xFF, 0xFF))
@@ -424,7 +451,11 @@ class MainActivity : Activity(), ChannelClient.Events {
     private val ticker = Handler(Looper.getMainLooper())
     private var dimmed = false
     private val tick = object : Runnable {
-        override fun run() { applyDim(); showPanel(); showMode(); ticker.postDelayed(this, 1_000) }
+        override fun run() {
+            applyDim(); showPanel(); showMode()
+            if (drawnOn != LocalDate.now()) showTranscripts() // past midnight: "Yesterday 7:51"
+            ticker.postDelayed(this, 1_000)
+        }
     }
 
     private fun wake() {

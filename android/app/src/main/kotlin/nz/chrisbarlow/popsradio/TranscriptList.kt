@@ -28,6 +28,15 @@ class TranscriptList {
         while (list.size > MAX) list.removeLast()
     }
 
+    /**
+     * The Channel's recent Transcripts, [oldestFirst], as the service sends them on each join
+     * (#120). They replace the list, so a rejoin after a drop shows no Transcript twice.
+     */
+    fun replace(oldestFirst: List<Transcript>) {
+        list.clear()
+        oldestFirst.forEach(::add)
+    }
+
     companion object {
         const val MAX = 20
     }
