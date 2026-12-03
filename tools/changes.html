@@ -46,6 +46,7 @@
   .chip { font: 11px system-ui, sans-serif; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--line); }
   .chip.open { border-color: var(--b); color: var(--b); } .chip.new { border-color: var(--new); background: var(--new); color: #fff; }
   .none { color: var(--quiet); font-style: italic; }
+  .notice { margin: 0 0 18px; padding: 10px 14px; border-radius: 8px; background: var(--behind); border: 1px solid var(--line); font-size: .875rem; }
   .msg { max-width: 34rem; margin: 18vh auto; text-align: center; color: var(--quiet); }
 
   /* The rail: one tick per day with work, older days toward the top. */
@@ -143,6 +144,15 @@ async function gh(path) {
 async function load(fresh) {
   const kept = JSON.parse(localStorage.getItem('changes2:' + REPO) || 'null');
   if (!fresh && kept && Date.now() - kept.at < 5 * 60e3) return kept.items;
+  try { notice = ''; return await read(); }
+  catch (e) { // GitHub said no: show the last read, however old, and say so
+    if (!kept) throw e;
+    notice = `${e.message} Showing what was read at ${new Date(kept.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`;
+    return kept.items;
+  }
+}
+let notice = '';
+async function read() {
   let items = [];
   for (let page = 1; page <= 4; page++) { // ponytail: the newest 400 issues and pull requests; page further if the repo outgrows that
     const got = await gh(`/issues?state=all&per_page=100&sort=updated&page=${page}`);
@@ -182,7 +192,7 @@ function draw(from) {
   if (!days.length) { $('sheet').innerHTML = '<p class="msg">No pull requests yet.</p>'; return; }
   const key = days[cur], list = byDay.get(key);
   const people = [...PEOPLE, ...[...new Set(list.map(c => c.login))].filter(l => !PEOPLE.some(p => p.login === l)).map(who)];
-  $('sheet').innerHTML = `<h2>${esc(dayName(key))} <span>· ${list.length} change${list.length === 1 ? '' : 's'}</span></h2><div class="people">` + people.map(p => {
+  $('sheet').innerHTML = (notice ? `<p class="notice" role="status">${esc(notice)}</p>` : '') + `<h2>${esc(dayName(key))} <span>· ${list.length} change${list.length === 1 ? '' : 's'}</span></h2><div class="people">` + people.map(p => {
     const mine = list.filter(c => c.login === p.login), areas = [...new Set(mine.map(c => c.area))];
     return `<section style="--who:${p.colour}"><h3>${esc(p.name)}</h3><div class="tally">${mine.length ? `${mine.filter(c => c.merged).length} merged${mine.some(c => !c.merged) ? `, ${mine.filter(c => !c.merged).length} in progress` : ''}` : 'Nothing on this day'}</div>` +
       (mine.length ? areas.map(a => `<h4>${esc(a)}</h4><div class="cards">` + mine.filter(c => c.area === a).sort((x, y) => x.when < y.when ? -1 : 1).map(c =>
