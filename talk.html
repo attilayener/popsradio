@@ -24,16 +24,19 @@
   </form>
 
   <section id="radio" hidden>
+    <header id="strip">
+      <span id="where"></span>
+      <label class="switch"><input type="checkbox" id="show-transcripts" autocomplete="off" checked> Transcripts</label>
+      <button id="change" type="button">change</button>
+    </header>
     <div id="face">
       <div id="word">CONNECTING</div>
       <div id="who"></div>
       <div id="detail"></div>
     </div>
     <ul id="members" aria-label="Members"></ul>
+    <ol id="transcripts" aria-label="Transcripts" aria-live="polite"></ol>
     <button id="talk" type="button">HOLD TO TALK</button>
-    <p class="small"><span id="where"></span> · <a href="#" id="change">change</a></p>
-    <label class="switch"><input type="checkbox" id="show-transcripts" autocomplete="off"> Show Transcripts</label>
-    <ol id="transcripts" aria-label="Transcripts" hidden></ol>
   </section>
 </main>
 </body>

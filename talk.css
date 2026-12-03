@@ -21,13 +21,24 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 #setup input { font: inherit; padding: 0.7rem; border-radius: 0.5rem; border: 1px solid #555; background: #2a2a2a; color: #fff; }
 #setup button { font: inherit; font-weight: 700; font-size: 1.3rem; padding: 0.9rem; border: 0; border-radius: 0.8rem; background: #e86a1c; color: #fff; cursor: pointer; }
 
-#radio { display: flex; flex-direction: column; flex: 1; gap: 0.8rem; }
-#face {
-  flex: 1; min-height: 14rem; border-radius: 1.2rem; background: var(--connecting);
-  display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 1rem;
+/* Phones: the strip, the face, the Members, the Transcripts, then the talk button,
+   which sticks to the bottom so it never scrolls away. */
+#radio {
+  display: grid; flex: 1; gap: 0.8rem; align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "strip" "face" "members" "log" "talk";
+  grid-template-rows: auto auto auto 1fr auto;
 }
-#word { font-size: clamp(2.4rem, 11vw, 4rem); font-weight: 800; letter-spacing: 0.02em; }
-#who { font-size: 1.8rem; font-weight: 700; min-height: 1.2em; }
+#strip { grid-area: strip; display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; font-size: 0.9rem; }
+#where { flex: 1; min-width: 0; opacity: 0.8; overflow-wrap: anywhere; }
+#strip .switch, #change { min-height: 44px; min-width: 44px; }
+#change { font: inherit; background: none; border: 0; color: #fff; opacity: 0.8; text-decoration: underline; cursor: pointer; padding: 0 0.25rem; }
+#face {
+  grid-area: face; min-height: 10rem; border-radius: 1.2rem; background: var(--connecting);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0.75rem;
+}
+#word { font-size: 3rem; font-weight: 800; letter-spacing: 0.02em; line-height: 1.1; }
+#who { font-size: 2.2rem; font-weight: 700; min-height: 1.2em; }
 #detail { opacity: 0.85; min-height: 1.3em; }
 #face[data-state="NOT CONNECTED"] { background: var(--not-connected); }
 #face[data-state="READY"] { background: var(--ready); }
@@ -36,12 +47,13 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 #face[data-state="WAIT"] { background: var(--wait); }
 #face[data-state="LISTENING"] { background: var(--listening); }
 
-#members { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.4rem; }
+#members { grid-area: members; list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.4rem; }
 #members li { background: #333; border-radius: 99rem; padding: 0.25rem 0.75rem; }
 #members li.you { outline: 2px solid #e86a1c; }
 #members li.talking { background: var(--listening); }
 
 #talk {
+  grid-area: talk; position: sticky; bottom: 1rem; box-shadow: 0 0 0 1rem #1c1c1c;
   font: inherit; font-size: 1.6rem; font-weight: 800; min-height: 7rem; border: 0; border-radius: 1.2rem;
   background: #e86a1c; color: #fff; cursor: pointer;
   touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
@@ -49,10 +61,29 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 #talk.down { background: #b94f0f; transform: scale(0.98); }
 .switch { display: flex; gap: 0.5rem; align-items: center; justify-content: center; font-weight: 600; cursor: pointer; }
 .switch input { width: 1.2rem; height: 1.2rem; accent-color: #e86a1c; }
-#transcripts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column-reverse; gap: 0.5rem; }
+/* The Transcript log: newest first and large, older ones smaller. */
+#transcripts { grid-area: log; list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
 #transcripts[hidden] { display: none; }
+#transcripts:empty::before { content: "Transcripts show here"; opacity: 0.5; font-size: 0.9rem; }
 #transcripts li { background: #2a2a2a; border-radius: 0.6rem; padding: 0.5rem 0.75rem; }
-#transcripts .who { display: block; font-weight: 700; color: #8fd694; font-size: 0.85rem; }
-#transcripts .pending { opacity: 0.6; font-style: italic; }
+#transcripts .head { display: flex; justify-content: space-between; gap: 0.5rem; font-size: 0.85rem; }
+#transcripts .who { font-weight: 700; color: #8fd694; }
+#transcripts li.you .who { color: #f0a46e; }
+#transcripts .ago { opacity: 0.6; white-space: nowrap; }
+#transcripts .said { font-size: 1rem; overflow-wrap: anywhere; }
+#transcripts li:first-child .said { font-size: 1.25rem; }
+
+/* Wide screens: the radio on the left, the Transcript log at full height on the right. */
+@media (min-width: 56rem) {
+  main:has(#radio:not([hidden])) { max-width: 72rem; height: 100dvh; }
+  #radio {
+    grid-template-columns: minmax(0, 32rem) minmax(0, 1fr); column-gap: 1.5rem;
+    grid-template-areas: "strip log" "face log" "members log" ". log" "talk log";
+    grid-template-rows: auto auto auto 1fr auto; min-height: 0;
+  }
+  #radio.no-log { grid-template-columns: minmax(0, 32rem); justify-content: center; grid-template-areas: "strip" "face" "members" "." "talk"; }
+  #transcripts { overflow-y: auto; min-height: 0; }
+  #talk { position: static; box-shadow: none; }
+}
 .small { font-size: 0.85rem; opacity: 0.75; text-align: center; margin: 0; }
 .small a { color: inherit; }
