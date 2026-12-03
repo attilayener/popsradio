@@ -24,6 +24,21 @@ class PreRollBufferTest {
         assertEquals(10, b.dropped)
     }
 
+    @Test fun onceDrainedTheTurnIsLiveAndNothingIsDropped() {
+        b.add(f(0)); b.drain() // granted: the Pre-roll went out
+        for (i in 1..60) b.add(f(i)) // the main thread fell behind
+        val got = tags(b.drain())
+        assertEquals(60, got.size) // every live Frame goes out: a dropped one would leave no seq gap
+        assertEquals(0, b.dropped)
+    }
+
+    @Test fun discardStartsTheNextPressWithTheCapAgain() {
+        b.drain()
+        b.discard()
+        for (i in 1..60) b.add(f(i))
+        assertEquals(50, b.drain().size)
+    }
+
     @Test fun discardThrowsEverythingAway() {
         b.add(f(1)); b.add(f(2))
         b.discard()
