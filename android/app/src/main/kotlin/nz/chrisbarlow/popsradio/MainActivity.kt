@@ -19,6 +19,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -130,7 +131,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         members.clear(); talker = null; you = 0
         // The audio seam: what this R1 sends, and where what it hears goes.
         val source: FrameSource = micSource().also { micIn = it }
-        val sink: FrameSink = SinkFanOut(PlaybackSink(), counter)
+        val sink: FrameSink = SinkFanOut(PlaybackSink(), counter, TurnCollector(::heardTurn))
         // TEMPORARY(hack day): the shared test token, baked in from secrets.properties.
         client = ChannelClient(BuildConfig.SERVICE_URL, BuildConfig.TEST_TOKEN, channel, name, this, source, sink)
             .also { it.start() }
@@ -157,6 +158,26 @@ class MainActivity : Activity(), ChannelClient.Events {
             gravity = Gravity.CENTER
             setPadding(0, 8, 0, 16)
         }
+        transcript = TextView(this).apply {
+            textSize = 16f
+            maxLines = 4
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 12)
+        }
+        transcriptsOn = getSharedPreferences("radio", MODE_PRIVATE).getBoolean("transcripts", true)
+        transcriptsBox = CheckBox(this).apply {
+            text = "Transcripts"
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            isChecked = transcriptsOn
+            setOnCheckedChangeListener { _, on ->
+                transcriptsOn = on
+                getSharedPreferences("radio", MODE_PRIVATE).edit().putBoolean("transcripts", on).apply()
+                if (!on) transcript.text = ""
+                Log.i(TAG, "Transcripts ${if (on) "on" else "off"}")
+            }
+        }
         talk = Button(this).apply {
             text = "HOLD TO TALK"
             textSize = 22f
@@ -170,6 +191,8 @@ class MainActivity : Activity(), ChannelClient.Events {
         }
         root.addView(word, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(detail)
+        root.addView(transcript)
+        root.addView(transcriptsBox)
         root.addView(talk, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 170))
         setContentView(root)
         show(State.NOT_CONNECTED, "Connecting…")
@@ -196,6 +219,36 @@ class MainActivity : Activity(), ChannelClient.Events {
     }
 
     private val wheel = Wheel()
+
+    // Transcripts (#99): each heard Turn goes to /transcribe when it ends, and its words
+    // show under the state until the next one. On by default (Chris, 4 December); the
+    // toggle is remembered. Only heard Turns: the service never sends a Talker their own.
+    private lateinit var transcript: TextView
+    private lateinit var transcriptsBox: CheckBox
+    @Volatile private var transcriptsOn = true
+    private val transcribeUrl by lazy {
+        // TEMPORARY(hack day): the shared test token, baked in from secrets.properties.
+        Transcriber.url(BuildConfig.SERVICE_URL, BuildConfig.TEST_TOKEN)
+    }
+
+    /** A heard Turn ended (on the network thread). */
+    private fun heardTurn(turn: TurnCollector.Turn) {
+        if (!transcriptsOn) return
+        runOnUiThread {
+            val who = members[turn.sender] ?: "Someone"
+            transcript.text = "$who: …"
+            Thread {
+                val said = try {
+                    Transcriber.post(transcribeUrl, turn.wav).ifEmpty { "(nothing heard)" }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Transcript failed: ${e.message}")
+                    "(no Transcript)"
+                }
+                Log.i(TAG, "Transcript of ${"%.1f".format(turn.seconds)} s from $who: $said")
+                runOnUiThread { if (transcriptsOn) { transcript.text = "$who: $said"; wake() } }
+            }.start()
+        }
+    }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         wake()
