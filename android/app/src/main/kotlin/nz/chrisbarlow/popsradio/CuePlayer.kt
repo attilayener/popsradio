@@ -8,19 +8,22 @@ import android.util.Log
 /**
  * Plays the Talker's own cues (#46): the squelch chirp on `granted`, the low double
  * buzz when the button goes down with no connection, and the busy tone on `denied`.
- * Also the tick when the wheel changes Channel (#57).
+ * Also the tick when the wheel changes Channel (#57), and the two-note chime when the
+ * Channel's Transcribe / Private mode changes (#124).
  * Each is a ready-made static AudioTrack on the media stream (the same pinned volume as
  * playback), so it starts at once. The kerchunk and roger beep belong to heard Turns,
  * so [PlaybackSink] plays those, in line with the speech.
  */
 class CuePlayer {
-    enum class Cue { CHIRP, BUZZ, BUSY, TICK }
+    enum class Cue { CHIRP, BUZZ, BUSY, TICK, PRIVATE, TRANSCRIBE }
 
     private val tracks: Map<Cue, AudioTrack> = mapOf(
         Cue.CHIRP to track(Sounds.chirp()),
         Cue.BUZZ to track(Sounds.buzz()),
         Cue.BUSY to track(Sounds.busy()),
         Cue.TICK to track(Sounds.tick()),
+        Cue.PRIVATE to track(Sounds.chime(private = true)),
+        Cue.TRANSCRIBE to track(Sounds.chime(private = false)),
     )
 
     fun play(cue: Cue) {
