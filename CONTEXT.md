@@ -48,6 +48,10 @@ _Avoid_: pre-buffer, lead-in
 The words of one Turn, made once from the Talker's recording and sent to every Member of the Channel.
 _Avoid_: caption, subtitles, voice-to-text
 
+**Private**:
+A Channel mode in which no Turn is transcribed or kept. Its opposite is Transcribe, the default.
+_Avoid_: incognito, off the record, mute
+
 ## Building
 
 **Portal**:

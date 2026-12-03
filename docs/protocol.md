@@ -44,7 +44,7 @@ Every control message is a JSON object in a text frame, with its type in `t`. Cl
 
 | Message | Sent to | When |
 |---|---|---|
-| `{"t":"joined","v":1,"you":3,"members":[{"id":1,"name":"Pop"},{"id":3,"name":"Chris"}],"talking":null}` | The new client | Straight after connecting. `you` is this client's sender id. `members` lists the members on the channel now, the client included. `talking` is the id of whoever holds the floor, or `null` |
+| `{"t":"joined","v":1,"you":3,"members":[{"id":1,"name":"Pop"},{"id":3,"name":"Chris"}],"talking":null,"private":false}` | The new client | Straight after connecting. `you` is this client's sender id. `members` lists the members on the channel now, the client included. `talking` is the id of whoever holds the floor, or `null`. `private` is the channel's mode (see [Private](#private)) |
 | `{"t":"member","id":3,"name":"Chris","present":true}` | Everyone else | A member comes on the channel (`true`) or goes off it (`false`) |
 | `{"t":"granted"}` | The requester | The floor is now theirs |
 | `{"t":"denied","who":1}` | The requester | Someone else holds the floor; `who` is their id |
@@ -52,6 +52,7 @@ Every control message is a JSON object in a text frame, with its type in `t`. Cl
 | `{"t":"end","who":1,"reason":"end"}` | Everyone, including the talker | A turn has ended. `reason` is one of `end`, `silence`, `limit`, `left` |
 | `{"t":"transcript","who":1,"name":"Pop","spurt":12,"text":"Dinner's at six","at":1764792000000}` | Everyone, including the talker | The words of `who`'s turn `spurt`, a few seconds after it ended. See [Transcripts](#transcripts) |
 | `{"t":"transcripts","list":[…]}` | The new client | Straight after `joined`: the channel's last 20 transcripts, oldest first, each shaped like a `transcript` without its `t`. An empty list if there are none. See [Transcripts](#transcripts) |
+| `{"t":"private","on":true,"who":3,"name":"Chris"}` | Everyone, including the member who flipped it | The channel's mode changed: `on` is true for Private, false for Transcribe. `who` and `name` are the member who flipped it. See [Private](#private) |
 | `{"t":"pong"}` | The client that pinged | Reply to `ping` |
 
 ### From a client
@@ -60,6 +61,7 @@ Every control message is a JSON object in a text frame, with its type in `t`. Cl
 |---|---|
 | `{"t":"floor"}` | The talk button went down |
 | `{"t":"end"}` | The talk button came up, after the last audio frame has been sent |
+| `{"t":"private","on":true}` | The member flipped the channel's Transcribe / Private switch |
 | `{"t":"ping"}` | Every 30 seconds |
 
 There is no client "join" message: the channel and name in the URL do that job, and `joined` is the answer.
@@ -119,7 +121,7 @@ The same on every client (decided on #112):
 - **Colours:** CONNECTING `#555555`, READY `#4A4A4A`, … `#6A6A6A`, TALKING `#C62828`, LISTENING `#2E7D32`, with white text. NOT CONNECTED and WAIT are amber `#C77C02` with dark text `#1C1C1C`, because white on that amber is only about 3:1.
 - **The talk button** is orange `#E86A1C`, labelled HOLD TO TALK.
 - **A member's name** is the last name this client saw for that sender id, even after they go off the channel. "Someone" only if it never saw one.
-- **Transcripts:** the newest is always shown with the talker's name; older ones may sit below it where there is room. The switch is labelled "Transcripts", is on by default, and each client remembers it. Each shows its time: "7:51" today, "Yesterday 7:51", then "Tue 3 Dec 7:51", in the client's own time zone.
+- **Transcripts:** the newest is always shown with the talker's name; older ones may sit below it where there is room. There is no per-client show/hide: the only control is the channel's Transcribe / Private switch (see [Private](#private)). Each shows its time: "7:51" today, "Yesterday 7:51", then "Tue 3 Dec 7:51", in the client's own time zone.
 
 **Playback** starts 80 ms after the first frame of a turn arrives, to absorb uneven delivery. This is a starting value for Wi-Fi; the hack day measurements will say whether mobile data needs more.
 
@@ -134,9 +136,9 @@ Every member sees every turn's words, their own included. One transcript is made
    Content-Type: audio/wav
    ```
 
-   The body is a WAV of the turn as sent: 16 kHz mono 16-bit, the Pre-roll included, at most 62 seconds. The talker sends it whatever its own display setting, so every member's screen gets the words.
+   The body is a WAV of the turn as sent: 16 kHz mono 16-bit, the Pre-roll included, at most 62 seconds. The talker sends it unless the channel is Private.
 2. The service transcribes it once (Workers AI Whisper). If `who` is on `channel`, it stores the transcript and sends `{"t":"transcript","who":…,"name":…,"spurt":…,"text":…,"at":…}` to every member on the channel, the talker included. `name` is the talker's name at the time; `at` is when the turn ended, in ms since 1970. Only one turn happens at a time, so `at` is unique within a channel. It answers the POST with `{"text":…}`.
-3. Each client shows the words with the talker's name and time, at least until the next transcript (see **What clients show and play**). A per-device switch shows or hides them; it doesn't stop its own turns being sent, or the client receiving them.
+3. Each client shows the words with the talker's name and time, at least until the next transcript (see **What clients show and play**). There is no per-client switch to hide them; the channel's mode decides whether turns are transcribed at all.
 4. **Coming on the channel**, a client gets `{"t":"transcripts","list":[…]}` straight after `joined`: the last 20, oldest first. It replaces whatever the client was showing. A client that doesn't know the message ignores it.
 5. **Older transcripts**, for a client with room to scroll back (talk.html), come over HTTP:
 
@@ -146,9 +148,18 @@ Every member sees every turn's words, their own included. One transcript is made
 
    It answers `{"list":[…]}`: up to 20 transcripts that ended before `before`, oldest first. An empty list means there are no more. Answers: **200**, **401** wrong token, **400** bad parameters.
 
-The service keeps every transcript of a channel, words only, never audio, until the Portal can clear them. An entry is at most about 1 KB, since a turn is at most 62 s.
+The service keeps every transcript of a channel, words only, never audio, until the Portal can clear them.
 
-Without `channel`, `/transcribe` only answers with the words and sends nothing, as before. Answers: **200**, **401** wrong token, **400** not a WAV or bad parameters, **413** too long, **502** if transcription fails.
+### Private
+
+Each channel has one mode, kept by the service: **Transcribe** (the default) or **Private**. While it is Private, no turn on the channel is transcribed or kept, for anyone. Transcripts from before stay listed; Private turns leave no line.
+
+- **Any member flips it** by sending `{"t":"private","on":true|false}`, from a two-way Transcribe / Private switch with no confirm. It stays until someone flips it back, even after everyone goes off the channel.
+- **The service tells every member on the channel** with `{"t":"private","on":…,"who":…,"name":…}`, and gives the current mode in `joined`'s `private`.
+- **Both ends enforce it.** While Private, clients don't POST their turns to `/transcribe`, and the service answers **409** to any that arrive (an old client, or one sent just as the mode flipped) and stores and sends nothing.
+- **Every client shows it.** A steady Private marker while it's on. When it changes, a line like "Chris turned Private on" or "Chris turned transcripts back on" for 5 s, and a short two-note chime: falling for Private, rising for Transcribe. A dimmed screen brightens; a sleeping R1 is not woken for it. An entry is at most about 1 KB, since a turn is at most 62 s.
+
+Without `channel`, `/transcribe` only answers with the words and sends nothing, as before. Answers: **200**, **401** wrong token, **400** not a WAV or bad parameters, **409** the channel is Private, **413** too long, **502** if transcription fails.
 
 The service hears the audio already (TLS only, below), so this changes nothing about who can hear a turn. When sealing arrives, transcription moves to a member's device.
 
@@ -192,7 +203,7 @@ Open (hands-free) mode needs its own floor rule and is not in v0.1.
 
 ## Changing this spec
 
-Any change to the wire format bumps the `version` byte and the `v` in `joined`, and is agreed here in the repo before any client ships it. A new control message is the exception: clients ignore messages they don't know, so adding one doesn't bump the version (`transcript` and `transcripts`, 4 December). The service accepts every version that has shipped, as the service design promises, so a radio that missed an update keeps talking.
+Any change to the wire format bumps the `version` byte and the `v` in `joined`, and is agreed here in the repo before any client ships it. A new control message is the exception: clients ignore messages they don't know, so adding one doesn't bump the version (`transcript`, `transcripts` and `private`, 4 December). The service accepts every version that has shipped, as the service design promises, so a radio that missed an update keeps talking.
 
 ## For discussion
 
@@ -202,4 +213,4 @@ These differ from the list in the hack day plan. Each can still change.
 2. **Joining is in the URL, not a message.** The service has to know the channel before it can hand the connection to the right channel object, so the channel must be in the URL anyway. Putting the name there too means the connection is usable as soon as it opens, one round trip sooner.
 3. **A `spurt` field.** Added so receivers can tell turns apart, and because the R1 doc's sealing nonce is (sender, spurt, frame).
 4. **The service assigns sender ids,** until key pairs exist.
-5. **Additions to the six messages in the hack day plan:** `joined`, `member`, the `reason` on `end`, `ping`/`pong`, `transcript` and `transcripts`.
+5. **Additions to the six messages in the hack day plan:** `joined`, `member`, the `reason` on `end`, `ping`/`pong`, `transcript`, `transcripts` and `private`.
