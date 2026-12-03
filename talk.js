@@ -5,6 +5,7 @@
 // live Channel service.
 
 import { Radio, silentSource } from "./talk-radio.js";
+import { createPlayer } from "./talk-player.js";
 
 const DEFAULT_BASE = "https://pops-api.chrisbarlow.nz";
 const params = new URLSearchParams(location.search);
@@ -17,6 +18,24 @@ const store = {
 };
 
 let radio = null;
+let audio = null; // { ctx, player }, made on the Join tap: browsers need a tap before audio
+let stats = null;
+
+/** Called inside the Join tap, so the browser lets audio start. */
+function startAudio() {
+  if (!audio) {
+    const ctx = new AudioContext({ latencyHint: "interactive" });
+    const player = createPlayer(ctx, {
+      onStats: (s) => {
+        if (stats && s.stalls > stats.stalls) console.info(`talk: playback underrun (${s.stalls} so far)`);
+        stats = s;
+      },
+    });
+    audio = { ctx, player };
+    if (params.has("debug")) window.talkDebug = { ...audio, stats: () => stats, radio: () => radio };
+  }
+  audio.ctx.resume();
+}
 
 function showSetup() {
   radio?.stop();
@@ -34,7 +53,7 @@ function join() {
   $("radio").hidden = false;
   const name = store.get("name"), channel = store.get("channel"), token = store.get("token");
   $("where").textContent = `#${channel} as ${name}`;
-  radio = new Radio({ base, token, channel, name, source: silentSource(), sink: null, onChange: render });
+  radio = new Radio({ base, token, channel, name, source: silentSource(), sink: audio?.player, onChange: render });
   radio.start();
 }
 
@@ -87,8 +106,11 @@ $("setup").addEventListener("submit", (e) => {
   store.set("name", $("name").value.trim());
   store.set("channel", $("channel").value.trim());
   store.set("token", $("token").value.trim());
+  startAudio();
   join();
 });
+// If the browser suspended audio anyway (some phones do), the next tap resumes it.
+addEventListener("pointerdown", () => { if (audio?.ctx.state === "suspended") audio.ctx.resume(); });
 $("change").addEventListener("click", (e) => { e.preventDefault(); showSetup(); });
 
 showSetup();
