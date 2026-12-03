@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The talk button's microphone. Granted at install (adb install -g), so nobody taps a dialog on the R1. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- Lets the home screen find and open Zello (Android 11+ package visibility). -->
     <queries>
