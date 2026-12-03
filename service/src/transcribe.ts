@@ -5,13 +5,15 @@
 // With channel, who and spurt (protocol, "Transcripts", #104) the Talker sends its
 // own Turn, and if `who` is a Member of that Channel, its Durable Object sends
 // {"t":"transcript","who","spurt","text"} to every Member, the Talker included.
-// Without channel it only answers, as before.
+// Without channel it only answers, as before. While the Channel is Private
+// (protocol, "Private", #123) it answers 409 and makes, sends and keeps nothing.
 //
 //   curl -X POST --data-binary @turn.wav -H 'Content-Type: audio/wav' \
 //        'http://127.0.0.1:8787/transcribe?token=<token>&channel=family&who=1&spurt=12'
 //
 // Answers: 200 {"text": …}, 401 wrong token, 400 not a WAV or a bad channel, who
-// or spurt, 413 over 62 s of codec 0 audio, 405 not POST, 502 if Whisper fails.
+// or spurt, 409 the Channel is Private, 413 over 62 s of codec 0 audio, 405 not
+// POST, 502 if Whisper fails.
 // CORS lets the site call it.
 //
 // FAKE_TRANSCRIPT, a var for `wrangler dev --local` only (which has no Workers AI):
@@ -53,6 +55,9 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
 
   const target = transcriptTarget(url.searchParams);
   if (target === "bad") return json({ error: "Bad channel, who or spurt" }, 400, request);
+  const channel = target && env.CHANNEL.get(env.CHANNEL.idFromName(target.channel));
+  const isPrivate = () => json({ error: "The Channel is Private" }, 409, request);
+  if (await channel?.isPrivate()) return isPrivate();
 
   const length = Number(request.headers.get("Content-Length") ?? 0);
   if (length > MAX_BYTES) return json({ error: `Over ${MAX_SECONDS} s of audio` }, 413, request);
@@ -68,9 +73,10 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
     console.error("transcribe failed", e);
     return json({ error: "Transcription failed" }, 502, request);
   }
-  if (target) {
+  if (channel) {
     try {
-      await env.CHANNEL.get(env.CHANNEL.idFromName(target.channel)).transcript(target.who, target.spurt, text);
+      // Private here means the mode flipped while Whisper was working.
+      if ((await channel.transcript(target.who, target.spurt, text)) === "private") return isPrivate();
     } catch (e) {
       console.error("transcript not sent", e); // the Talker still gets its words
     }
