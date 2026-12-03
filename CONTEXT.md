@@ -58,6 +58,10 @@ _Avoid_: incognito, off the record, mute
 The website, not built yet, where the family manages Channels and their Members.
 _Avoid_: admin, dashboard, console
 
+**RFC**:
+A numbered proposal to change Overline's wire, in `docs/rfcs/`. Both people accept it before it goes into the spec.
+_Avoid_: proposal, change request, PEP
+
 **Channel service**:
 The Cloudflare Worker and its one Durable Object per Channel, which runs the Floor and passes Frames between Members.
 _Avoid_: server, backend, relay, gateway
