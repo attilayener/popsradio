@@ -45,6 +45,8 @@ class ChannelClient(
         fun onEnd(who: Int, reason: String)
         /** The words of someone's Turn, our own included (`transcript`, #99). */
         fun onTranscript(t: Transcript)
+        /** The Channel's recent Transcripts, oldest first, straight after each `joined` (`transcripts`, #120). */
+        fun onTranscripts(list: List<Transcript>)
         /** Someone flipped the Channel's Transcribe / Private switch (#124); [mode] has the new mode. */
         fun onPrivate(f: ChannelMode.Flip)
     }
@@ -248,6 +250,7 @@ class ChannelClient(
             }
             "talking" -> events.onTalking(m.optInt("who"))
             "transcript" -> Transcript.from(m)?.let { events.onTranscript(it) }
+            "transcripts" -> Transcript.list(m)?.let { events.onTranscripts(it) }
             "private" -> ChannelMode.Flip.from(m)?.let {
                 mode.flipped(it, SystemClock.elapsedRealtime())
                 Log.i(TAG, it.line)
