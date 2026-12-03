@@ -96,6 +96,61 @@ class PlayoutTest {
         assertNull(p.next(200))
     }
 
+    @Test fun afterAStallItCatchesUpToTheNewestFrames() {
+        heard(1, 0, 0, 0)
+        assertEquals("0", play(80))
+        repeat(15) { assertEquals("s", play(100L + it * 20)) } // 300 ms stalled: 15 Frames of delay
+        for (seq in 1..20) heard(1, 0, seq, 400)                // then they all arrive at once
+        // 20 buffered is well past the 80 ms target plus 200 ms, so it skips the 15 the stall added.
+        assertEquals("16", play(420))
+        assertEquals("17", play(440))
+        assertEquals(15, p.skipped)
+    }
+
+    @Test fun aShortStallIsntWorthSkippingFor() {
+        heard(1, 0, 0, 0)
+        assertEquals("0", play(80))
+        repeat(3) { play(100L + it * 20) }
+        for (seq in 1..5) heard(1, 0, seq, 160)
+        assertEquals("1", play(160))
+        assertEquals(0, p.skipped)
+    }
+
+    @Test fun thePreRollBurstIsNeverSkipped() {
+        for (seq in 0 until 50) heard(1, 0, seq, 0) // a second of Pre-roll, all at once
+        assertEquals((0 until 50).map { it.toString() }, (0 until 50).map { play(80L + it * 20) })
+        assertEquals(0, p.skipped)
+    }
+
+    @Test fun countsTurnsStartingAndFinishing() {
+        heard(1, 0, 0, 0); heard(1, 0, 1, 0)
+        assertEquals(0, p.turnsStarted)
+        p.next(80)
+        assertEquals(1, p.turnsStarted)
+        p.ended(1)
+        p.next(100)
+        assertEquals(0, p.turnsFinished)
+        p.next(120) // drained
+        assertEquals(1, p.turnsFinished)
+    }
+
+    @Test fun backToBackTurnsEachStartAndFinish() {
+        heard(1, 0, 0, 0); p.ended(1)
+        heard(2, 0, 0, 10); p.ended(2)
+        repeat(4) { p.next(200) }
+        assertEquals(2, p.turnsStarted)
+        assertEquals(2, p.turnsFinished)
+    }
+
+    @Test fun aResetTurnDoesntCountAsFinished() {
+        heard(1, 0, 0, 0)
+        p.next(80)
+        p.reset()
+        p.next(100)
+        assertEquals(1, p.turnsStarted)
+        assertEquals(0, p.turnsFinished)
+    }
+
     @Test fun countsGapsAndFrames() {
         heard(1, 0, 0, 0); heard(1, 0, 2, 0)
         p.ended(1)
