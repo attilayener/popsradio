@@ -152,3 +152,46 @@ test("after an end, the same sender and spurt is a new Turn (the service reuses 
   assert.ok(Math.abs(out[start + 5] - 20000 / 32768) < 1e-6);
   assert.equal(p.stats.turns, 2);
 });
+
+test("joining mid-Turn: playback starts at the first seq heard, not seq 0", () => {
+  const p = new Playout(OUT);
+  for (let n = 400; n < 410; n++) p.push(frame(n, flat(10000)));
+  p.end(1);
+  const out = p.pull(ms(80) + ms(400));
+  const start = firstNonZero(out);
+  assert.ok(Math.abs(start - ms(80)) <= 1, `starts at ${start}, not 8 s of silence later`);
+  const played = out.filter((x) => x !== 0).length;
+  assert.ok(Math.abs(played - ms(200)) <= 3, `plays the 10 Frames heard (${played} samples)`);
+  assert.equal(p.stats.gaps, 0, "the Frames before joining aren't gaps");
+});
+
+test("joining mid-Turn: a later gap still plays as silence", () => {
+  const p = new Playout(OUT);
+  for (const n of [400, 401, 403]) p.push(frame(n, flat(10000)));
+  p.end(1);
+  const out = p.pull(ms(80) + ms(200));
+  const s = ms(80);
+  assert.ok(out.slice(s + ms(40) + 3, s + ms(60) - 3).every((x) => x === 0), "seq 402 is silence");
+  assert.ok(out.slice(s + ms(60) + 2, s + ms(80) - 2).every((x) => x !== 0), "seq 403 plays after it, on time");
+  assert.equal(p.stats.gaps, 1);
+});
+
+test("a new Turn waits for the last one's tail, rather than cutting it off", () => {
+  const p = new Playout(OUT);
+  for (let n = 0; n < 10; n++) p.push(frame(n, flat(10000), 1, 0)); // 200 ms from Talker 1
+  p.end(1);
+  const a = p.pull(ms(80) + ms(100)); // half of it played
+  for (let n = 0; n < 5; n++) p.push(frame(n, flat(20000), 2, 0)); // Talker 2 starts at once
+  p.end(2);
+  const b = p.pull(ms(400));
+  const all = [...a, ...b];
+  const one = all.filter((x) => Math.abs(x - 10000 / 32768) < 1e-6).length;
+  const two = all.filter((x) => Math.abs(x - 20000 / 32768) < 1e-6).length;
+  assert.ok(Math.abs(one - ms(200)) <= 3, `all of Talker 1's 200 ms plays (${one} samples)`);
+  assert.ok(Math.abs(two - ms(100)) <= 3, `then all of Talker 2's 100 ms (${two} samples)`);
+  const lastOne = all.findLastIndex((x) => Math.abs(x - 10000 / 32768) < 1e-6);
+  const firstTwo = all.findIndex((x) => Math.abs(x - 20000 / 32768) < 1e-6);
+  assert.ok(firstTwo > lastOne, "in that order");
+  assert.equal(p.stats.turns, 2);
+  assert.equal(p.playing, false);
+});
