@@ -40,6 +40,23 @@ export function readFrame(buf) {
   };
 }
 
+export const DEFAULT_BASE = "https://pops-api.chrisbarlow.nz";
+
+/**
+ * The service to connect to, from the page's ?base=. The token goes wherever this
+ * points, so only our service (over TLS) or this laptop (for `wrangler dev`) is
+ * accepted. Anything else gets the live service.
+ */
+export function safeBase(raw) {
+  if (!raw) return DEFAULT_BASE;
+  let u;
+  try { u = new URL(raw); } catch { return DEFAULT_BASE; }
+  if (u.username || u.password || u.search || u.hash || (u.pathname !== "/" && u.pathname !== "")) return DEFAULT_BASE;
+  const live = u.hostname === "pops-api.chrisbarlow.nz" && !u.port && (u.protocol === "https:" || u.protocol === "wss:");
+  const local = (u.hostname === "localhost" || u.hostname === "127.0.0.1") && (u.protocol === "http:" || u.protocol === "ws:");
+  return live || local ? `${u.protocol}//${u.host}` : DEFAULT_BASE;
+}
+
 /** wss://host/channel/<channel>/ws?token=…&name=… from the service's https (or http) base. */
 export function channelUrl(base, channel, token, name) {
   const ws = base.replace(/\/+$/, "").replace(/^http/, "ws");

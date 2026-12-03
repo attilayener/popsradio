@@ -2,7 +2,9 @@
 // and the settings to the Radio (talk-radio.js), which follows protocol v0.1.
 //
 // For testing:
-//   ?base=http://127.0.0.1:8787  a local `wrangler dev` instead of the live Channel service
+//   ?base=http://127.0.0.1:8787  a local `wrangler dev` instead of the live Channel service.
+//                                The token goes wherever base points, so only our service
+//                                or this laptop is accepted (safeBase); anything else is ignored
 //   ?channel=test                the Channel to fill in
 //   ?debug                       window.talkDebug: the AudioContext, player, mic and Radio
 //   ?rawmic                      the microphone without the browser's voice processing
@@ -10,10 +12,10 @@
 import { Radio } from "./talk-radio.js";
 import { createPlayer } from "./talk-player.js";
 import { openMic } from "./talk-mic.js";
+import { safeBase } from "./talk-wire.js";
 
-const DEFAULT_BASE = "https://pops-api.chrisbarlow.nz";
 const params = new URLSearchParams(location.search);
-const base = params.get("base") || DEFAULT_BASE;
+const base = safeBase(params.get("base"));
 
 const $ = (id) => document.getElementById(id);
 const store = {
