@@ -2,14 +2,15 @@
 // and the settings to the Radio (talk-radio.js), which follows protocol v0.1.
 //
 // ?base=http://127.0.0.1:8787 points it at a local `wrangler dev` instead of the
-// live Channel service.
+// live Channel service. The token goes wherever base points, so only our service
+// or this laptop is accepted (safeBase); anything else is ignored.
 
 import { Radio, silentSource } from "./talk-radio.js";
 import { createPlayer } from "./talk-player.js";
+import { safeBase } from "./talk-wire.js";
 
-const DEFAULT_BASE = "https://pops-api.chrisbarlow.nz";
 const params = new URLSearchParams(location.search);
-const base = params.get("base") || DEFAULT_BASE;
+const base = safeBase(params.get("base"));
 
 const $ = (id) => document.getElementById(id);
 const store = {

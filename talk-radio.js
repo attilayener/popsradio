@@ -35,7 +35,14 @@ export class Radio {
     this.talker = null;
     this.buttonDown = false;
     this.waiting = false; // denied while the button is still down
-    this.turn = new Turn(0);
+    // Each press is its own Turn. A Turn's floor is sent only when nothing is owed:
+    // no floor still unanswered (asking), and no own end still to come (holder). The
+    // service answers in order, so each granted, denied and end then reaches the
+    // Turn it answers, even when the button is pressed again quickly.
+    this.turn = new Turn(0); // the latest press
+    this.asking = null; // the Turn whose floor is unanswered
+    this.holder = null; // the Turn that was granted, until our end comes back
+    this.spurt = -1;
     this.framesHeard = 0;
     this.note = "";
     this.status = STATES.CONNECTING;
@@ -83,8 +90,13 @@ export class Radio {
     }
     this.waiting = false;
     this.note = "";
-    this.#send(this.turn.press());
-    this.source?.start((pcm) => this.#send(this.turn.frame(pcm)));
+    const t = (this.turn = new Turn(this.you));
+    t.spurt = this.spurt;
+    t.press(); // floor, sent now or once nothing is owed
+    this.spurt = t.spurt;
+    t.floorDue = true;
+    this.source?.start((pcm) => this.#send(t.frame(pcm)));
+    this.#pump();
     this.#refresh();
   }
 
@@ -144,6 +156,9 @@ export class Radio {
     this.#clearTimer("pong");
     this.#stopSource();
     this.turn.ended();
+    this.turn.floorDue = false;
+    this.asking = null;
+    this.holder = null;
     this.you = 0;
     this.members.clear();
     this.talker = null;
@@ -191,28 +206,46 @@ export class Radio {
         else this.members.delete(m.id);
         break;
       case "granted": {
-        const out = this.turn.granted();
+        const t = this.asking;
+        if (!t) break; // nothing asked: ignore
+        this.asking = null;
+        this.holder = t; // the floor is ours until our end comes back
+        const out = t.granted();
+        this.prerollSent = out.filter((x) => x instanceof Uint8Array).length; // for checks and logs
         this.#send(out);
-        if (this.buttonDown) this.talker = this.you;
+        if (t === this.turn && t.state === "talking") this.talker = this.you;
         break;
       }
-      case "denied":
-        this.#send(this.turn.denied());
-        this.#stopSource();
-        if (this.buttonDown) {
+      case "denied": {
+        const t = this.asking;
+        if (!t) break;
+        this.asking = null;
+        t.denied();
+        if (t === this.turn && this.buttonDown) {
+          this.#stopSource();
           this.waiting = true;
           this.note = `${this.members.get(m.who) ?? "Someone"} is talking`;
         }
+        this.#pump();
         break;
+      }
       case "talking":
         this.talker = m.who;
         this.framesHeard = 0;
         break;
       case "end":
         if (m.who === this.you) {
-          this.turn.ended();
-          this.#stopSource();
-          if (this.buttonDown) this.note = `Your turn ended (${m.reason}). Let go and press again`;
+          const t = this.holder;
+          this.holder = null;
+          if (t && t === this.turn && t.state === "talking") {
+            // The service ended the Turn we're holding (silence, limit).
+            t.ended();
+            this.#stopSource();
+            if (this.buttonDown) this.note = `Your turn ended (${m.reason}). Let go and press again`;
+          } else {
+            t?.ended(); // the end of a Turn we'd already let go of
+          }
+          this.#pump();
         } else {
           this.note = `${this.members.get(m.who) ?? "Turn"} ended (${m.reason})`;
           this.sink?.end?.(m.who);
@@ -223,6 +256,15 @@ export class Radio {
         return; // unknown types are ignored, so later versions can add them
     }
     this.#refresh();
+  }
+
+  /** Sends the latest press's floor, once nothing is owed. */
+  #pump() {
+    const t = this.turn;
+    if (!t.floorDue || this.asking || this.holder || !this.you) return;
+    t.floorDue = false;
+    this.asking = t;
+    this.#send([{ t: "floor" }]);
   }
 
   #heard(buf) {
