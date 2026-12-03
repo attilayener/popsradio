@@ -35,8 +35,8 @@ class ChannelClient(
     interface Events {
         fun onConnecting()
         fun onDisconnected(why: String)
-        /** [private] is the Channel's mode now (#124): see [mode]. */
-        fun onJoined(you: Int, members: Map<Int, String>, talking: Int?, private: Boolean)
+        /** Joined: [mode] has the Channel's Transcribe / Private mode now (#124). */
+        fun onJoined(you: Int, members: Map<Int, String>, talking: Int?)
         fun onMember(id: Int, name: String, present: Boolean)
         /** Our Turn is live: `granted` while the button is still down. */
         fun onGranted()
@@ -233,7 +233,7 @@ class ChannelClient(
                 val arr = m.optJSONArray("members")
                 for (i in 0 until (arr?.length() ?: 0)) arr!!.getJSONObject(i).let { members[it.getInt("id")] = it.getString("name") }
                 mode.joined(ChannelMode.fromJoined(m))
-                events.onJoined(you, members, if (m.isNull("talking")) null else m.optInt("talking"), mode.private)
+                events.onJoined(you, members, if (m.isNull("talking")) null else m.optInt("talking"))
             }
             "member" -> events.onMember(m.optInt("id"), m.optString("name"), m.optBoolean("present"))
             "granted" -> if (turn.granted()) {

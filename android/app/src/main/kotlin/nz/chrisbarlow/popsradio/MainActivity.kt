@@ -202,11 +202,11 @@ class MainActivity : Activity(), ChannelClient.Events {
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 1
             gravity = Gravity.CENTER
-            compoundDrawablePadding = 6
-            setPadding(10, 8, 12, 8)
+            compoundDrawablePadding = CHIP_GAP_PX
+            setPadding(CHIP_PAD_PX, 8, CHIP_PAD_PX, 8)
             minHeight = CHIP_MIN_HEIGHT_PX // a thumb-sized target
             // The width of the longer label, for both, so the strip doesn't jump on a flip.
-            minWidth = (paint.measureText("Private: off") + CHIP_ICON_PX + 6 + 10 + 12 + 1).toInt()
+            minWidth = (paint.measureText("Private: off") + CHIP_ICON_PX + CHIP_GAP_PX + 2 * CHIP_PAD_PX + 1).toInt()
             setOnClickListener {
                 val c = client
                 // A touch that began on a dimmed screen only brightens it (#111's rule for taps).
@@ -344,8 +344,8 @@ class MainActivity : Activity(), ChannelClient.Events {
     // Private (#124, docs/protocol.md "Private"): someone flipped the Channel's mode. Say who
     // for 5 s and play the chime; a dimmed screen brightens, but a sleeping one isn't woken.
     override fun onPrivate(f: ChannelMode.Flip) {
-        // If we're talking, the chime mustn't go out in our Turn.
-        if (talker == you && you != 0) micIn?.muteFor(CHIME_MUTE_MS)
+        // While the button is down (the Pre-roll, or our Turn), the chime mustn't go out in it.
+        if (buttonDown) micIn?.muteFor(CHIME_MUTE_MS)
         cues.play(if (f.on) CuePlayer.Cue.PRIVATE else CuePlayer.Cue.TRANSCRIBE)
         wake()
         showMode()
@@ -490,7 +490,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         show(State.NOT_CONNECTED, why)
     }
 
-    override fun onJoined(you: Int, members: Map<Int, String>, talking: Int?, private: Boolean) {
+    override fun onJoined(you: Int, members: Map<Int, String>, talking: Int?) {
         this.you = you
         whosOn.joined(you, members, talking)
         known.putAll(members)
@@ -574,6 +574,8 @@ class MainActivity : Activity(), ChannelClient.Events {
         /** The Transcribe / Private chip (#124): as wide as its words, tall enough for a thumb. */
         const val CHIP_MIN_HEIGHT_PX = 52
         const val CHIP_ICON_PX = 26
+        const val CHIP_GAP_PX = 6 // between the padlock and the words
+        const val CHIP_PAD_PX = 11
         /** The Private chip's fill, as talk.html's PRIVATE marker (#125). */
         val PRIVATE_COLOUR = Color.rgb(0x6A, 0x1B, 0x9A)
         const val CHIME_MUTE_MS = 600L // the 330 ms chime, about 240 ms of R1 speaker latency (#90), and a margin

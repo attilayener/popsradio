@@ -18,8 +18,7 @@ import kotlin.random.Random
  * | `denied`                             | [busy]                      |
  * | First Frame of someone else's Turn   | [kerchunk] (a faint click)  |
  * | `end` of someone else's Turn         | [roger] (beep, squelch tail)|
- *
- * | The Channel's mode changes (`private`)| [chime] (two notes)        |
+ * | `private`: the mode changed (#124)   | [chime] (two notes)         |
  *
  * Not in the protocol's table: [tick], played when the wheel changes Channel (#57),
  * because the R1's wheel turns smoothly with nothing to feel.
