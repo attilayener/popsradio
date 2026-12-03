@@ -36,4 +36,24 @@ class TranscriptListTest {
         assertFalse(list.channel("family")) // a restart for a new name or microphone, on the same Channel
         assertEquals(listOf(1), list.items.map { it.spurt })
     }
+
+    // #120: the Channel's recent Transcripts, sent on each join, oldest first.
+
+    @Test fun theJoinListReplacesIt() {
+        list.add(t(1)); list.add(t(2))
+        list.replace(listOf(t(2), t(3))) // a rejoin after a drop: 2 again, and 3 missed while off
+        assertEquals(listOf(3, 2), list.items.map { it.spurt })
+    }
+
+    @Test fun theJoinListKeepsTheNewestTwenty() {
+        list.replace((1..25).map { t(it) })
+        assertEquals(20, list.items.size)
+        assertEquals(25, list.items.first().spurt)
+    }
+
+    @Test fun anEmptyJoinListEmptiesIt() {
+        list.add(t(1))
+        list.replace(emptyList())
+        assertTrue(list.items.isEmpty())
+    }
 }
