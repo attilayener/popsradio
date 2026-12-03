@@ -175,7 +175,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         return super.onKeyDown(keyCode, event)
     }
 
-    // The wheel (#57): DPAD up and down, about 23 events for one felt click. Caught here,
+    // The wheel (#57): DPAD up and down, 5 or 6 events for one felt click. Caught here,
     // before the views see them, so they never move focus around the screen.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val dir = when (event.keyCode) {

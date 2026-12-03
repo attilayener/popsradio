@@ -2,8 +2,9 @@ package nz.chrisbarlow.popsradio
 
 /**
  * Turns the R1 wheel's DPAD events into Channel moves (#57). The wheel is a hall-sensor
- * wheel that sends about 23 events for one felt click (R1 Flashing Runbook), so this
- * counts events, not presses. Plain Kotlin, for the JVM tests.
+ * wheel that sends 5 or 6 events, about 100 ms apart, for one felt click (measured on
+ * R1 B with getevent on 3 December 2026; the R1 Flashing Runbook's "about 23" was too
+ * many), so this counts events, not presses. Plain Kotlin, for the JVM tests.
  *
  * - The first move comes after [firstMoveAfter] events, so a click a little smaller
  *   than usual still counts. Each further move in the same turn takes [stepsPerClick].
@@ -12,8 +13,8 @@ package nz.chrisbarlow.popsradio
  *   don't add up into a move.
  */
 class Wheel(
-    private val stepsPerClick: Int = 23,
-    private val firstMoveAfter: Int = 15,
+    private val stepsPerClick: Int = 6,
+    private val firstMoveAfter: Int = 4,
     private val idleResetMs: Long = 600,
 ) {
     private var count = 0      // events towards the next move, in [dir]
