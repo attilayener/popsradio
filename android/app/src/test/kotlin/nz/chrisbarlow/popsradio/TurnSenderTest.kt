@@ -111,6 +111,32 @@ class TurnSenderTest {
         assertEquals(TurnSender.State.IDLE, turn.state)
     }
 
+    @Test fun aPressWhileTheLastOneAwaitsGrantedAsksOnceItsEndHasGone() {
+        turn.down(); audio(1); turn.up() // released before granted
+        turn.down()                      // pressed again before the answer
+        assertEquals(listOf("floor"), wire)
+        assertFalse(turn.granted())      // the first press's Turn: its audio, then end
+        assertEquals(listOf("floor", "frame s4 t0 q0 a1", "end", "floor"), wire)
+        assertEquals(TurnSender.State.ASKING_HELD, turn.state)
+        assertTrue(turn.granted())       // the held press's own Turn
+        audio(2); turn.tick()
+        assertTrue("frame s4 t1 q0 a2" in wire)
+    }
+
+    @Test fun aPressWhileTheLastOneAwaitsDeniedAsksAfterTheDenial() {
+        turn.down(); turn.up(); turn.down()
+        turn.denied()
+        assertEquals(listOf("floor", "floor"), wire)
+        assertEquals(TurnSender.State.ASKING_HELD, turn.state)
+    }
+
+    @Test fun aQueuedPressReleasedBeforeTheAnswerIsForgotten() {
+        turn.down(); turn.up(); turn.down(); turn.up()
+        turn.granted()
+        assertEquals(listOf("floor", "end"), wire)
+        assertEquals(TurnSender.State.IDLE, turn.state)
+    }
+
     @Test fun aSecondDownWhileBusyIsIgnored() {
         turn.down(); turn.down()
         assertEquals(listOf("floor"), wire)

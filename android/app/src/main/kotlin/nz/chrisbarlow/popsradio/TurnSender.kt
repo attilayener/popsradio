@@ -31,7 +31,15 @@ class TurnSender(private val source: FrameSource, private val out: Out) {
 
     private var seq = 0
 
+    /**
+     * Pressed again while the last press still waits for its answer. It asks for the
+     * Floor once that Turn is settled: its audio and `end` sent, or `denied`. Until
+     * then the source is still holding the last press's audio, so it can't start yet.
+     */
+    private var queued = false
+
     fun down() {
+        if (state == State.ASKING_RELEASED) { queued = true; return }
         if (state != State.IDLE) return
         spurt = (spurt + 1) and 0xffff
         seq = 0
@@ -41,6 +49,7 @@ class TurnSender(private val source: FrameSource, private val out: Out) {
     }
 
     fun up() {
+        if (queued) { queued = false; return } // the queued press came up before it could ask
         when (state) {
             State.ASKING_HELD -> { source.stop(); state = State.ASKING_RELEASED }
             State.SENDING -> { source.stop(); flush(); out.end(); state = State.IDLE }
@@ -51,7 +60,7 @@ class TurnSender(private val source: FrameSource, private val out: Out) {
     /** `granted` arrived. True if the Turn is live, false if the button already came up. */
     fun granted(): Boolean = when (state) {
         State.ASKING_HELD -> { state = State.SENDING; flush(); true }
-        State.ASKING_RELEASED -> { flush(); out.end(); state = State.IDLE; false }
+        State.ASKING_RELEASED -> { flush(); out.end(); state = State.IDLE; askIfQueued(); false }
         State.SENDING -> true // asked again while holding: still ours
         State.IDLE -> false
     }
@@ -60,6 +69,13 @@ class TurnSender(private val source: FrameSource, private val out: Out) {
         if (state != State.ASKING_HELD && state != State.ASKING_RELEASED) return
         source.stop(); source.discard()
         state = State.IDLE
+        askIfQueued()
+    }
+
+    private fun askIfQueued() {
+        if (!queued) return
+        queued = false
+        down()
     }
 
     /** Every 20 ms: send whatever the source has ready. */
@@ -78,6 +94,7 @@ class TurnSender(private val source: FrameSource, private val out: Out) {
     fun reset() {
         if (state != State.IDLE) { source.stop(); source.discard() }
         state = State.IDLE
+        queued = false
     }
 
     private fun flush() {

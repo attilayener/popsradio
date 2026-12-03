@@ -10,24 +10,35 @@ import java.util.TreeMap
  * - A gap in `seq` (a later Frame is here, the next isn't) plays as silence.
  * - If nothing has arrived yet (the network stalled), it plays silence and keeps
  *   waiting for the late Frame: Frames come over one WebSocket, so late isn't lost.
+ * - After a stall, once more than [catchUpMs] is buffered beyond [startDelayMs], it
+ *   skips the oldest Frames to win back the delay the stall added, and no more. So a
+ *   Pre-roll burst at the start of a Turn is never skipped: it's the first word.
  * - A new `sender` or `spurt` is a new Turn. It plays after the one before drains.
  * - After `end`, the Turn plays out what's left and stops.
  */
-class Playout(private val startDelayMs: Long = 80) {
+class Playout(private val startDelayMs: Long = 80, private val catchUpMs: Long = 200) {
 
     private class Turn(val sender: Int, val spurt: Int, val firstAt: Long) {
         val frames = TreeMap<Int, ByteArray>() // seq -> audio
         var next = 0                            // the seq to play next
         var started = false
         var ended = false
+        var stallDebt = 0                       // Frames of delay stalls have added
     }
 
     private val turns = ArrayDeque<Turn>()
+    private val targetFrames = (startDelayMs / FrameHeader.FRAME_MS).toInt()
+    private val catchUpFrames = (catchUpMs / FrameHeader.FRAME_MS).toInt()
 
-    /** Frames played, gaps filled with silence, and stalls waited out, since the start. */
+    /** Frames played, gaps filled with silence, stalls waited out, and Frames skipped to catch up. */
     var played = 0; private set
     var gaps = 0; private set
     var stalls = 0; private set
+    var skipped = 0; private set
+
+    /** Turns that have started playing, and Turns that have played out to the end. */
+    var turnsStarted = 0; private set
+    var turnsFinished = 0; private set
 
     @Synchronized fun frame(header: FrameHeader, audio: ByteArray, now: Long) {
         val last = turns.lastOrNull()
@@ -53,12 +64,25 @@ class Playout(private val startDelayMs: Long = 80) {
             if (!turn.started) {
                 if (now < turn.firstAt + startDelayMs) return null
                 turn.started = true
+                turnsStarted++
             }
+            catchUp(turn)
             turn.frames.remove(turn.next)?.let { played++; turn.next++; return it }
             if (turn.frames.isNotEmpty()) { gaps++; turn.next++; return silence() }
-            if (!turn.ended) { stalls++; return silence() }
+            if (!turn.ended) { stalls++; turn.stallDebt++; return silence() }
             turns.removeFirst() // drained: on to the next Turn, if one is waiting
+            turnsFinished++
         }
+    }
+
+    private fun catchUp(turn: Turn) {
+        if (turn.stallDebt == 0 || turn.frames.isEmpty()) return
+        val buffered = turn.frames.lastKey() - turn.next + 1
+        if (buffered <= targetFrames + catchUpFrames) return
+        val skip = minOf(turn.stallDebt, buffered - targetFrames)
+        repeat(skip) { turn.frames.remove(turn.next); turn.next++ }
+        turn.stallDebt -= skip
+        skipped += skip
     }
 
     /** True while a Turn is playing or waiting to play. */
