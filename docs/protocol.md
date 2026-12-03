@@ -102,13 +102,23 @@ Not part of the wire format, but every client should behave the same so a family
 
 | Moment | Sound | Screen |
 |---|---|---|
-| `granted` | Squelch chirp | Red, TALKING |
+| Not joined to the channel: starting up, or a drop that lasts more than 2 s | Silence | Grey, CONNECTING |
 | Button down with no connection | Low double buzz | Amber, NOT CONNECTED |
+| Button down, waiting for `granted` | Silence | Pale grey, … |
+| `granted` | Squelch chirp | Red, TALKING |
 | `denied` | Busy tone | Amber, WAIT |
 | First frame of someone's turn | Short kerchunk, then speech | Green, LISTENING and their name |
 | `end` of someone else's turn | Roger beep and squelch tail | Grey, READY |
 
 The talker does not play the roger beep for their own turn. When the button comes up before `granted`, skip the chirp.
+
+The same on every client (decided on #112):
+
+- **A short drop** keeps the current screen for up to 2 s while the client rejoins. Only after that does it show CONNECTING.
+- **Colours:** CONNECTING `#555555`, READY `#4A4A4A`, … `#6A6A6A`, TALKING `#C62828`, LISTENING `#2E7D32`, with white text. NOT CONNECTED and WAIT are amber `#C77C02` with dark text `#1C1C1C`, because white on that amber is only about 3:1.
+- **The talk button** is orange `#E86A1C`, labelled HOLD TO TALK.
+- **A member's name** is the last name this client saw for that sender id, even after they leave. "Someone" only if it never saw one.
+- **Transcripts:** the newest is always shown with the talker's name; older ones may sit below it where there is room. The switch is labelled "Transcripts", is on by default, and each client remembers it.
 
 **Playback** starts 80 ms after the first frame of a turn arrives, to absorb uneven delivery. This is a starting value for Wi-Fi; the hack day measurements will say whether mobile data needs more.
 
@@ -125,7 +135,7 @@ Every member sees every turn's words, their own included. One transcript is made
 
    The body is a WAV of the turn as sent: 16 kHz mono 16-bit, the Pre-roll included, at most 62 seconds. The talker sends it whatever its own display setting, so every member's screen gets the words.
 2. The service transcribes it once (Workers AI Whisper) and, if `who` is a member of `channel`, sends `{"t":"transcript","who":…,"spurt":…,"text":…}` to every member of the channel, the talker included. It answers the POST with `{"text":…}`.
-3. Each client shows the words with the talker's name until the next transcript. A per-device switch shows or hides them; it doesn't stop its own turns being sent. Members who join later don't get earlier transcripts.
+3. Each client shows the words with the talker's name, at least until the next transcript (see **What clients show and play**). A per-device switch shows or hides them; it doesn't stop its own turns being sent. Members who join later don't get earlier transcripts.
 
 Without `channel`, `/transcribe` only answers with the words and sends nothing, as before. Answers: **200**, **401** wrong token, **400** not a WAV or bad parameters, **413** too long, **502** if transcription fails.
 

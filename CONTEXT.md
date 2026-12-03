@@ -41,7 +41,7 @@ The audio a Radio captures between the button going down and `granted` arriving,
 _Avoid_: pre-buffer, lead-in
 
 **Transcript**:
-The text of one Turn, made on request by a listening Radio.
+The words of one Turn, made once from the Talker's recording and sent to every Member of the Channel.
 _Avoid_: caption, subtitles, voice-to-text
 
 ## Building
