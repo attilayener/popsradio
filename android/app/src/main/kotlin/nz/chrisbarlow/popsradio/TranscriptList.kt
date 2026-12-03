@@ -6,15 +6,20 @@ package nz.chrisbarlow.popsradio
  */
 class TranscriptList {
     private val list = ArrayDeque<Transcript>()
-    private var on: String? = null
+    private var belongsTo: String? = null
 
     /** Newest first. */
     val items: List<Transcript> get() = list.toList()
 
-    /** The radio is on [channel] now: another Channel's Transcripts don't belong on it. */
-    fun channel(channel: String) {
-        if (channel != on) list.clear()
-        on = channel
+    /**
+     * The radio is on [channel] now: another Channel's Transcripts don't belong on it.
+     * Says whether that was a change of Channel, and so cleared the list.
+     */
+    fun channel(channel: String): Boolean {
+        val changed = channel != belongsTo
+        if (changed) list.clear()
+        belongsTo = channel
+        return changed
     }
 
     /** A new Transcript goes on top; the oldest falls off past [MAX]. */

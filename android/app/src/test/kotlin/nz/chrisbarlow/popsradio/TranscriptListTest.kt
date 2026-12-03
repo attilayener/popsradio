@@ -1,6 +1,7 @@
 package nz.chrisbarlow.popsradio
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -26,13 +27,13 @@ class TranscriptListTest {
 
     @Test fun aChannelChangeClearsIt() {
         list.add(t(1))
-        list.channel("test")
+        assertTrue(list.channel("test"))
         assertTrue(list.items.isEmpty())
     }
 
     @Test fun theSameChannelAgainKeepsIt() {
         list.add(t(1))
-        list.channel("family") // a restart for a new name or microphone, on the same Channel
+        assertFalse(list.channel("family")) // a restart for a new name or microphone, on the same Channel
         assertEquals(listOf(1), list.items.map { it.spurt })
     }
 }

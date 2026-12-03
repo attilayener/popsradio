@@ -148,9 +148,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         client?.stop()
         // The last Channel's words and names don't belong on this one (#116). A restart on the
         // same Channel, for a new name or microphone, keeps them.
-        if (channel != onChannel) known.clear()
-        onChannel = channel
-        transcripts.channel(channel)
+        if (transcripts.channel(channel)) known.clear()
         showTranscripts()
         whosOn.clear(); you = 0
         // The audio seam: what this R1 sends, and where what it hears goes.
@@ -339,7 +337,6 @@ class MainActivity : Activity(), ChannelClient.Events {
     // the top, and a finger scrolls back through the last 20 (#116). There's no show/hide: the
     // Channel's Transcribe / Private switch is the only control.
     private val transcripts = TranscriptList()
-    private var onChannel: String? = null // the Channel [known] and [transcripts] belong to
     private lateinit var transcriptScroll: ScrollView
     private lateinit var transcriptRows: LinearLayout
     private lateinit var modeChip: TextView
