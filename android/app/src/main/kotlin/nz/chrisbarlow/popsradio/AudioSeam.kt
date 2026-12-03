@@ -15,6 +15,12 @@ package nz.chrisbarlow.popsradio
  * a dropped connection. All calls come on the main thread.
  */
 interface FrameSource {
+    /** The client started: get ready, so [start] is quick. */
+    fun open() {}
+
+    /** The client is finished with this source: let go of everything it holds. */
+    fun close() {}
+
     /** The button went down: start capturing now. */
     fun start()
 
