@@ -2,12 +2,12 @@ package nz.chrisbarlow.popsradio
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaRecorder
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -26,6 +26,8 @@ import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
@@ -79,8 +81,8 @@ class MainActivity : Activity(), ChannelClient.Events {
     /** The Members on the Channel now, and the Talker, for the strip and the who's-on panel (#126). */
     private val whosOn = WhosOn(PANEL_MS)
     private lateinit var panel: TextView // who's on, over the middle of the screen when the strip is tapped
-    /** The touch going on now began on a dimmed screen: it only brightens it (#111's rule for taps). */
-    private var wakeTouch = false
+    /** A touch that began on a dimmed screen only brightens it (#111). */
+    private val wakeTouch = WakeTouch()
     /** The last name each sender id had on this Channel, kept after they leave, for a late Transcript. */
     private val known = mutableMapOf<Int, String>()
     private var talker: Int?
@@ -119,7 +121,29 @@ class MainActivity : Activity(), ChannelClient.Events {
         // because Android only lets a service keep the microphone if it began that way.
         if (client == null) { startForegroundService(Intent(this, RadioService::class.java)); restart() }
         wake()
+        fullScreen()
         ticker.post(tick)
+    }
+
+    // The bars come back after a swipe from the edge, and Android may bring them back when the
+    // screen sleeps and wakes or a dialog takes focus: hide them again each time we have it.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) fullScreen()
+    }
+
+    /**
+     * Sticky immersive (#111): no status or navigation bar on the radio screen, which gives the
+     * state word, the Transcript and the talk button the whole display, and takes away the Back
+     * and Home buttons Pop could hit by mistake. A swipe from the edge shows them for a moment,
+     * so Zello and settings can still be reached. The home screen keeps its bars.
+     */
+    private fun fullScreen() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return // the R1 runs Android 13
+        window.insetsController?.apply {
+            hide(WindowInsets.Type.systemBars())
+            systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
     }
 
     override fun onStop() {
@@ -177,9 +201,9 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     @SuppressLint("ClickableViewAccessibility")
     private fun buildUi() {
-        // The R1 leaves a content box of about 432 x 440 px (480 x 640 at 320 dpi, less the
-        // status and nav bars), so each line has a fixed height and only the Transcript
-        // stretches (#99's screen review).
+        // The radio screen has the R1's whole 480 x 640 px (320 dpi), with no status or nav
+        // bar (#111). Each line has a fixed height and only the Transcript stretches (#99's
+        // screen review), so the extra height all goes to the Transcript.
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(16, 8, 16, 16)
@@ -191,7 +215,6 @@ class MainActivity : Activity(), ChannelClient.Events {
             setPadding(0, 12, 0, 12) // a taller target for a thumb
             // Tap to see who's on (#126); tap again, or wait 5 s, to close it.
             setOnClickListener {
-                if (wakeTouch) return@setOnClickListener
                 val now = SystemClock.elapsedRealtime()
                 if (whosOn.isOpen(now)) whosOn.close() else whosOn.open(now)
                 showPanel()
@@ -228,8 +251,7 @@ class MainActivity : Activity(), ChannelClient.Events {
             minWidth = (paint.measureText("Private: off") + CHIP_ICON_PX + CHIP_GAP_PX + 2 * CHIP_PAD_PX + 1).toInt()
             setOnClickListener {
                 val c = client
-                // A touch that began on a dimmed screen only brightens it (#111's rule for taps).
-                if (wakeTouch || c == null || !c.connected) return@setOnClickListener
+                if (c == null || !c.connected) return@setOnClickListener
                 c.setPrivate(!c.mode.private)
             }
         }
@@ -275,7 +297,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         }
         // The Transcripts, newest at the top, scrolled by a finger (#116). Each is shown in full.
         transcriptRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        transcriptScroll = WakeScrollView(this) { wakeTouch }.apply {
+        transcriptScroll = ScrollView(this).apply {
             isFocusable = false // the wheel changes Channel; it never moves focus or scrolls here
             isVerticalScrollBarEnabled = true
             isScrollbarFadingEnabled = false // a thin bar says there's more below
@@ -457,10 +479,18 @@ class MainActivity : Activity(), ChannelClient.Events {
         setPadding(0, if (newest) 8 else 14, 8, 0) // a little room on the right for the scroll bar
     }
 
+    // Every touch brightens the screen. One that began on a dimmed screen does nothing else:
+    // no view sees it, from the finger going down to it lifting (#111, WakeTouch).
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (ev.actionMasked == MotionEvent.ACTION_DOWN) wakeTouch = dimmed
+        val phase = when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> WakeTouch.Phase.DOWN
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> WakeTouch.Phase.UP
+            else -> WakeTouch.Phase.MOVE
+        }
+        val swallow = wakeTouch.swallows(phase, dimmed)
+        if (swallow && phase == WakeTouch.Phase.DOWN) Log.i(TAG, "Touch on a dimmed screen: only brightens it")
         wake()
-        return super.dispatchTouchEvent(ev)
+        return swallow || super.dispatchTouchEvent(ev)
     }
 
     // Dim the screen after 30 s with nothing happening (#96): it has to stay on to stay
@@ -699,15 +729,4 @@ class MainActivity : Activity(), ChannelClient.Events {
 
         const val TAG = "PopsRadio"
     }
-}
-
-/**
- * A [ScrollView] that holds still while [frozen] says so: a drag that began on a dimmed
- * screen only brightens it (#116, #111's rule for taps). Once the screen is bright, it scrolls.
- */
-private class WakeScrollView(context: Context, private val frozen: () -> Boolean) : ScrollView(context) {
-    override fun onInterceptTouchEvent(ev: MotionEvent) = !frozen() && super.onInterceptTouchEvent(ev)
-
-    @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(ev: MotionEvent) = frozen() || super.onTouchEvent(ev)
 }
