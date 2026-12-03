@@ -13,8 +13,11 @@
 // onSent({ who, spurt, frames }): our own Turn has ended (the service's end came
 //   back). frames is the audio of every Frame it sent, Pre-roll first, in seq order,
 //   for its Transcript. Not called for a Turn lost to a drop: we're no longer a Member.
+//   Nor while the Channel is Private: no Turn is sent for a Transcript then.
 // onTranscript({ who, spurt, name, text, you }): the service's transcript of a Turn,
 //   anyone's, our own included.
+// onPrivate({ on, name }): a Member flipped the Channel's mode: on is true for Private,
+//   false for Transcribe, and name is who flipped it. radio.setPrivate(on) flips it.
 
 import { channelUrl, backoffMs, readFrame, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js";
 import { Turn } from "./talk-turn.js";
@@ -32,9 +35,10 @@ export const STATES = {
 export class Radio {
   constructor({
     base, token, channel, name, source, sink = null, onChange = () => {},
-    onSent = null, onTranscript = null, WebSocketImpl = globalThis.WebSocket,
+    onSent = null, onTranscript = null, onPrivate = null, WebSocketImpl = globalThis.WebSocket,
   }) {
-    Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, WebSocketImpl });
+    Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, onPrivate, WebSocketImpl });
+    this.private = false; // the Channel's mode, as the service last gave it
     this.ws = null;
     this.running = false;
     this.attempt = 0;
@@ -120,6 +124,11 @@ export class Radio {
     this.#refresh();
   }
 
+  /** The Transcribe / Private switch. The mode changes when the service's private comes back. */
+  setPrivate(on) {
+    this.#send([{ t: "private", on }]);
+  }
+
   view() {
     const members = [...this.members].sort((a, b) => a[0] - b[0]).map(([id, name]) => ({ id, name, you: id === this.you }));
     return {
@@ -132,6 +141,7 @@ export class Radio {
       name: this.name,
       note: this.note,
       framesHeard: this.framesHeard,
+      private: this.private,
     };
   }
 
@@ -208,6 +218,7 @@ export class Radio {
         this.members = new Map((m.members ?? []).map((x) => [x.id, x.name]));
         for (const [id, n] of this.members) this.names.set(id, n);
         this.talker = m.talking ?? null;
+        this.private = m.private === true;
         this.note = "";
         if (this.buttonDown) this.note = "Let go and press again to talk";
         break;
@@ -257,7 +268,7 @@ export class Radio {
           } else {
             t?.ended(); // the end of a Turn we'd already let go of
           }
-          if (t?.sent.length) this.onSent?.({ who: this.you, spurt: t.spurt, frames: t.sent });
+          if (t?.sent.length && !this.private) this.onSent?.({ who: this.you, spurt: t.spurt, frames: t.sent });
           this.#pump();
         } else {
           this.note = `${this.members.get(m.who) ?? "Turn"} ended (${m.reason})`;
@@ -271,6 +282,11 @@ export class Radio {
         this.onTranscript?.({ who: m.who, spurt: m.spurt, name, text: m.text.trim(), you: m.who === this.you });
         return;
       }
+      case "private":
+        if (typeof m.on !== "boolean") return;
+        this.private = m.on;
+        this.onPrivate?.({ on: m.on, name: m.name || "Someone" });
+        break;
       default:
         return; // unknown types are ignored, so later versions can add them
     }

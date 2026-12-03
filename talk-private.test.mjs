@@ -184,7 +184,7 @@ test("a flip on one Radio reaches both, and a Turn while Private gives no Transc
   assert.deepEqual(a.flips.at(-1), { on: false, name: "Tab B" });
 
   await turn(a);
-  assert.equal(a.posts, 1, "the next Turn is sent");
+  assert.ok(await until(() => a.posts === 1), "the next Turn is sent, once its end comes back");
   // Words only come back from a service with Workers AI, or one run with FAKE_TRANSCRIPT.
   if (await until(() => b.transcripts.length === 1, 3000)) assert.equal(b.transcripts[0].name, "Tab A");
   else console.log("  no Transcript came back: run the service with FAKE_TRANSCRIPT to check that too");
