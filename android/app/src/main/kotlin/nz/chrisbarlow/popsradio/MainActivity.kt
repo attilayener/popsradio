@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.media.MediaRecorder
 import android.os.Bundle
 import android.os.Handler
@@ -43,14 +44,24 @@ import java.time.LocalDate
  */
 class MainActivity : Activity(), ChannelClient.Events {
 
-    private enum class State(val word: String, val colour: Int) {
-        NOT_CONNECTED("NOT CONNECTED", Color.rgb(0xC7, 0x7C, 0x02)),
+    // The colours decided on #112 (docs/protocol.md "What clients show and play"). White on
+    // the amber is only about 3:1, so NOT CONNECTED and WAIT take dark text.
+    private enum class State(val word: String, val colour: Int, val dark: Boolean = false) {
+        CONNECTING("CONNECTING", Color.rgb(0x55, 0x55, 0x55)),
+        NOT_CONNECTED("NOT CONNECTED", AMBER, dark = true),
         READY("READY", Color.rgb(0x4A, 0x4A, 0x4A)),
         ASKING("…", Color.rgb(0x6A, 0x6A, 0x6A)),
         TALKING("TALKING", Color.rgb(0xC6, 0x28, 0x28)),
-        WAIT("WAIT", Color.rgb(0xC7, 0x7C, 0x02)),
+        WAIT("WAIT", AMBER, dark = true),
         LISTENING("LISTENING", Color.rgb(0x2E, 0x7D, 0x32)),
     }
+
+    /** Whether the R1 is on the Channel, and what the screen shows while it isn't (#114). */
+    private val onChannel = OnChannel()
+    /** Why the R1 last went off the Channel, for under CONNECTING. */
+    private var dropNote: String? = null
+    /** Dark text for the amber states, white for the rest (#112). Null until the first state is drawn. */
+    private var darkInk: Boolean? = null
 
     private lateinit var root: LinearLayout
     private lateinit var word: TextView
@@ -153,7 +164,9 @@ class MainActivity : Activity(), ChannelClient.Events {
         // same Channel, for a new name or microphone, keeps them.
         if (transcripts.channel(channel)) known.clear()
         showTranscripts()
-        whosOn.clear(); you = 0
+        whosOn.clear(); you = 0; waiting = false
+        onChannel.restarted(); dropNote = null
+        scheduleGraceOver()
         // The audio seam: what this R1 sends, and where what it hears goes.
         val source: FrameSource = micSource().also { micIn = it }
         val sink: FrameSink = SinkFanOut(PlaybackSink(), counter)
@@ -171,12 +184,10 @@ class MainActivity : Activity(), ChannelClient.Events {
             orientation = LinearLayout.VERTICAL
             setPadding(16, 8, 16, 16)
         }
-        val faint = Color.argb(0xDD, 0xFF, 0xFF, 0xFF)
         strip = TextView(this).apply {
             textSize = 13f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setTextColor(faint)
             setPadding(0, 12, 0, 12) // a taller target for a thumb
             // Tap to see who's on (#126); tap again, or wait 5 s, to close it.
             setOnClickListener {
@@ -259,7 +270,6 @@ class MainActivity : Activity(), ChannelClient.Events {
             textSize = 14f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setTextColor(faint)
             gravity = Gravity.CENTER
             visibility = View.GONE
         }
@@ -277,9 +287,17 @@ class MainActivity : Activity(), ChannelClient.Events {
         val transcriptBox = FrameLayout(this).apply {
             addView(transcriptScroll, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         }
+        // Orange, as on every client (#112), so it reads as the one thing to press.
         talk = Button(this).apply {
             text = "HOLD TO TALK"
             textSize = 22f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = 24f
+                setColor(TALK_COLOUR)
+            }
+            stateListAnimator = null // no Material lift and shadow over the orange
             setOnTouchListener { _, e ->
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> pressed()
@@ -309,7 +327,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         root.addView(centre, LinearLayout.LayoutParams(full, 0, 1f))
         root.addView(talk, LinearLayout.LayoutParams(full, TALK_HEIGHT_PX))
         setContentView(root)
-        show(State.NOT_CONNECTED, "Connecting…")
+        show(State.CONNECTING)
     }
 
     // The side button sends F9 (tools/r1/magisk-module-ptt). Ignore key repeats.
@@ -394,7 +412,7 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     private fun drawChip(private: Boolean) {
         chipShows = private
-        val ink = if (private) Color.WHITE else Color.argb(0xDD, 0xFF, 0xFF, 0xFF)
+        val ink = if (private) Color.WHITE else ink(0xDD) // the filled purple takes white either way
         modeChip.text = if (private) "Private: on" else "Private: off"
         modeChip.contentDescription = if (private) "Private is on: tap to transcribe" else "Private is off: tap for Private"
         modeChip.setTextColor(ink)
@@ -403,7 +421,7 @@ class MainActivity : Activity(), ChannelClient.Events {
             setBounds(0, 0, CHIP_ICON_PX, CHIP_ICON_PX)
         }
         modeChip.setCompoundDrawables(icon, null, null, null)
-        modeChip.background = android.graphics.drawable.GradientDrawable().apply {
+        modeChip.background = GradientDrawable().apply {
             cornerRadius = 14f
             if (private) setColor(PRIVATE_COLOUR) else setStroke(2, ink)
         }
@@ -427,7 +445,7 @@ class MainActivity : Activity(), ChannelClient.Events {
                 val time = SaidAt.label(at, System.currentTimeMillis())
                 append(time)
                 setSpan(RelativeSizeSpan(0.8f), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                setSpan(ForegroundColorSpan(Color.argb(0xAA, 0xFF, 0xFF, 0xFF)), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(ForegroundColorSpan(ink(0xAA)), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 append("  ")
             }
             val from = length
@@ -435,7 +453,7 @@ class MainActivity : Activity(), ChannelClient.Events {
             setSpan(StyleSpan(Typeface.BOLD), from, from + t.name(known).length + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         textSize = if (newest) 20f else 16f
-        setTextColor(if (newest) Color.WHITE else Color.argb(0xCC, 0xFF, 0xFF, 0xFF))
+        setTextColor(if (newest) ink() else ink(0xCC))
         setPadding(0, if (newest) 8 else 14, 8, 0) // a little room on the right for the scroll bar
     }
 
@@ -483,7 +501,8 @@ class MainActivity : Activity(), ChannelClient.Events {
         channel = to
         getSharedPreferences("radio", MODE_PRIVATE).edit().putString("channel", to).apply()
         restart()
-        show(State.NOT_CONNECTED, "Channel #$to")
+        dropNote = "Channel #$to"
+        refresh()
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
@@ -495,11 +514,13 @@ class MainActivity : Activity(), ChannelClient.Events {
         if (buttonDown) return
         buttonDown = true
         val c = client
-        if (c == null || !c.connected) {
+        // A press off the Channel: the low double buzz, and NOT CONNECTED while it's held (#114).
+        if (onChannel.pressed()) {
             cues.play(CuePlayer.Cue.BUZZ)
-            show(State.NOT_CONNECTED, "Press again once connected")
+            refresh()
             return
         }
+        if (c == null) return
         show(State.ASKING)
         c.talkDown()
     }
@@ -508,14 +529,16 @@ class MainActivity : Activity(), ChannelClient.Events {
         if (!buttonDown) return
         buttonDown = false
         waiting = false
+        onChannel.released()
         client?.talkUp()
-        if (talker == null) show(State.READY) else refresh()
+        refresh()
     }
 
     private fun show(state: State, extra: String? = null) {
         wake() // every screen update comes from something happening
         word.text = state.word
         root.setBackgroundColor(state.colour)
+        if (darkInk != state.dark) { darkInk = state.dark; inkText() }
         // LISTENING and WAIT name the Talker on their own line, so the word stays one line.
         val who = if (state == State.LISTENING || state == State.WAIT) talker?.let { known[it] ?: "Someone" } else null
         talkerLine.text = who ?: ""
@@ -529,15 +552,29 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     // ChannelClient.Events, all on the main thread.
 
-    // Amber NOT CONNECTED until joined, as protocol v0.1's table has it, with what it's doing below.
-    override fun onConnecting() = show(State.NOT_CONNECTED, "Connecting…")
+    // Grey CONNECTING while off the Channel, and silent (#112). A drop keeps the screen for
+    // 2 s while the R1 rejoins, then shows CONNECTING with why it went below.
+    override fun onConnecting() = refresh()
 
     override fun onDisconnected(why: String) {
-        you = 0; whosOn.clear()
-        show(State.NOT_CONNECTED, why)
+        you = 0; whosOn.clear(); waiting = false
+        onChannel.dropped(SystemClock.elapsedRealtime())
+        dropNote = why
+        scheduleGraceOver()
+        refresh()
+    }
+
+    private val graceOver = Runnable { refresh() }
+
+    /** Redraws when a short drop's grace runs out, on the dot rather than at the next tick; or cancels it. */
+    private fun scheduleGraceOver() {
+        ticker.removeCallbacks(graceOver)
+        onChannel.graceLeft(SystemClock.elapsedRealtime())?.let { ticker.postDelayed(graceOver, it) }
     }
 
     override fun onJoined(you: Int, members: Map<Int, String>, talking: Int?) {
+        onChannel.joined(); dropNote = null
+        scheduleGraceOver()
         this.you = you
         whosOn.joined(you, members, talking)
         known.putAll(members)
@@ -602,7 +639,31 @@ class MainActivity : Activity(), ChannelClient.Events {
         panel.text = if (lines.isEmpty()) "Not on #$channel yet" else lines.joinToString("\n")
     }
 
-    private fun refresh() = when {
+    private fun refresh() = when (onChannel.shows(SystemClock.elapsedRealtime())) {
+        OnChannel.Shows.KEEP -> Unit // a short drop: the screen stays as it was
+        OnChannel.Shows.CONNECTING -> show(State.CONNECTING, dropNote)
+        OnChannel.Shows.NOT_CONNECTED -> show(State.NOT_CONNECTED, "Press again once connected")
+        OnChannel.Shows.CHANNEL -> showChannel()
+    }
+
+    /** The text colour for the state on screen now. */
+    private fun ink() = if (darkInk == true) DARK_TEXT else Color.WHITE
+
+    /** The same colour at [alpha], for the lines that matter less. */
+    private fun ink(alpha: Int) = (ink() and 0x00FFFFFF) or (alpha shl 24)
+
+    /** Colours every line for the state's background: dark on the amber, white on the rest. */
+    private fun inkText() {
+        word.setTextColor(ink())
+        talkerLine.setTextColor(ink())
+        modeLine.setTextColor(ink())
+        strip.setTextColor(ink(0xDD))
+        note.setTextColor(ink(0xDD))
+        chipShows = null; showMode()
+        showTranscripts()
+    }
+
+    private fun showChannel() = when {
         waiting -> show(State.WAIT)
         talker == you -> show(State.TALKING)
         talker != null -> show(State.LISTENING)
@@ -623,6 +684,11 @@ class MainActivity : Activity(), ChannelClient.Events {
         const val CHIP_ICON_PX = 26
         const val CHIP_GAP_PX = 6 // between the padlock and the words
         const val CHIP_PAD_PX = 11
+        /** NOT CONNECTED and WAIT's amber, with [DARK_TEXT] on it (#112). */
+        val AMBER = Color.rgb(0xC7, 0x7C, 0x02)
+        val DARK_TEXT = Color.rgb(0x1C, 0x1C, 0x1C)
+        /** The talk button, on every client (#112). */
+        val TALK_COLOUR = Color.rgb(0xE8, 0x6A, 0x1C)
         /** The Private chip's fill, as talk.html's PRIVATE marker (#125). */
         val PRIVATE_COLOUR = Color.rgb(0x6A, 0x1B, 0x9A)
         const val CHIME_MUTE_MS = 600L // the 330 ms chime, about 240 ms of R1 speaker latency (#90), and a margin
