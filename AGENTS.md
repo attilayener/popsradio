@@ -25,6 +25,7 @@ Each lane keeps to its own folder, so two agents never edit the same files.
 | `lane:r1` | `android/` | Needs an R1 over adb. Build and install as in [`android/README.md`](android/README.md) |
 | `lane:web` | `talk.html` and its files at the repo root | The site is served by GitHub Pages at `popsradio.chrisbarlow.nz` |
 | `lane:service` | `service/` | Run and test it as in [`service/README.md`](service/README.md) |
+| `lane:core` | `core/` | The plain C that the ESP32 Radio shares with any other C build. Needs no hardware: test it with `make -C core test` |
 | `human` | none | Work only a person can do. Agents leave these alone |
 
 ## The protocol comes first
