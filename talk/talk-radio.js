@@ -20,6 +20,16 @@
 //   each { who, spurt, name, text, at }. They replace whatever was shown.
 // onPrivate({ on, name }): a Member flipped the Channel's mode: on is true for Private,
 //   false for Transcribe, and name is who flipped it. radio.setPrivate(on) flips it.
+//
+// Joined by reference (RFC 0004), as a paired browser is:
+// connectUrl(): an async function giving the signed /ref/<ref>/ws URL, called afresh for
+//   every join, since each signature has its own ts and nonce. Without it the Radio joins
+//   by name, /channel/<channel>/ws.
+// onListStale(why): the Radio's Channel list may be out of date, so the page fetches it:
+//   "channels" (the service's channels message), "archived" or "deleted" (the service
+//   closed the Channel), or "refused" (the join closed before joined: a browser can't see
+//   why, and 403, 404 and 410 are all answered by the list). Only joined by reference.
+// radio.relabel(name): the Channel was renamed; only the label shown changes.
 
 import { channelUrl, backoffMs, readFrame, agreedVersion, SUBPROTOCOL, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js";
 import { Turn } from "./talk-turn.js";
@@ -42,8 +52,9 @@ export class Radio {
   constructor({
     base, token, channel, name, source, sink = null, onChange = () => {},
     onSent = null, onTranscript = null, onTranscripts = null, onPrivate = null, WebSocketImpl = globalThis.WebSocket,
+    connectUrl = null, onListStale = null,
   }) {
-    Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, onTranscripts, onPrivate, WebSocketImpl });
+    Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, onTranscripts, onPrivate, WebSocketImpl, connectUrl, onListStale });
     this.private = false; // the Channel's mode, as the service last gave it
     this.ws = null;
     this.running = false;
@@ -75,6 +86,7 @@ export class Radio {
 
   stop() {
     this.running = false;
+    this.signing = null;
     this.#stopSource();
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
@@ -140,6 +152,12 @@ export class Radio {
     this.#refresh();
   }
 
+  /** The Channel was renamed: a new label, the same Channel. */
+  relabel(channel) {
+    this.channel = channel;
+    this.#refresh();
+  }
+
   /** The Private control (#136). The mode changes when the service's private comes back. */
   setPrivate(on) {
     this.#send([{ t: "private", on }]);
@@ -163,9 +181,19 @@ export class Radio {
 
   #connect() {
     if (!this.running) return;
+    if (!this.connectUrl) return this.#open(channelUrl(this.base, this.channel, this.token, this.name));
+    const attempt = (this.signing = {}); // a stop, or another connect, while signing drops this one
+    this.connectUrl().then(
+      (url) => { if (this.running && this.signing === attempt) this.#open(url); },
+      (e) => { if (this.running && this.signing === attempt) { this.signing = null; this.#dropped(`Couldn't sign the join (${e.message})`); } },
+    );
+  }
+
+  #open(url) {
+    this.signing = null;
     // The subprotocol agrees the version before anything is sent. A browser fails the
     // connection itself if the service answers one we didn't offer, or none.
-    const ws = new this.WebSocketImpl(channelUrl(this.base, this.channel, this.token, this.name), [SUBPROTOCOL]);
+    const ws = new this.WebSocketImpl(url, [SUBPROTOCOL]);
     ws.binaryType = "arraybuffer";
     this.ws = ws;
     this.version = null;
@@ -182,7 +210,11 @@ export class Radio {
     };
     ws.onclose = (e) => {
       if (ws !== this.ws) return;
+      const wasJoined = this.you !== 0;
       this.#dropped(e.code ? `closed (${e.code})` : "closed");
+      if (!this.connectUrl) return;
+      if (e.reason === "archived" || e.reason === "deleted") this.onListStale?.(e.reason);
+      else if (!wasJoined) this.onListStale?.("refused");
     };
     // A browser can't see the HTTP status of a refused WebSocket, only that it failed.
     ws.onerror = () => {};
@@ -333,6 +365,9 @@ export class Radio {
         break;
       case "transcripts":
         this.onTranscripts?.(keptList(m.list));
+        return;
+      case "channels": // RFC 0004: this Radio's Channel list changed; it carries nothing more
+        if (this.connectUrl) this.onListStale?.("channels");
         return;
       default:
         return; // unknown types are ignored, so later versions can add them
