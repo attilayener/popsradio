@@ -15,6 +15,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "nvs.h"
 
 #include "playout.h"
 #include "session.h"
@@ -28,6 +29,60 @@ static atomic_bool s_capturing;
 
 static SemaphoreHandle_t s_lock;
 static pr_playout s_playout;
+
+/* ---- volume and gain, tuned on the puck and kept in NVS */
+
+static atomic_int s_volume = CONFIG_PR_SPEAKER_VOLUME, s_mic_gain = CONFIG_PR_MIC_GAIN_DB;
+
+static void levels_load(void) {
+    static bool loaded;
+    if (loaded) return;
+    loaded = true;
+    nvs_handle_t nvs;
+    if (nvs_open("radio", NVS_READONLY, &nvs) != ESP_OK) return; /* nothing kept yet */
+    int32_t v;
+    if (nvs_get_i32(nvs, "volume", &v) == ESP_OK) atomic_store(&s_volume, (int)v);
+    if (nvs_get_i32(nvs, "mic_gain", &v) == ESP_OK) atomic_store(&s_mic_gain, (int)v);
+    nvs_close(nvs);
+}
+
+static void level_keep(const char *key, int value) {
+    nvs_handle_t nvs;
+    if (nvs_open("radio", NVS_READWRITE, &nvs) != ESP_OK) return;
+    nvs_set_i32(nvs, key, value);
+    nvs_commit(nvs);
+    nvs_close(nvs);
+}
+
+static int clamp(int v, int lo, int hi) {
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+int audio_volume(void) {
+    levels_load();
+    return atomic_load(&s_volume);
+}
+
+int audio_mic_gain(void) {
+    levels_load();
+    return atomic_load(&s_mic_gain);
+}
+
+void audio_set_volume(int volume) {
+    volume = clamp(volume, 0, 100);
+    atomic_store(&s_volume, volume);
+    if (s_speaker) esp_codec_dev_set_out_vol(s_speaker, volume);
+    level_keep("volume", volume);
+    ESP_LOGI(TAG, "speaker volume %d", volume);
+}
+
+void audio_set_mic_gain(int db) {
+    db = clamp(db, 0, 37);
+    atomic_store(&s_mic_gain, db);
+    if (s_mic) esp_codec_dev_set_in_gain(s_mic, db);
+    level_keep("mic_gain", db);
+    ESP_LOGI(TAG, "microphone gain %d dB", db);
+}
 static struct {
     const int16_t *pcm;
     size_t samples;
@@ -198,16 +253,16 @@ void audio_start(void) {
     esp_codec_dev_sample_info_t format = {.sample_rate = PR_SOUND_RATE, .channel = 1, .bits_per_sample = 16};
     s_speaker = bsp_audio_codec_speaker_init();
     if (s_speaker && esp_codec_dev_open(s_speaker, &format) != ESP_CODEC_DEV_OK) s_speaker = NULL;
-    if (s_speaker) esp_codec_dev_set_out_vol(s_speaker, CONFIG_PR_SPEAKER_VOLUME);
+    if (s_speaker) esp_codec_dev_set_out_vol(s_speaker, audio_volume());
     else ESP_LOGE(TAG, "no speaker: the codec did not start");
 
     s_mic = bsp_audio_codec_microphone_init();
     if (s_mic && esp_codec_dev_open(s_mic, &format) != ESP_CODEC_DEV_OK) s_mic = NULL;
-    if (s_mic) esp_codec_dev_set_in_gain(s_mic, CONFIG_PR_MIC_GAIN_DB);
+    if (s_mic) esp_codec_dev_set_in_gain(s_mic, audio_mic_gain());
     else ESP_LOGE(TAG, "no microphone: the codec did not start");
 
-    ESP_LOGI(TAG, "speaker %s at volume %d, microphone %s at %d dB", s_speaker ? "on" : "off", CONFIG_PR_SPEAKER_VOLUME,
-             s_mic ? "on" : "off", CONFIG_PR_MIC_GAIN_DB);
+    ESP_LOGI(TAG, "speaker %s at volume %d, microphone %s at %d dB", s_speaker ? "on" : "off", audio_volume(),
+             s_mic ? "on" : "off", audio_mic_gain());
 #if CONFIG_PR_AUDIO_SELFTEST
     selftest();
 #endif

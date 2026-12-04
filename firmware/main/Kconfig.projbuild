@@ -32,17 +32,19 @@ menu "Pop's Radio"
     config PR_SPEAKER_VOLUME
         int "Speaker volume, 0 to 100"
         range 0 100
-        default 40
+        default 85
         help
-            The codec maps 0 to 100 onto -50 dB to 0 dB, so 40 is -30 dB. A quiet first guess, to
-            be tuned by ear on the real speaker.
+            The codec maps 0 to 100 onto -50 dB to 0 dB, so 85 is -7.5 dB. This is only where a
+            puck starts: the buttons on its screen change it, and the puck keeps what was set.
 
     config PR_MIC_GAIN_DB
         int "Microphone gain in dB, 0 to 37"
         range 0 37
-        default 30
+        default 37
         help
-            The ES7210's analogue gain, which it sets in 3 dB steps.
+            The ES7210's analogue gain, which it sets in 3 dB steps. At 37 a spoken Turn measured
+            rms 2213 and peak 18212 of 32767; at 30 it was too quiet. This is only where a puck
+            starts: the buttons on its screen change it, and the puck keeps what was set.
 
     config PR_AUDIO_SELFTEST
         bool "Check the microphone and speaker at boot"

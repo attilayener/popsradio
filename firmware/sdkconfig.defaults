@@ -23,6 +23,7 @@ CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 # Per-tag debug logs (esp_log_level_set) need the debug lines compiled in.
 CONFIG_LOG_MAXIMUM_LEVEL_DEBUG=y
 
-# The screen: one big word and a smaller line.
+# The screen: one big word, a smaller line, and the volume and gain rows.
+CONFIG_LV_FONT_MONTSERRAT_20=y
 CONFIG_LV_FONT_MONTSERRAT_28=y
 CONFIG_LV_FONT_MONTSERRAT_48=y

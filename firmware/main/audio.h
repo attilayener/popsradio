@@ -24,6 +24,13 @@ void audio_heard(const pr_header *h, const uint8_t *pcm);
 /* The heard Turn is over: play out what is held. */
 void audio_heard_end(void);
 
+/* The speaker's volume, 0 to 100, and the microphone's gain, 0 to 37 dB. They start from the
+ * Kconfig values. Setting one clamps it, applies it at once and keeps it across restarts. */
+int audio_volume(void);
+void audio_set_volume(int volume);
+int audio_mic_gain(void);
+void audio_set_mic_gain(int db);
+
 /* Plays over whatever is heard. PR_SOUND_ROGER waits until the heard Turn has played out. */
 void audio_sound(pr_sound sound);
 

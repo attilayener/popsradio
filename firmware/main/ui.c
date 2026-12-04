@@ -9,6 +9,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+#include "audio.h"
 #include "pr_version.h"
 
 static const char *TAG = "ui";
@@ -104,6 +105,68 @@ static void on_press(lv_event_t *e) {
     s_on_touch(down);
 }
 
+/* ---- volume and microphone gain: a row of minus, value, plus near the top and the bottom of the
+ * circle. The buttons take their own touches, so they never press the talk button; everywhere
+ * else on the screen still does. */
+
+typedef enum { CTL_VOLUME, CTL_MIC } control;
+static const struct {
+    control which;
+    int step;
+} CTL_STEPS[] = {{CTL_VOLUME, -5}, {CTL_VOLUME, 5}, {CTL_MIC, -3}, {CTL_MIC, 3}};
+static lv_obj_t *s_ctl_value[2];
+
+static void ctl_show(control which) {
+    if (which == CTL_VOLUME) lv_label_set_text_fmt(s_ctl_value[which], "Vol %d", audio_volume());
+    else lv_label_set_text_fmt(s_ctl_value[which], "Mic %d", audio_mic_gain());
+}
+
+static void on_ctl(lv_event_t *e) {
+    const typeof(CTL_STEPS[0]) *c = lv_event_get_user_data(e);
+    if (c->which == CTL_VOLUME) {
+        audio_set_volume(audio_volume() + c->step);
+        audio_sound(PR_SOUND_CHIRP); /* so the new volume is heard */
+    } else {
+        audio_set_mic_gain(audio_mic_gain() + c->step);
+    }
+    ctl_show(c->which);
+}
+
+static void ctl_row(lv_obj_t *screen, control which, lv_align_t align, int y) {
+    lv_obj_t *row = lv_obj_create(screen);
+    lv_obj_remove_style_all(row);
+    lv_obj_add_flag(row, LV_OBJ_FLAG_FLOATING);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE); /* between the buttons is still the talk button */
+    lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    for (int i = 0; i < 3; i++) {
+        if (i == 1) {
+            s_ctl_value[which] = lv_label_create(row);
+            lv_obj_set_width(s_ctl_value[which], 110);
+            lv_obj_set_style_text_font(s_ctl_value[which], &lv_font_montserrat_20, 0);
+            lv_obj_set_style_text_color(s_ctl_value[which], lv_color_white(), 0);
+            lv_obj_set_style_text_align(s_ctl_value[which], LV_TEXT_ALIGN_CENTER, 0);
+            ctl_show(which);
+            continue;
+        }
+        lv_obj_t *button = lv_button_create(row);
+        lv_obj_set_size(button, 64, 56);
+        lv_obj_set_style_bg_color(button, lv_color_white(), 0);
+        lv_obj_set_style_bg_opa(button, LV_OPA_30, 0);
+        lv_obj_set_style_shadow_width(button, 0, 0);
+        lv_obj_set_style_radius(button, 16, 0);
+        void *step = (void *)&CTL_STEPS[which * 2 + (i == 2)];
+        lv_obj_add_event_cb(button, on_ctl, LV_EVENT_SHORT_CLICKED, step);
+        lv_obj_add_event_cb(button, on_ctl, LV_EVENT_LONG_PRESSED_REPEAT, step);
+        lv_obj_t *sign = lv_label_create(button);
+        lv_obj_set_style_text_font(sign, &lv_font_montserrat_28, 0);
+        lv_label_set_text_static(sign, i == 2 ? "+" : "-");
+        lv_obj_center(sign);
+    }
+    lv_obj_align(row, align, 0, y);
+}
+
 /* The BSP leaves the AXP2101 power chip alone, so the panel only lights if its rails are already
  * on. xiaozhi's board file for this board runs everything from DC1 at 3.3 V plus ALDO1 at 3.3 V
  * with every other rail off; this turns those two on if they are not, switches nothing off, and
@@ -189,6 +252,10 @@ void ui_start(void (*on_touch)(bool down)) {
     lv_label_set_long_mode(version, LV_LABEL_LONG_MODE_WRAP);
     lv_label_set_text_static(version, PR_VERSION);
     lv_obj_align(version, LV_ALIGN_BOTTOM_MID, 0, -30);
+
+    /* Rows this far in from the edge fit inside the circle. */
+    ctl_row(screen, CTL_VOLUME, LV_ALIGN_TOP_MID, 56);
+    ctl_row(screen, CTL_MIC, LV_ALIGN_BOTTOM_MID, -56);
 
     render(NULL);
     lv_timer_create(render, 20, NULL);

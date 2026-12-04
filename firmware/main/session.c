@@ -3,6 +3,7 @@
  * and every send to the Channel service comes from the same task, in order. */
 #include "session.h"
 
+#include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -137,6 +138,17 @@ static void rec_add(const uint8_t *pcm) {
 
 static void rec_send(uint16_t who, uint16_t spurt, bool private_on) {
     if (rec.skip || rec.pcm_bytes == 0) return;
+    /* How loud the Turn was, for tuning PR_MIC_GAIN_DB: full scale is 32767. */
+    const int16_t *samples = (const int16_t *)(rec.wav + WAV_HEADER_BYTES);
+    size_t count = rec.pcm_bytes / 2;
+    int peak = 0;
+    uint64_t squares = 0;
+    for (size_t i = 0; i < count; i++) {
+        int v = samples[i] < 0 ? -samples[i] : samples[i];
+        if (v > peak) peak = v;
+        squares += (uint64_t)(v * v);
+    }
+    ESP_LOGI(TAG, "Turn %u level: rms %d, peak %d of 32767", spurt, (int)sqrt((double)(squares / count)), peak);
     if (private_on) {
         ESP_LOGI(TAG, "the Channel is Private: Turn %u is not sent for a Transcript", spurt);
         rec.pcm_bytes = 0;
