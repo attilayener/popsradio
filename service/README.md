@@ -170,6 +170,14 @@ A Channel is `{"ref", "name", "position", "archived"}`. A name follows the join 
 
 **Behind Cloudflare Access on the deployed service (#204).** The Portal reaches the API at `https://popsradio.chrisbarlow.nz/portal/api/channels`, with the same routes below that. A Worker route sends that path to this service; the site's DNS record is proxied so it can. Cloudflare Access guards `popsradio.chrisbarlow.nz/portal` and everything under it with the "Pop's Radio Portal" app: its "Admins" policy names the Admins' emails, who sign in with a one-time code. The service then checks the token Access adds (`Cf-Access-Jwt-Assertion`): signed by the team's key (RS256), for the app's audience tag (`ACCESS_AUD`), from the team (`ACCESS_TEAM_DOMAIN`), and not expired. Anything else is **401**, so going round Access, say to `pops-api.chrisbarlow.nz/portal/api/channels`, gets nowhere. To add or remove an Admin, change the policy in Zero Trust → Access → Applications.
 
+**Scripts and agents** call the same API with a Cloudflare Access service token instead of a browser sign-in. Each person has their own token, `popsradio-portal-cli` (Chris) and `popsradio-portal-richard`, both valid to 4 December 2027, so either can be revoked alone. Both are let in by the app's second policy, "Portal CLI (service token)" (Service Auth). Each person keeps their own client ID and secret in the gitignored `service/.portal-service-token`; never print or commit them. Revoke or renew it in Zero Trust → Access → Service credentials.
+
+```
+set -a; . service/.portal-service-token; set +a
+curl -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" \
+  https://popsradio.chrisbarlow.nz/portal/api/channels
+```
+
 **The record of changes (#252).** Every change an Admin makes through the API above is recorded in the Account, in its own table beside the register, so it survives deploys. Each change writes one entry, in the same call to the register as the change itself, so a refused change (400, 404, 409) writes none. Deleting a Channel keeps its entries. Each change is also one line in the Worker's logs, such as `portal change: chris@example.com renamed <ref> dave -> hello-dave`.
 
 | Request | Does |
