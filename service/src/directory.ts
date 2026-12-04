@@ -82,6 +82,23 @@ export class Directory extends DurableObject<Env> {
     return this.sql.exec<{ account: string }>("SELECT account FROM radio_keys WHERE key = ?", key).toArray()[0]?.account ?? null;
   }
 
+  /**
+   * Indexes `who`'s role in `account` as the Account's register has it (#337): the
+   * register changes first, then this, so a retry after a failure here puts it right.
+   * Their place in the order of their Accounts stays.
+   */
+  async index(who: string, account: string, role: Role): Promise<void> {
+    who = who.toLowerCase();
+    if (this.sql.exec("UPDATE persons SET role = ? WHERE who = ? AND account = ?", role, who, account).rowsWritten === 0) {
+      this.sql.exec("INSERT INTO persons (who, account, role) VALUES (?, ?, ?)", who, account, role);
+    }
+  }
+
+  /** Forgets that `who` is in `account`, once the register has them gone (#337). */
+  async forget(who: string, account: string): Promise<void> {
+    this.sql.exec("DELETE FROM persons WHERE who = ? AND account = ?", who.toLowerCase(), account);
+  }
+
   /** The first Account, moved in if it hasn't been; tried again on the next call if that fails. */
   private settle(): Promise<string> {
     this.settled ??= this.moveIn().catch((e) => {

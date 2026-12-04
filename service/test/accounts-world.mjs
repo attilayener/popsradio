@@ -129,6 +129,17 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
     register: (id) => env.ACCOUNT.get(id),
     /** The directory's own storage, for setting up Accounts this ticket can't make yet. */
     directorySql: () => sql("directory"),
+    /**
+     * Puts `who` in Account `account` with `role`, in both the register and the directory,
+     * as adding a Person (#338) will. For setting up tests: the Account's record of
+     * changes gets the register's `added` entry.
+     */
+    async seat(who, account, role) {
+      await env.DIRECTORY.get().firstAccount(); // the first Account moves in before anyone is seated
+      env.ACCOUNT.get(account).addPerson(who, role);
+      sql("directory").exec("INSERT OR IGNORE INTO accounts (id, created) VALUES (?, 0)", account);
+      sql("directory").exec("INSERT INTO persons (who, account, role) VALUES (?, ?, ?)", who.toLowerCase(), account, role);
+    },
     /** A fresh service over the same storage, as after a deploy. */
     restart: (more = {}) => world({ ...vars, ...more }, { stores, transcripts, channelCalls }),
   };

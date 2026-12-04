@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { portalApi, nameProblem, asName, talkLink, inOrder, moved, deleteWarning, SIGNED_OUT } from "./portal.js";
 import { changeText, changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js";
 import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js";
+import { chooseAccount, switcherOptions, roleText, canManage, noRoleNote } from "./portal.js";
 
 const ch = (ref, name, position, archived = false) => ({ ref, name, position, archived });
 
@@ -13,7 +14,8 @@ const ch = (ref, name, position, archived = false) => ({ ref, name, position, ar
 function fakeFetch(...replies) {
   const calls = [];
   const f = async (url, init = {}) => {
-    calls.push({ url, method: init.method ?? "GET", body: init.body === undefined ? undefined : JSON.parse(init.body) });
+    const account = init.headers?.["Pops-Account"];
+    calls.push({ url, method: init.method ?? "GET", body: init.body === undefined ? undefined : JSON.parse(init.body), ...(account && { account }) });
     const r = replies.shift();
     if (r instanceof Error) throw r;
     const { status = 200, body = null, type = "application/json" } = r;
@@ -228,4 +230,62 @@ test("the Archived tab counts the archived Channels when there are any", () => {
   assert.equal(archivedLabel(0), "Archived");
   assert.equal(archivedLabel(1), "Archived (1)");
   assert.equal(archivedLabel(2), "Archived (2)");
+});
+
+// The Account switcher (#337).
+const FAMILY = { account: "f".repeat(64), name: "Family", role: "owner" };
+const CLUB = { account: "c".repeat(64), name: null, role: "none" };
+
+test("accounts asks for the Person's Accounts, naming none; every other call names the chosen Account", async () => {
+  const f = fakeFetch({ body: { who: "pat@example.com", list: [FAMILY, CLUB] } }, { body: { list: [] } }, { body: { list: [] } }, { status: 204 });
+  let chosen = FAMILY.account;
+  const api = portalApi(f, () => chosen);
+  assert.deepEqual(await api.accounts(), { who: "pat@example.com", list: [FAMILY, CLUB] });
+  await api.list();
+  chosen = CLUB.account;
+  await api.changes(20);
+  await api.remove("b".repeat(32));
+  assert.deepEqual(f.calls.map((c) => `${c.method} ${c.url} ${c.account ?? "-"}`), [
+    "GET /portal/api/accounts -",
+    `GET /portal/api/channels ${FAMILY.account}`,
+    `GET /portal/api/changes?limit=20 ${CLUB.account}`,
+    `DELETE /portal/api/channels/${"b".repeat(32)} ${CLUB.account}`,
+  ]);
+});
+
+test("the Account shown is the one chosen before, if the Person is still in it; otherwise their first", () => {
+  assert.equal(chooseAccount([FAMILY, CLUB], CLUB.account), CLUB.account);
+  assert.equal(chooseAccount([FAMILY, CLUB], "gone"), FAMILY.account);
+  assert.equal(chooseAccount([FAMILY, CLUB], null), FAMILY.account);
+  assert.equal(chooseAccount([], FAMILY.account), null);
+});
+
+test("each Account is shown by its name, or by its place in the list until it has one, with the Person's role", () => {
+  assert.deepEqual(switcherOptions([FAMILY, CLUB, { ...CLUB, account: "d".repeat(64), role: "admin" }]), [
+    { value: FAMILY.account, text: "Family (Owner)" },
+    { value: CLUB.account, text: "Account 2 (No role)" },
+    { value: "d".repeat(64), text: "Account 3 (Admin)" },
+  ]);
+  assert.equal(roleText("owner"), "Owner");
+  assert.equal(roleText("admin"), "Admin");
+  assert.equal(roleText("none"), "No role");
+});
+
+test("Owners and Admins manage the Account's Channels; a Person with no role is told who does", () => {
+  assert.equal(canManage("owner"), true);
+  assert.equal(canManage("admin"), true);
+  assert.equal(canManage("none"), false);
+  assert.equal(canManage(undefined), false);
+  assert.equal(noRoleNote("Family"), "You have no role in Family, so you can't change its Channels. Its Owners and Admins can.");
+});
+
+test("role changes and leaving are worded, with the Person marked out", () => {
+  const person = (action, more) => change(action, "pat@example.com", { ref: null, ...more });
+  assert.equal(changeText(person("role changed", { from: "none", role: "admin" })), "made pat@example.com an Admin");
+  assert.equal(changeText(person("role changed", { from: "admin", role: "owner" })), "made pat@example.com an Owner");
+  assert.equal(changeText(person("role changed", { from: "owner", role: "none" })), "took pat@example.com's role away");
+  assert.equal(changeText(person("left")), "left the Account");
+  assert.equal(changeText(person("added")), "added pat@example.com");
+  assert.equal(changeText(change("moved in", null, { ref: null })), "moved the Account in");
+  assert.deepEqual(changeParts(person("role changed", { from: "none", role: "admin" })), ["made ", { person: "pat@example.com" }, " an Admin"]);
 });
