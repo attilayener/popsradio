@@ -87,7 +87,10 @@ export class Receiver {
       this.queue.push({ f, pcm: f.audio });
     } else if (f.codec === CODEC_OPUS) {
       if (!this.makeDecoder) {
-        if (!this.told) (this.told = true), this.onUnsupported();
+        if (!this.told) {
+          this.told = true;
+          this.onUnsupported();
+        }
         return;
       }
       const dec = this.#decoderFor(f);
@@ -114,7 +117,7 @@ export class Receiver {
   #decoderFor({ sender, spurt }) {
     const cur = this.decoder;
     if (cur && cur.sender === sender && cur.spurt === spurt) return cur;
-    if (cur) this.#close(cur);
+    if (cur) this.#retire(cur);
     const gen = ++this.gen;
     const d = this.makeDecoder(
       (seq, samples, rate) => this.#decoded(gen, seq, samples, rate),
@@ -123,9 +126,13 @@ export class Receiver {
     return (this.decoder = { d, gen, sender, spurt });
   }
 
-  #close(dec) {
-    try { dec.d.close(); } catch {}
-    this.#dropPending(dec.gen);
+  /** The last Turn's decoder: let it give back what it holds, then close it. */
+  #retire(dec) {
+    const close = () => {
+      try { dec.d.close(); } catch {}
+      this.#dropPending(dec.gen);
+    };
+    Promise.resolve(dec.d.flush?.()).catch(() => {}).then(close);
   }
 
   #decoded(gen, seq, samples, rate) {
@@ -167,30 +174,36 @@ export class Receiver {
  *
  *   codecSource(mic, { codec: () => 0 or 1, makeEncoder })
  *
- * makeEncoder(onPacket, onError) gives { encode(pcm), close() }, calling onPacket
- * with one Opus packet per 20 ms of PCM, in order. null means this browser can't
- * encode Opus: codec 0 is sent instead.
+ * makeEncoder(onPacket, onError) gives { encode(pcm), flush(), close() }, calling
+ * onPacket with one Opus packet per 20 ms of PCM, in order. null means this browser
+ * can't encode Opus: codec 0 is sent instead.
+ *
+ * stop() drops whatever the encoder still holds (denied, a drop). finish(), for the
+ * button coming up, stops the microphone at once but lets the encoder give back
+ * the last packets first; it returns a promise for that, or null for codec 0.
  */
+export const FINISH_MS = 250; // the most a let-go waits for the encoder's last packets
+
 export function codecSource(mic, { codec, makeEncoder }) {
-  let enc = null;
-  let current = CODEC_PCM;
+  let enc = null; // this Turn's encoder: its packets are pushed
   let warned = false;
-  const stopEncoder = () => {
-    try { enc?.close(); } catch {}
-    enc = null;
+  const close = (e) => {
+    try { e?.close(); } catch {}
   };
   return {
     get label() { return mic.label; },
-    /** The codec the latest press sends. */
-    sending: () => current,
     start(push) {
-      stopEncoder();
-      current = codec() === CODEC_OPUS ? CODEC_OPUS : CODEC_PCM;
-      if (current === CODEC_OPUS && !makeEncoder) {
-        if (!warned) (warned = true), console.warn("talk: this browser can't encode Opus, so it sends codec 0");
-        current = CODEC_PCM;
+      close(enc);
+      enc = null;
+      let sending = codec() === CODEC_OPUS ? CODEC_OPUS : CODEC_PCM;
+      if (sending === CODEC_OPUS && !makeEncoder) {
+        if (!warned) {
+          warned = true;
+          console.warn("talk: this browser can't encode Opus, so it sends codec 0");
+        }
+        sending = CODEC_PCM;
       }
-      if (current === CODEC_PCM) return mic.start(push);
+      if (sending === CODEC_PCM) return mic.start(push);
       // Each Turn is its own Opus stream: a fresh encoder for each press.
       const waiting = []; // the PCM of each 20 ms the encoder hasn't given back yet
       let failed = false;
@@ -202,10 +215,10 @@ export function codecSource(mic, { codec, makeEncoder }) {
         },
         (e) => {
           if (enc !== mine || failed) return;
-          // Carry on in codec 0 for the rest of the Turn rather than go quiet.
+          // Carry on in codec 0 for the rest of the Turn rather than go quiet: every
+          // Radio plays both, Frame by Frame.
           console.warn("talk: Opus encoder failed, sending codec 0 for the rest of this Turn:", e?.message ?? e);
           failed = true;
-          current = CODEC_PCM;
         },
       );
       enc = mine;
@@ -217,7 +230,21 @@ export function codecSource(mic, { codec, makeEncoder }) {
     },
     stop() {
       mic.stop();
-      stopEncoder();
+      close(enc);
+      enc = null;
+    },
+    finish() {
+      mic.stop();
+      const mine = enc;
+      if (!mine) return null;
+      let timer;
+      const timeout = new Promise((res) => { timer = setTimeout(res, FINISH_MS); });
+      // Until a new press replaces it, the encoder's last packets still go to this Turn.
+      return Promise.race([Promise.resolve(mine.flush?.()).catch(() => {}), timeout]).then(() => {
+        clearTimeout(timer);
+        if (enc === mine) enc = null;
+        close(mine);
+      });
     },
     close() {
       this.stop();

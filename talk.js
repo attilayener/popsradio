@@ -19,7 +19,7 @@ import { createPlayer } from "./talk-player.js";
 import { openMic } from "./talk-mic.js";
 import { sendTurn, olderTranscripts } from "./talk-transcript.js";
 import { mergeLines, timeOf, who } from "./talk-log.js";
-import { safeBase } from "./talk-wire.js";
+import { safeBase, CODEC_PCM } from "./talk-wire.js";
 import { privateChip } from "./talk-private.js";
 import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js";
 import { opusCodecs } from "./talk-opus.js";
@@ -41,9 +41,12 @@ if (chosen.save) store.set("codec", chosen.save);
 const sendCodec = () => chooseSendCodec(null, store.get("codec")).codec;
 // What this browser's WebCodecs can do with Opus; null makers where it can't.
 const none = { makeDecoder: null, makeEncoder: null };
-const opus = await Promise.race([opusCodecs().catch(() => none), new Promise((r) => setTimeout(() => r(none), 3000))]);
+// isConfigSupported answers in milliseconds; 1 s is the most the page waits for it.
+let giveUp;
+const opus = await Promise.race([opusCodecs().catch(() => none), new Promise((r) => { giveUp = setTimeout(() => r(none), 1000); })]);
+clearTimeout(giveUp);
 /** The codec this browser sends on its next Turn: Opus only if switched on and it can encode. */
-const sending = () => (sendCodec() === CODEC_OPUS && opus.makeEncoder ? CODEC_OPUS : 0);
+const sending = () => (sendCodec() === CODEC_OPUS && opus.makeEncoder ? CODEC_OPUS : CODEC_PCM);
 
 let radio = null;
 let audio = null; // { ctx, player }, made on the Join tap: browsers need a tap before audio

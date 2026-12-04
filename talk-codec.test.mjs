@@ -101,7 +101,7 @@ test("a codec 0 Turn after a codec 1 Turn waits its turn, so order is kept", () 
   assert.deepEqual(played.map((p) => p.slice(0, 4)), [["frame", 2, 5, 0], ["end", 2], ["frame", 3, 0, 0]]);
 });
 
-test("the decoder is reset for each Turn: a new sender or spurt gets a fresh one", () => {
+test("the decoder is reset for each Turn: a new sender or spurt gets a fresh one", async () => {
   const { r, made } = receiver();
   r.frame(f1(2, 5, 0));
   made[0].out();
@@ -110,7 +110,8 @@ test("the decoder is reset for each Turn: a new sender or spurt gets a fresh one
   made[0].out();
   r.frame(f1(2, 6, 0));
   assert.equal(made.length, 2, "next spurt: a fresh decoder");
-  assert.ok(made[0].closed, "the old one is closed");
+  await new Promise((res) => setImmediate(res));
+  assert.ok(made[0].closed, "the old one is closed, once it has given back what it held");
   r.frame(f1(3, 6, 0));
   assert.equal(made.length, 3, "another sender: a fresh decoder");
 });
@@ -147,6 +148,20 @@ test("a decode that never comes back doesn't hold up what follows once the Turn 
   assert.deepEqual(played.map((p) => p.slice(0, 4)), [["frame", 2, 5, 0], ["end", 2], ["frame", 3, 0, 0]]);
 });
 
+test("the next Turn's decoder doesn't drop the last Turn's Frames still being decoded", async () => {
+  const { r, played, made } = receiver();
+  r.frame(f1(2, 5, 0));
+  r.frame(f1(2, 5, 1));
+  r.end(2);
+  r.frame(f1(3, 0, 0)); // the next Turn's Pre-roll, straight after
+  assert.equal(made.length, 2);
+  made[0].out(); // the last Turn's decoder still gives back what it held
+  made[1].out();
+  await new Promise((res) => setImmediate(res));
+  assert.deepEqual(played.map((p) => p.slice(0, 4)), [["frame", 2, 5, 0], ["frame", 2, 5, 1], ["end", 2], ["frame", 3, 0, 0]]);
+  assert.ok(made[0].closed, "then it is closed");
+});
+
 test("where Opus can't be decoded, codec 1 Frames are dropped with one note, and codec 0 still plays", () => {
   const { r, played, notes } = receiver({ makeDecoder: null });
   r.frame(f1(2, 5, 0));
@@ -165,14 +180,26 @@ test("an unknown codec is dropped", () => {
 
 // --- Sending: the codec switch, Opus Frames and Pre-roll -------------------------
 
-/** A fake encoder: each 640-byte Frame of PCM comes out at once as a 60-byte packet starting with its first byte. */
-function fakeEncoders() {
+/**
+ * A fake encoder: each 640-byte Frame of PCM comes out as a 60-byte packet starting
+ * with its first byte: at once, or with { async: true } only on out() or flush(),
+ * as WebCodecs gives them back later.
+ */
+function fakeEncoders({ async = false } = {}) {
   const made = [];
   const make = (onPacket) => {
     const e = {
-      closed: false, inputs: 0,
-      encode(p) { this.inputs++; const pkt = new Uint8Array(60); pkt[0] = p[0]; if (!this.closed) onPacket(pkt); },
-      close() { this.closed = true; },
+      closed: false, inputs: 0, held: [],
+      encode(p) {
+        this.inputs++;
+        const pkt = new Uint8Array(60);
+        pkt[0] = p[0];
+        if (async) this.held.push(pkt);
+        else if (!this.closed) onPacket(pkt);
+      },
+      out() { for (const pkt of this.held.splice(0)) if (!this.closed) onPacket(pkt); },
+      flush() { return Promise.resolve().then(() => this.out()); },
+      close() { this.closed = true; this.held = []; },
     };
     made.push(e);
     return e;
@@ -190,9 +217,9 @@ class FakeWS {
   frames() { return this.sent.filter((m) => m.seq !== undefined); }
 }
 
-function sendingRadio(codecSetting) {
+function sendingRadio(codecSetting, encOpts) {
   const mic = { push: null, start(p) { this.push = p; }, stop() { this.push = null; } };
-  const enc = fakeEncoders();
+  const enc = fakeEncoders(encOpts);
   const sent = [];
   const setting = { codec: codecSetting };
   const source = codecSource(mic, { codec: () => setting.codec, makeEncoder: enc.make });
@@ -231,6 +258,38 @@ test("switched to codec 1, each Frame is one Opus packet with codec 1, Pre-roll 
     [[1, 0, 68, 10], [1, 1, 68, 11], [1, 2, 68, 12], [1, 3, 68, 13], [1, 4, 68, 14]], "Pre-roll held as encoded Frames, sent first");
   assert.deepEqual(s.sent[0].frames.map((p) => [p.byteLength, p[0]]), [[640, 10], [640, 11], [640, 12], [640, 13], [640, 14]],
     "the Transcript still gets the captured 16 kHz PCM, Pre-roll included");
+  s.r.stop();
+});
+
+test("letting go sends the packets still in the encoder, then end; the Transcript has all the PCM", async () => {
+  const s = sendingRadio(1, { async: true });
+  s.r.press();
+  s.ws.from({ t: "granted" });
+  for (let i = 0; i < 3; i++) s.mic.push(pcm(10 + i));
+  s.enc.made[0].out();
+  s.mic.push(pcm(13)); // still in the encoder when the button comes up
+  s.mic.push(pcm(14));
+  s.r.release();
+  assert.equal(s.mic.push, null, "the microphone stops at once");
+  await new Promise((res) => setImmediate(res));
+  const kinds = s.ws.sent.filter((m) => m.t === "end" || m.seq !== undefined).map((m) => m.t ?? m.seq);
+  assert.deepEqual(kinds, [0, 1, 2, 3, 4, "end"], "every packet, then end");
+  s.ws.from({ t: "end", who: 1, reason: "end" });
+  assert.deepEqual(s.sent[0].frames.map((p) => p[0]), [10, 11, 12, 13, 14]);
+  assert.ok(s.enc.made[0].closed);
+  s.r.stop();
+});
+
+test("let go before granted, the packets still in the encoder join the Pre-roll", async () => {
+  const s = sendingRadio(1, { async: true });
+  s.r.press();
+  s.mic.push(pcm(10));
+  s.mic.push(pcm(11));
+  s.r.release();
+  await new Promise((res) => setImmediate(res));
+  s.ws.from({ t: "granted" });
+  const kinds = s.ws.sent.filter((m) => m.t === "end" || m.seq !== undefined).map((m) => m.t ?? [m.seq, m.codec]);
+  assert.deepEqual(kinds, [[0, 1], [1, 1], "end"]);
   s.r.stop();
 });
 
@@ -276,7 +335,6 @@ test("where Opus can't be encoded, codec 1 falls back to codec 0", (t) => {
   source.start((x) => got.push(x));
   mic.push(pcm(3));
   assert.equal(got[0].byteLength, 640, "plain codec 0 PCM");
-  assert.equal(source.sending(), 0);
 });
 
 test("an encoder error mid-Turn carries on in codec 0 for the rest of that Turn", (t) => {

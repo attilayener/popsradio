@@ -84,6 +84,7 @@ function makeEncoder(onPacket, onError) {
         data.close();
       }
     },
+    flush: () => (e.state === "configured" ? e.flush() : Promise.resolve()),
     close: () => { if (e.state !== "closed") e.close(); },
   };
 }
