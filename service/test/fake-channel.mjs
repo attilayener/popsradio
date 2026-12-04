@@ -65,5 +65,7 @@ export async function channel(stored) {
   };
   const ch = new Channel(ctx, {});
   await new Promise((r) => setImmediate(r)); // the constructor's storage read
-  return { ch, join: async (name) => (await ch.fetch({ url: `http://x/?name=${name}` }), sockets.at(-1)) };
+  // `connect` gives the Channel's Response; `join` the Member's socket.
+  const connect = (name, headers = {}) => ch.fetch({ url: `http://x/?name=${name}`, headers: new Headers(headers) });
+  return { ch, connect, join: async (name) => (await connect(name), sockets.at(-1)) };
 }
