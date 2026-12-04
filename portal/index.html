@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pop's Radio: Portal</title>
-<meta name="description" content="The Portal: where an Admin manages the Account's Channels.">
+<meta name="description" content="The Portal: where an Admin manages the Account's Channels and Radios.">
 <meta name="robots" content="noindex">
 <link rel="icon" type="image/svg+xml" href="/images/favicon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -14,8 +14,8 @@
      /portal/api/channels, at this origin, behind the same sign-in.
      ?v=: bump when portal.css or the scripts change (GitHub Pages caches 10 min). -->
 <link rel="stylesheet" href="/site.css">
-<link rel="stylesheet" href="/portal/portal.css?v=253-menu">
-<script type="module" src="/portal/page.js?v=253-menu"></script>
+<link rel="stylesheet" href="/portal/portal.css?v=280-radios">
+<script type="module" src="/portal/page.js?v=280-radios"></script>
 </head>
 <body>
 <header class="top">
@@ -27,12 +27,13 @@
 
 <main class="wrap portal">
   <h1>Portal</h1>
-  <p class="muted">Manage the Account's Channels.</p>
+  <p class="muted">Manage the Account's Channels and Radios.</p>
 
   <!-- The menu (#253): one part at a time, the chosen one kept in the URL's hash. -->
   <nav class="menu" aria-label="Portal">
     <div role="tablist" aria-label="Portal">
       <button type="button" role="tab" id="tab-channels" aria-controls="panel-channels" aria-selected="true">Channels</button>
+      <button type="button" role="tab" id="tab-radios" aria-controls="panel-radios" aria-selected="false" tabindex="-1">Radios</button>
       <button type="button" role="tab" id="tab-archived" aria-controls="panel-archived" aria-selected="false" tabindex="-1">Archived</button>
       <button type="button" role="tab" id="tab-changes" aria-controls="panel-changes" aria-selected="false" tabindex="-1">Recent changes</button>
     </div>
@@ -41,7 +42,7 @@
   <p id="status" class="status" role="status" aria-live="polite" hidden></p>
 
   <section id="panel-channels" role="tabpanel" aria-labelledby="tab-channels" tabindex="0">
-    <p class="muted">The Account's Channels, in order. Each one's link opens talk.html on that Channel; it grants nothing.</p>
+    <p class="muted">The Account's Channels, in order. Each one's link opens talk.html on that Channel; it grants nothing. Its Members are the Radios that have it on their wheel.</p>
 
     <form id="add" class="add" novalidate>
       <label for="new-name">New Channel name</label>
@@ -57,6 +58,13 @@
     <p id="none" class="muted" hidden>No Channels yet. Add one above.</p>
   </section>
 
+  <!-- Paired Radios (#280): each one's Channels in its order (its wheel), its name, and removing it. -->
+  <section id="panel-radios" role="tabpanel" aria-labelledby="tab-radios" tabindex="0" hidden>
+    <p class="muted">The Account's Radios. Each one's Channels are in the order its wheel uses them: it starts on the first. A change reaches the Radio at once.</p>
+    <ol id="radios" class="channels radios" aria-label="Radios"></ol>
+    <p id="none-radios" class="muted" hidden>No Radios yet. A Radio is added with the Pairing code it shows.</p>
+  </section>
+
   <section id="panel-archived" role="tabpanel" aria-labelledby="tab-archived" tabindex="0" hidden>
     <p class="muted">An archived Channel is off every Radio and keeps its Transcripts. Bring it back, or delete it for good.</p>
     <ol id="archived" class="channels" aria-label="Archived Channels"></ol>
@@ -64,7 +72,7 @@
   </section>
 
   <section id="panel-changes" role="tabpanel" aria-labelledby="tab-changes" tabindex="0" hidden>
-    <p class="muted">Who changed which Channel, and when, newest first.</p>
+    <p class="muted">Who changed which Channel or Radio, and when, newest first.</p>
     <ol id="changes" class="changes" aria-label="Recent changes"></ol>
     <p id="changes-note" class="muted" hidden></p>
     <button id="more-changes" class="btn small" type="button" hidden>Show more</button>
@@ -76,7 +84,7 @@
     <p id="confirm-text"></p>
     <div class="row">
       <button class="btn" value="cancel" autofocus>Keep it</button>
-      <button class="btn danger" value="delete">Delete</button>
+      <button id="confirm-go" class="btn danger" value="delete">Delete</button>
     </div>
   </form>
 </dialog>

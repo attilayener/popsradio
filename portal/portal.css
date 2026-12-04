@@ -16,7 +16,7 @@
 .portal [role="tabpanel"] { padding: 0; } /* not site.css's section padding */
 [role="tabpanel"]:focus-visible { outline-offset: 6px; border-radius: 4px; }
 [role="tabpanel"] > .muted:first-child { margin-top: 0; }
-/* A phone: the three tabs share one row. */
+/* A phone: the four tabs share one row. */
 @media (max-width: 480px) {
   .menu [role="tablist"] { flex-wrap: nowrap; gap: 0; }
   .menu [role="tab"] { flex: 1 1 auto; padding: 8px 6px; font-size: 0.9rem; white-space: nowrap; }
@@ -67,3 +67,32 @@ dialog { background: var(--panel); color: var(--ink); border: 1.5px solid var(--
 dialog::backdrop { background: rgb(0 0 0 / 0.5); }
 dialog p { font-weight: 700; }
 dialog .row { justify-content: flex-end; }
+
+/* Paired Radios (#280): a Radio's name is a person's words, not a Channel name, so it's not set in mono. */
+.radio-name { font-weight: 700; overflow-wrap: anywhere; }
+.radios .radio-name { font-size: 1.2rem; flex: 1; min-width: 0; }
+.radios .model { font: 600 0.8rem "IBM Plex Mono", monospace; color: var(--muted); border: 1.5px solid var(--line); border-radius: 999px; padding: 2px 10px; }
+.radios .wheel-text { margin: 0; }
+.radio-input { font-family: "Atkinson Hyperlegible", sans-serif; }
+.wheel-editor { display: grid; gap: 8px; border-top: 1.5px solid var(--line); padding-top: 10px; }
+.wheel-editor p { margin: 0; }
+.wheel { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.wheel li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wheel .pos { font: 600 0.85rem "IBM Plex Mono", monospace; color: var(--muted); min-width: 1.6em; }
+.wheel .tick { display: flex; align-items: center; gap: 8px; flex: 1; min-height: 40px; cursor: pointer; }
+.wheel .tick input { min-width: 0; min-height: 0; width: 20px; height: 20px; flex: none; accent-color: var(--accent); }
+.wheel .name { font: 600 1rem "IBM Plex Mono", monospace; }
+
+/* A Channel's Members (#280), under its actions. */
+.members { border-top: 1.5px solid var(--line); padding-top: 8px; display: grid; gap: 6px; }
+.members p { margin: 0; }
+.member-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.channels .member-list li, .channels .wheel li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: none; border: 0; border-radius: 0; padding: 0; }
+.member-list .radio-name { flex: 1; min-width: 0; }
+.presence { font-size: 0.85rem; color: var(--muted); }
+.presence.on { color: var(--good); font-weight: 700; }
+.presence.on::before { content: "● "; }
+.add-member select {
+  font: 700 0.95rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel);
+  border: 1.5px solid var(--line); border-radius: 12px; padding: 6px 12px; min-height: 40px; flex: 1; min-width: 10rem;
+}
