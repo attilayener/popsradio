@@ -48,8 +48,10 @@ async function world() {
     ACCOUNT: { idFromName: (n) => n, get: () => stubs(reg, counter) },
     CHANNEL: { idFromName: (n) => n, get: (n) => (assert.equal(n, ref), stubs(c.ch, counter)) },
   });
-  const patch = (archived, counter = {}) =>
-    admin({ method: "PATCH", json: async () => ({ archived }) }, env(counter), new URL(`http://x/admin/channels/${ref}?token=t`));
+  const patch = (archived, counter = {}) => {
+    const url = new URL(`http://x/admin/channels/${ref}?token=t`);
+    return admin(new Request(url, { method: "PATCH", body: JSON.stringify({ archived }) }), env(counter), url);
+  };
   const listed = () => reg.list().find((e) => e.ref === ref).archived;
   const refused = async () => (await c.connect("Probe")).status === 400;
   // The record of changes (#252), oldest first, without the creating.
