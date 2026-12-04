@@ -88,7 +88,7 @@ export class Radio {
     const ws = this.ws;
     if (!ws) return;
     this.#dropped("network down");
-    try { ws.close(1000); } catch {}
+    ws.close(1000);
   }
 
   /** The browser says the network is back: try now, not at the end of a long backoff. */
@@ -240,7 +240,7 @@ export class Radio {
         // No pong: treat the link as down.
         const ws = this.ws;
         this.#dropped("no answer to ping");
-        try { ws?.close(); } catch {}
+        ws?.close();
       });
       this.#schedulePing();
     });
@@ -406,11 +406,6 @@ export class Radio {
   }
 }
 
-/**
- * Silent Frames every 20 ms on a timer, catching up if the timer runs late, so the
- * Turn stays alive (the service ends a Turn after 1.5 s without Frames). The
- * skeleton's source until the microphone arrives.
- */
 // Why the service ended a Turn (the end message's reason), in words for the note.
 const WHY = { silence: "1.5 s of quiet", limit: "60 s is the most" };
 
@@ -429,6 +424,11 @@ export function endNote(name, reason, { yours = false } = {}) {
   return `${who}'s Turn ended${why ? `: ${why}` : ""}`;
 }
 
+/**
+ * Silent Frames every 20 ms on a timer, catching up if the timer runs late, so the
+ * Turn stays alive (the service ends a Turn after 1.5 s without Frames). The
+ * skeleton's source until the microphone arrives.
+ */
 export function silentSource({ now = () => performance.now(), pcmBytes = 640 } = {}) {
   let timer = null;
   let next = 0;
