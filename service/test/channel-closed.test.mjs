@@ -14,7 +14,7 @@ test("archived: Members are closed, a late join and its Transcripts are refused,
 
   const late = await c.connect("Late"); // looked up before the register archived it
   assert.equal(late.status, 400);
-  assert.equal(late.body, "The Channel is archived\n");
+  assert.equal(await late.text(), "The Channel is archived\n");
   assert.equal(await c.ch.transcript(1, 0, "words"), "absent", "a Turn's words that arrive now aren't kept");
   assert.equal((await c.ch.transcripts()).length, 0);
 
@@ -38,12 +38,12 @@ test("deleted: everything kept goes, and it stays closed for good", async () => 
   assert.equal((await c.ch.transcripts()).length, 0, "its Transcripts are gone");
   const late = await c.connect("Late");
   assert.equal(late.status, 400);
-  assert.equal(late.body, "No such Channel\n");
+  assert.equal(await late.text(), "No such Channel\n");
   assert.equal(await c.ch.transcript(1, 1, "late words"), "absent", "an in-flight /transcribe writes nothing back");
   assert.equal((await c.ch.transcripts()).length, 0);
   await c.ch.setArchived(false, 2);
   assert.equal((await c.connect("Again")).status, 400, "bringing it back doesn't bring back a deleted Channel");
   await c.ch.setArchived(true, 3);
   await c.ch.setArchived(false, 4);
-  assert.equal((await c.connect("Again")).body, "No such Channel\n", "nor does a late archive and bring-back");
+  assert.equal(await (await c.connect("Again")).text(), "No such Channel\n", "nor does a late archive and bring-back");
 });

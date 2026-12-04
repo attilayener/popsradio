@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 import { portalApi, nameProblem, asName, talkLink, inOrder, moved, deleteWarning, SIGNED_OUT } from "./portal.js";
 import { changeText, changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js";
 import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js";
+import { chooseAccount, switcherOptions, roleText, canManage, noRoleNote } from "./portal.js";
+import { asCode, codeProblem, radioNameProblem, agoText, foundText, tickedInOrder, radioChannelsText, removeWarning, CODE_ALPHABET } from "./portal.js";
 
 const ch = (ref, name, position, archived = false) => ({ ref, name, position, archived });
 
@@ -13,7 +15,8 @@ const ch = (ref, name, position, archived = false) => ({ ref, name, position, ar
 function fakeFetch(...replies) {
   const calls = [];
   const f = async (url, init = {}) => {
-    calls.push({ url, method: init.method ?? "GET", body: init.body === undefined ? undefined : JSON.parse(init.body) });
+    const account = init.headers?.["Pops-Account"];
+    calls.push({ url, method: init.method ?? "GET", body: init.body === undefined ? undefined : JSON.parse(init.body), ...(account && { account }) });
     const r = replies.shift();
     if (r instanceof Error) throw r;
     const { status = 200, body = null, type = "application/json" } = r;
@@ -197,8 +200,9 @@ test("Show more: 20 more each time, up to 500, while a page came back full", () 
 // The menu (#253): Channels, Archived and Recent changes, one shown at a time.
 
 test("the tab comes from the URL's hash, and is Channels for anything else", () => {
-  assert.deepEqual(TABS, ["channels", "archived", "changes"]);
+  assert.deepEqual(TABS, ["channels", "radios", "archived", "changes"]);
   assert.equal(tabFromHash("#channels"), "channels");
+  assert.equal(tabFromHash("#radios"), "radios");
   assert.equal(tabFromHash("#archived"), "archived");
   assert.equal(tabFromHash("#changes"), "changes");
   assert.equal(tabFromHash(""), "channels");
@@ -209,7 +213,8 @@ test("the tab comes from the URL's hash, and is Channels for anything else", () 
 });
 
 test("arrow keys move between the tabs and wrap; Home and End go to the ends", () => {
-  assert.equal(tabAfterKey("channels", "ArrowRight"), "archived");
+  assert.equal(tabAfterKey("channels", "ArrowRight"), "radios");
+  assert.equal(tabAfterKey("radios", "ArrowRight"), "archived");
   assert.equal(tabAfterKey("archived", "ArrowRight"), "changes");
   assert.equal(tabAfterKey("changes", "ArrowRight"), "channels");
   assert.equal(tabAfterKey("channels", "ArrowLeft"), "changes");
@@ -228,4 +233,128 @@ test("the Archived tab counts the archived Channels when there are any", () => {
   assert.equal(archivedLabel(0), "Archived");
   assert.equal(archivedLabel(1), "Archived (1)");
   assert.equal(archivedLabel(2), "Archived (2)");
+});
+
+// The Account switcher (#337).
+const FAMILY = { account: "f".repeat(64), name: "Family", role: "owner" };
+const CLUB = { account: "c".repeat(64), name: null, role: "none" };
+
+test("accounts asks for the Person's Accounts, naming none; every other call names the chosen Account", async () => {
+  const f = fakeFetch({ body: { who: "pat@example.com", list: [FAMILY, CLUB] } }, { body: { list: [] } }, { body: { list: [] } }, { status: 204 });
+  let chosen = FAMILY.account;
+  const api = portalApi(f, () => chosen);
+  assert.deepEqual(await api.accounts(), { who: "pat@example.com", list: [FAMILY, CLUB] });
+  await api.list();
+  chosen = CLUB.account;
+  await api.changes(20);
+  await api.remove("b".repeat(32));
+  assert.deepEqual(f.calls.map((c) => `${c.method} ${c.url} ${c.account ?? "-"}`), [
+    "GET /portal/api/accounts -",
+    `GET /portal/api/channels ${FAMILY.account}`,
+    `GET /portal/api/changes?limit=20 ${CLUB.account}`,
+    `DELETE /portal/api/channels/${"b".repeat(32)} ${CLUB.account}`,
+  ]);
+});
+
+test("the Account shown is the one chosen before, if the Person is still in it; otherwise their first", () => {
+  assert.equal(chooseAccount([FAMILY, CLUB], CLUB.account), CLUB.account);
+  assert.equal(chooseAccount([FAMILY, CLUB], "gone"), FAMILY.account);
+  assert.equal(chooseAccount([FAMILY, CLUB], null), FAMILY.account);
+  assert.equal(chooseAccount([], FAMILY.account), null);
+});
+
+test("each Account is shown by its name, or by its place in the list until it has one, with the Person's role", () => {
+  assert.deepEqual(switcherOptions([FAMILY, CLUB, { ...CLUB, account: "d".repeat(64), role: "admin" }]), [
+    { value: FAMILY.account, text: "Family (Owner)" },
+    { value: CLUB.account, text: "Account 2 (No role)" },
+    { value: "d".repeat(64), text: "Account 3 (Admin)" },
+  ]);
+  assert.equal(roleText("owner"), "Owner");
+  assert.equal(roleText("admin"), "Admin");
+  assert.equal(roleText("none"), "No role");
+});
+
+test("Owners and Admins manage the Account's Channels; a Person with no role is told who does", () => {
+  assert.equal(canManage("owner"), true);
+  assert.equal(canManage("admin"), true);
+  assert.equal(canManage("none"), false);
+  assert.equal(canManage(undefined), false);
+  assert.equal(noRoleNote("Family"), "You have no role in Family, so you can't change its Channels. Its Owners and Admins can.");
+});
+
+test("role changes and leaving are worded, with the Person marked out", () => {
+  const person = (action, more) => change(action, "pat@example.com", { ref: null, ...more });
+  assert.equal(changeText(person("role changed", { from: "none", role: "admin" })), "made pat@example.com an Admin");
+  assert.equal(changeText(person("role changed", { from: "admin", role: "owner" })), "made pat@example.com an Owner");
+  assert.equal(changeText(person("role changed", { from: "owner", role: "none" })), "took pat@example.com's role away");
+  assert.equal(changeText(person("left")), "left the Account");
+  assert.equal(changeText(person("added")), "added pat@example.com");
+  assert.equal(changeText(change("moved in", null, { ref: null })), "moved the Account in");
+  assert.deepEqual(changeParts(person("role changed", { from: "none", role: "admin" })), ["made ", { person: "pat@example.com" }, " an Admin"]);
+});
+
+// Radios (#206)
+
+test("the Radio calls go to /portal/api/radios with their bodies", async () => {
+  const ref = "c".repeat(32);
+  const radio = { ref, name: "Kitchen R1", model: "R1", channels: [], addedBy: "a", addedAt: "2026-12-05T01:00:00.000Z" };
+  const f = fakeFetch({ body: { list: [radio] } }, { body: { model: "R1", name: null, registered: "x" } }, { status: 201, body: radio }, { status: 204 });
+  const api = portalApi(f);
+  assert.deepEqual(await api.radios(), [radio]);
+  await api.peekCode("K7P2XM");
+  await api.addRadio("K7P2XM", "Kitchen R1", ["a".repeat(32)]);
+  assert.equal(await api.removeRadio(ref), null);
+  assert.deepEqual(f.calls, [
+    { url: "/portal/api/radios", method: "GET", body: undefined },
+    { url: "/portal/api/radios/code/K7P2XM", method: "GET", body: undefined },
+    { url: "/portal/api/radios", method: "POST", body: { code: "K7P2XM", name: "Kitchen R1", channels: ["a".repeat(32)] } },
+    { url: `/portal/api/radios/${ref}`, method: "DELETE", body: undefined },
+  ]);
+});
+
+test("an expired or wrong code comes back as the service's words", async () => {
+  const f = fakeFetch({ status: 404, body: { error: "No Radio is waiting with that code" } });
+  await assert.rejects(portalApi(f).peekCode("K7P2XM"), { message: "No Radio is waiting with that code", status: 404 });
+});
+
+test("a code is read in either case, with spaces or hyphens", () => {
+  assert.equal(asCode("k7p 2xm"), "K7P2XM");
+  assert.equal(asCode(" K7P-2XM "), "K7P2XM");
+  assert.equal(codeProblem("K7P2XM"), null);
+});
+
+test("a code outside the alphabet is refused with 'check the code', never guessed at", () => {
+  assert.equal(CODE_ALPHABET.length, 30);
+  for (const c of ["K7P2X0", "K7P2XO", "K7P2X1", "K7P2XI", "K7P2XL", "K7P2XU"]) assert.match(codeProblem(c), /^Check the code/, c);
+  assert.match(codeProblem(""), /Type the code/);
+  assert.match(codeProblem("K7P2X"), /six characters. That's 5/);
+  assert.match(codeProblem("K7P2XMM"), /That's 7/);
+});
+
+test("a Radio's name is 1 to 32 characters with no control characters", () => {
+  assert.equal(radioNameProblem("Kitchen R1"), null);
+  assert.equal(radioNameProblem("x".repeat(32)), null);
+  assert.match(radioNameProblem(""), /Give the Radio a name/);
+  assert.match(radioNameProblem("x".repeat(33)), /33 characters/);
+  assert.match(radioNameProblem("a\tb"), /can't have/);
+});
+
+test("what a code belongs to, in words", () => {
+  const now = new Date("2026-12-05T01:10:00Z");
+  assert.equal(foundText({ model: "R1", name: null, registered: "2026-12-05T01:08:00Z" }, now), "A new R1, registered 2 minutes ago.");
+  assert.equal(foundText({ model: null, name: null, registered: "2026-12-05T01:09:59Z" }, now), "A new Radio, registered just now.");
+  assert.match(foundText({ model: "R1", name: "Kitchen R1", registered: "2026-12-05T01:00:00Z" }, now), /^This is Kitchen R1, which has no Channels now/);
+  assert.equal(agoText("2026-12-05T01:09:00Z", now), "a minute ago");
+});
+
+test("the ticked Channels go in the Account's order, without archived ones", () => {
+  const list = [ch("b", "kitchen", 1), ch("a", "family", 0), ch("c", "old", 2, true)];
+  assert.deepEqual(tickedInOrder(list, new Set(["b", "a", "c"])), ["a", "b"]);
+  assert.deepEqual(tickedInOrder(list, new Set()), []);
+});
+
+test("a Radio's Channels and the remove warning, in words", () => {
+  assert.equal(radioChannelsText({ channels: [{ ref: "a", name: "family" }, { ref: "b", name: "kitchen" }] }), "family, kitchen");
+  assert.match(radioChannelsText({ channels: [] }), /pairing screen/);
+  assert.match(removeWarning("Kitchen R1"), /^Remove Kitchen R1\? Its key is refused/);
 });
