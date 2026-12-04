@@ -1,6 +1,6 @@
 # RFC 0003: Radio keys and pairing
 
-Status: draft
+Status: accepted
 Issue: #201
 Authors: Chris Barlow, Richard Fortune (drafted by Chris's agent)
 
@@ -58,7 +58,7 @@ Every request a Radio signs carries four query parameters, **with `sig` last**:
 | `key` | The Radio's public key: 43 characters of base64url |
 | `ts` | When the Radio signed it, in milliseconds since 1970-01-01T00:00:00Z, as a decimal integer |
 | `nonce` | 16 random bytes, base64url without padding: 22 characters. New for every request |
-| `sig` | The Ed25519 signature of the signed text below: 86 characters of base64url. MUST be the last parameter |
+| `sig` | The Ed25519 signature of the signed text below: 86 characters of base64url. MUST be the last parameter, and appear once |
 
 Query parameters, not headers, because a browser cannot set headers on a WebSocket, and the same rule then serves every request, the WebSocket join included (as the token does today).
 
@@ -80,17 +80,17 @@ overline-v1
 | 4 | The query exactly as sent, from after the `?` up to but not including `&sig=`. It includes `key`, `ts` and `nonce`, and any other parameters, such as `token` while it lasts |
 | 5 | The SHA-256 of the request body, base64url without padding. For a request with no body (`GET`, the WebSocket join) it is the hash of no bytes: `47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU` |
 
-Signing the query as sent, rather than a rebuilt and sorted one, leaves nothing to canonicalise: the service takes the raw query from the request line and cuts it at `&sig=`. A Radio MUST NOT add parameters after `sig`, and the service MUST refuse a request in which `sig` is not last.
+Signing the query as sent, rather than a rebuilt and sorted one, leaves nothing to canonicalise: the service takes the raw query from the request line and cuts it at `&sig=`. A Radio MUST NOT add parameters after `sig`, and the service MUST refuse a request in which `sig` is not last or appears more than once.
 
 **The service checks**, in this order, and answers the first that fails:
 
-1. `key`, `ts`, `nonce` and `sig` are present and well formed, and `sig` is last: otherwise **400**.
+1. `key`, `ts`, `nonce` and `sig` are present and well formed, and `sig` is last and appears once: otherwise **400**.
 2. The signature verifies over the signed text with `key`: otherwise **401** `bad signature`.
 3. `ts` is within **5 minutes** of the service's clock, either way: otherwise **401** `clock`.
-4. This `nonce` has not been seen with this `key` before (the service remembers each for 10 minutes, twice the window): otherwise **401** `replayed`.
-5. What the key is: see "Answers for an unknown or removed key".
+4. What the key is: see "Answers for an unknown or removed key". An unknown or removed key is answered here, except on `POST /radio/pair`, which registers an unknown key.
+5. This `nonce` has not been seen with this `key` before (the service remembers each for 10 minutes, twice the window): otherwise **401** `replayed`.
 
-Checking the signature before the clock and the nonce means only the key's holder can fill the service's nonce memory.
+The service remembers nonces only for keys it has registered, after the key check, so making keys costs nothing but doesn't let anyone fill its nonce memory. Registering is limited (see "Limits").
 
 **Clocks.** A Radio needs the service's time to within 5 minutes, and the puck has no clock of its own. Every answer from the service carries an HTTP `Date` header ([RFC 9110] section 6.6.1). A Radio SHOULD keep the difference between its own clock and the last `Date` it saw, and sign with its own clock plus that difference. On **401** `clock`, it MUST take the difference from that answer's `Date` and retry once with a new `ts` and `nonce`.
 
@@ -204,9 +204,11 @@ The service makes sure no two live codes are the same. A Radio SHOULD show it as
 
 - at most 10 new keys an hour from one IP address;
 - at most 100 waiting keys at once for the service;
-- at most one `/radio/pair` every 5 seconds per key.
+- at most one `/radio/pair` every 2 seconds per key, so a Radio polling every 5 seconds never meets it.
 
-Over a limit, the service answers **429** with `Retry-After` in seconds.
+Over the limit on new keys or on requests per key, the service answers **429** with `Retry-After` in seconds.
+
+**When the waiting keys are full,** a new key still registers: the service forgets the waiting key registered longest ago to make room, and that Radio is registered again with a new code on its next poll. So someone filling the waiting list can delay a real Radio's code by a poll, but can't stop pairing. The Portal also lets an Admin forget every waiting key at once.
 
 ### The Admin's claim
 
@@ -229,7 +231,7 @@ A Radio SHOULD stop polling when the person leaves the pairing screen, and while
 
 ### Answers for an unknown or removed key
 
-After the signature, clock and nonce checks pass, the service answers by the key's state. This applies to every signed request except `POST /radio/pair`, which registers an unknown key instead:
+After the signature and clock checks pass, the service answers by the key's state, before it checks the nonce. This applies to every signed request except `POST /radio/pair`, which registers an unknown key instead:
 
 | Key | Status | Body | What the Radio does |
 |---|---|---|---|
@@ -260,15 +262,15 @@ The body is JSON (`{"error":"not paired"}`) on `/radio/*`, and a plain-text line
 | R1 (Android 14, API 34; app `minSdk` 29) | Android Keystore, non-exportable, if the R1's KeyMint supports Ed25519: `KeyPairGenerator.getInstance("EC", "AndroidKeyStore")` with `ECGenParameterSpec("ed25519")`, which needs API 33 and KeyMint 2. Otherwise a software Ed25519 key (Tink, or BouncyCastle) kept in app-private storage, encrypted with an AES key that lives in the Keystore. Clearing the app's data loses it, which is a reset | **Not checked on an R1**: the R1 runs a LineageOS GSI over rabbitOS's vendor KeyMint, whose version we don't know. Check with `adb shell pm list features \| grep hardware_keystore` (200 or more is KeyMint 2) and by making a test key. Open question 1 |
 | Phones later (`minSdk` 29) | Below API 33 the Keystore has no Ed25519, so the same software fallback | Same code path as the R1 fallback |
 | Browser | `crypto.subtle.generateKey("Ed25519", false, ["sign","verify"])`: a non-extractable `CryptoKey`, kept in IndexedDB | Chrome and Edge 137+, Firefox 129+, Safari 17+. Browsers don't pair in v1; noted so a later browser Radio can |
-| ESP32-S3 puck (ESP-IDF 5.5) | mbedTLS has no Ed25519, so libsodium from Espressif's component registry (`crypto_sign_keypair`, `crypto_sign_detached`), or a small library such as Monocypher. Seeded from the hardware random number generator (`esp_fill_random`, with Wi-Fi or Bluetooth on, or the bootloader's entropy source). Kept in NVS with NVS encryption on (the S3 can key it from an eFuse HMAC key, without full flash encryption) | Not built yet. Richard to confirm the component and NVS encryption on the puck. The S3's Digital Signature peripheral is RSA only, so it doesn't help here |
+| ESP32-S3 puck (ESP-IDF 5.5) | mbedTLS has no Ed25519, so libsodium from Espressif's component registry (`crypto_sign_keypair`, `crypto_sign_detached`), or a small library such as Monocypher. Seeded from the hardware random number generator (`esp_fill_random`, with Wi-Fi or Bluetooth on, or the bootloader's entropy source). Kept in NVS. NVS encryption keyed from an eFuse HMAC key would protect it, but burning an eFuse can't be undone, so the hack day puck keeps it in plain NVS, marked `TEMPORARY(hack day):` | Not built yet. Richard confirmed plain NVS for the hack day puck (#201). The S3's Digital Signature peripheral is RSA only, so it doesn't help here |
 
-No platform blocks Ed25519. If the R1's Keystore can't do it, the R1 uses the software fallback, or we choose P-256 (open question 1).
+No platform blocks Ed25519. If the R1's Keystore can't do it, the R1 uses the software fallback (open question 1).
 
 ## Tests
 
 | Lane | Pairs | Signs | Refused |
 |---|---|---|---|
-| service | `POST /radio/pair` registers a new key and answers `waiting` with a code from the alphabet; asking again gives the same code; after expiry a new one; claimed through the Portal API, the next answer is `paired` with the name | The test vector above verifies; `/radio/channels` answers 200 for a paired key | Wrong signature 401 `bad signature`; `ts` 6 minutes off 401 `clock` with a `Date` header; the same nonce twice 401 `replayed`; `sig` not last 400; unknown key 403 `not paired`; removed key 410 on every signed route, `/radio/pair` included; the 11th new key in an hour from one address 429 |
+| service | `POST /radio/pair` registers a new key and answers `waiting` with a code from the alphabet; asking again gives the same code; after expiry a new one; claimed through the Portal API, the next answer is `paired` with the name | The test vector above verifies; `/radio/channels` answers 200 for a paired key | Wrong signature 401 `bad signature`; `ts` 6 minutes off 401 `clock` with a `Date` header; the same nonce twice 401 `replayed`; `sig` not last 400; unknown key 403 `not paired`; removed key 410 on every signed route, `/radio/pair` included; the 11th new key in an hour from one address 429; with 100 keys waiting, a new key registers and the oldest waiting key is forgotten; a replayed request from an unknown key gets 403 and its nonce isn't kept |
 | R1 | Shows the code and QR, polls, and goes to its first Channel when an Admin adds it | JVM test: the signed text and signature match the test vector | On 410 it makes a new key and shows the pairing screen; on 401 `clock` it takes the offset from `Date` and retries once |
 | puck | The same, on its round screen | The test vector, on the device | On 410 a new key |
 | C core, if signing goes there | | The test vector | |
@@ -305,7 +307,18 @@ No platform blocks Ed25519. If the R1's Keystore can't do it, the R1 uses the so
 
 ## Decision
 
-Empty while in draft.
+Accepted on 5 December 2026 by Chris Barlow and Richard Fortune.
+
+Changed from the draft after review (#201): the service checks the key before the nonce and remembers nonces only for registered keys; `sig` appears once; the per-key limit on `/radio/pair` is one every 2 seconds, below the 5-second poll; a full waiting list forgets its oldest key rather than refusing new ones; the hack day puck keeps its key in plain NVS.
+
+The open questions, each settled as recommended:
+
+1. Ed25519. If the R1's Keystore can't make an Ed25519 key, the R1 uses the software key wrapped by a Keystore AES key. The check on an R1 decides only which of the two the R1 uses, not the wire.
+2. A timestamp and nonce, with the clock taken from `Date`.
+3. Polling every 5 seconds.
+4. `POST /radio/pair` takes no token; the limits above protect it.
+5. A Radio can't remove itself in v1.
+6. The QR carries the Portal's add URL with the code, as the service gives it in `qr`.
 
 [RFC 8032]: https://www.rfc-editor.org/rfc/rfc8032
 [RFC 4648]: https://www.rfc-editor.org/rfc/rfc4648
