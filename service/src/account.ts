@@ -22,6 +22,11 @@
 // roles; the directory only indexes them (#334). The roles here are the truth: every
 // Portal route checks the caller's role here, not in the directory (#337). An Account
 // always has an Owner: the last one can't stop being one or leave.
+//
+// A Person with no role has their Channels (#338): the ones an Owner or Admin gave them
+// when adding them, by email or by Invite. Owners and Admins have every Channel. The
+// Invites themselves are in the directory, which a link reaches with no Account in hand;
+// the register writes their entries in the record of changes.
 
 import { DurableObject } from "cloudflare:workers";
 
@@ -38,17 +43,36 @@ export type Resolved = { object: string; ref: string } | "unknown" | "archived";
 /**
  * What was done, as the record of changes says it: an Admin's change to a Channel; (by
  * `system`) the move and an Owner added from the config; an Owner's change to a Person's
- * role, and a Person leaving the Account (#337).
+ * role, and a Person leaving the Account (#337); an Owner or Admin adding a Person, and
+ * an Invite made, sent, revoked or used (#338).
  */
-export type Action = "created" | "renamed" | "reordered" | "archived" | "brought back" | "deleted" | "moved in" | "added" | "role changed" | "left";
+export type Action =
+  | "created"
+  | "renamed"
+  | "reordered"
+  | "archived"
+  | "brought back"
+  | "deleted"
+  | "moved in"
+  | "added"
+  | "role changed"
+  | "left"
+  | InviteAction;
+
+/** What happened to an Invite (#338), as the record of changes says it. */
+export type InviteAction = "invite made" | "invite sent" | "invite revoked" | "invite used";
 
 /** A Person's role in the Account (CONTEXT.md): an Owner, an Admin, or none. */
 export type Role = "owner" | "admin" | "none";
 
-/** One of the Account's Persons: their email, or `service:<client id>` for an Access service token. */
+/**
+ * One of the Account's Persons: their email, or `service:<client id>` for an Access
+ * service token; their role; and, for a Person with no role, their Channels' refs (#338).
+ */
 export interface PersonEntry {
   who: string;
   role: Role;
+  channels: string[];
 }
 
 /**
@@ -61,6 +85,9 @@ export interface PersonEntry {
  *
  * A change to a Person (#337) has `ref` null and `name` the Person: `role changed` has
  * their role before in `from` and after in `role`; `left` is by the Person who left.
+ * `added` by a Person (#338) has the role they were given in `role`. An Invite's entry
+ * has `name` the email it is for and `role` the role it gives; `invite used` is by the
+ * Person who accepted it.
  */
 export interface ChangeEntry {
   at: string; // ISO time
@@ -78,6 +105,9 @@ export type Change = ChannelEntry | "taken" | "unknown" | "not archived" | "bad 
 
 /** Why a change to a Person was refused (#337): not in the Account, or the Account's last Owner. */
 export type PersonRefusal = "no person" | "last owner";
+
+/** Why adding a Person was refused (#338): they're in the Account already, or a Channel given isn't in it. */
+export type AddRefusal = "in already" | "bad channels";
 
 // Today's Channels, moved into the first Account only, with the objects that hold their
 // Transcripts (moveIn). `puck-test` is the Channel the puck joins (firmware's
@@ -167,6 +197,8 @@ export class Account extends DurableObject<Env> {
     // The Account's own settings (its region) and its Persons with their roles (#334).
     this.sql.exec("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS people (who TEXT PRIMARY KEY, role TEXT NOT NULL)");
+    // A Person's Channels (#338), by ref: for a Person with no role.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS person_channels (who TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY (who, ref))");
   }
 
   /**
@@ -216,6 +248,33 @@ export class Account extends DurableObject<Env> {
     return added;
   }
 
+  /**
+   * Adds `who` with `role` and, for a Person with no role, `channels` (#338), for `by`: one
+   * entry, `added`, or `invite used` when `by` accepted an Invite. Refused, writing
+   * nothing, if they're in the Account already or a Channel isn't in it (or is being
+   * deleted). Who may give which role is the caller's check.
+   */
+  add(who: string, role: Role, channels: string[], by: string, action: "added" | "invite used" = "added"): PersonEntry | AddRefusal {
+    who = who.toLowerCase();
+    if (this.roleOf(who) !== null) return "in already";
+    const given = role === "none" ? channels : [];
+    if (given.some((ref) => (this.byRef(ref)?.archived ?? DELETING) === DELETING)) return "bad channels";
+    this.sql.exec("INSERT INTO people (who, role) VALUES (?, ?)", who, role);
+    for (const ref of given) this.sql.exec("INSERT OR IGNORE INTO person_channels (who, ref) VALUES (?, ?)", who, ref);
+    this.record(by, action, { name: who, role });
+    return { who, role, channels: this.channelsOf(who) };
+  }
+
+  /** Those of `refs` the Account still has: an Invite's Channels, when it is used (#338). */
+  stillHere(refs: string[]): string[] {
+    return refs.filter((ref) => (this.byRef(ref)?.archived ?? DELETING) !== DELETING);
+  }
+
+  /** One entry about an Invite (#338): `email` is who it is for, `role` the role it gives. */
+  noteInvite(by: string, action: InviteAction, email: string, role: Role): void {
+    this.record(by, action, { name: email.toLowerCase(), role });
+  }
+
   /** `who`'s role in the Account, or null if they aren't in it. The directory only indexes this (#337). */
   roleOf(who: string): Role | null {
     return (this.sql.exec<{ role: string }>("SELECT role FROM people WHERE who = ?", who.toLowerCase()).toArray()[0]?.role as Role) ?? null;
@@ -225,13 +284,15 @@ export class Account extends DurableObject<Env> {
    * Gives a Person in the Account `role`, for the Owner `by` (#337): one `role changed`
    * entry, or none if it was their role already. The last Owner can't stop being one.
    */
-  setRole(who: string, role: Role, by: string): PersonEntry | PersonRefusal {
+  setRole(who: string, role: Role, by: string): Omit<PersonEntry, "channels"> | PersonRefusal {
     who = who.toLowerCase();
     const was = this.roleOf(who);
     if (was === null) return "no person";
     if (was === role) return { who, role };
     if (was === "owner" && this.owners() === 1) return "last owner";
     this.sql.exec("UPDATE people SET role = ? WHERE who = ?", role, who);
+    // An Owner or Admin has every Channel, so the ones given to a Person with no role go.
+    if (role !== "none") this.sql.exec("DELETE FROM person_channels WHERE who = ?", who);
     this.record(by, "role changed", { name: who, from: was, role });
     return { who, role };
   }
@@ -243,6 +304,7 @@ export class Account extends DurableObject<Env> {
     if (was === null) return "no person";
     if (was === "owner" && this.owners() === 1) return "last owner";
     this.sql.exec("DELETE FROM people WHERE who = ?", who);
+    this.sql.exec("DELETE FROM person_channels WHERE who = ?", who);
     this.record(who, "left", { name: who });
     return true;
   }
@@ -261,9 +323,19 @@ export class Account extends DurableObject<Env> {
     return this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'region'").toArray()[0]?.value ?? null;
   }
 
-  /** The Account's Persons and their roles. */
+  /** The Account's Persons, their roles, and their Channels in the Account's order. */
   people(): PersonEntry[] {
-    return this.sql.exec<{ who: string; role: string }>("SELECT who, role FROM people ORDER BY who").toArray().map((r) => ({ who: r.who, role: r.role as Role }));
+    return this.sql
+      .exec<{ who: string; role: string }>("SELECT who, role FROM people ORDER BY who")
+      .toArray()
+      .map((r) => ({ who: r.who, role: r.role as Role, channels: this.channelsOf(r.who) }));
+  }
+
+  private channelsOf(who: string): string[] {
+    return this.sql
+      .exec<{ ref: string }>("SELECT c.ref FROM person_channels p JOIN channels c ON c.ref = p.ref WHERE p.who = ? ORDER BY c.position", who)
+      .toArray()
+      .map((r) => r.ref);
   }
 
   /** A Channel name, resolved within the Account. */
@@ -343,6 +415,7 @@ export class Account extends DurableObject<Env> {
     const row = this.byRef(ref);
     if (!row || row.archived !== DELETING) return false;
     this.sql.exec("DELETE FROM channels WHERE ref = ?", ref);
+    this.sql.exec("DELETE FROM person_channels WHERE ref = ?", ref);
     this.record(admin, "deleted", { ref, name: row.name });
     return true;
   }

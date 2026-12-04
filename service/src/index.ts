@@ -46,12 +46,15 @@ export const ROUTES: Route[] = [
   { path: "/portal/api/channels/:ref", methods: ["PATCH", "DELETE"], handle: portalApi },
   { path: "/portal/api/changes", methods: ["GET"], handle: portalApi },
   { path: "/portal/api/accounts", methods: ["GET"], handle: portalApi },
-  { path: "/portal/api/people", methods: ["GET"], handle: portalApi },
+  { path: "/portal/api/people", methods: ["GET", "POST"], handle: portalApi },
   { path: "/portal/api/people/:who", methods: ["PATCH", "DELETE"], handle: portalApi },
+  { path: "/portal/api/invites", methods: ["GET", "POST"], handle: portalApi },
+  { path: "/portal/api/invites/accept", methods: ["POST"], handle: portalApi },
+  { path: "/portal/api/invites/:invite", methods: ["DELETE"], handle: portalApi },
 ];
 
 /** What each `:part` of a route's path matches. */
-const PART: Record<string, string> = { ":ref": "[0-9a-f]{32}", ":channel": "[^/]+", ":who": "[^/]+" };
+const PART: Record<string, string> = { ":ref": "[0-9a-f]{32}", ":invite": "[0-9a-f]{32}", ":channel": "[^/]+", ":who": "[^/]+" };
 /** Each route, with the pattern its path matches. */
 const MATCHES = ROUTES.map((r) => ({ route: r, re: new RegExp(`^${r.path.split("/").map((p) => PART[p] ?? p).join("/")}$`) }));
 

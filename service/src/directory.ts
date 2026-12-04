@@ -5,10 +5,21 @@
 //   accounts    every Account's id
 //   persons     a Person (email, lower case; or `service:<client id>`) → each Account they're in, and their role
 //   radio_keys  a Radio key → its Account. Empty until pairing (#206) writes to it
+//   invites     every Invite (#338): its target Account, the email it is for, the role
+//               and Channels (by ref) it gives, who made it, and when it was made,
+//               expires, and was used or revoked
 //
 // It never holds Channels, Transcripts or a Radio's details: those stay in the
-// Account's own register (src/account.ts). Invites, Stewards and Applications join it
-// with their tickets; the Stewards are the STEWARDS var until then (src/identity.ts).
+// Account's own register (src/account.ts). An Invite names its Channels by ref only.
+// Stewards and Applications join it with their tickets; the Stewards are the STEWARDS
+// var until then (src/identity.ts).
+//
+// Invites are here, not in the Account's register, because a link is opened with no
+// Account in hand, and because an Invite to start a new Account (#333) has no Account
+// yet: such an Invite's `account` is null, and #333 adds what accepting one does. The
+// link's token is kept only as its SHA-256, so the directory can find an Invite from its
+// link but nothing here can rebuild one. An Invite's entries in the record of changes
+// are its Account's (src/account.ts).
 //
 // An Account's id is its register's Durable Object id, so `idFromString(id)` reaches
 // it. The first Account is today's one Account (spec #327, "Today's Account"): its id
@@ -21,6 +32,53 @@
 
 import { DurableObject } from "cloudflare:workers";
 import type { Role } from "./account.ts";
+import { INVITE_MS } from "./clock.ts";
+
+/** Where an Invite is: waiting to be used, or used, revoked or expired. */
+export type InviteState = "pending" | "used" | "revoked" | "expired";
+
+/** An Invite, as the Portal sees it: never its token. */
+export interface Invite {
+  id: string;
+  /** The Account it brings someone into; null for an Invite to start a new Account (#333). */
+  account: string | null;
+  email: string;
+  role: Role;
+  channels: string[];
+  by: string;
+  made: string; // ISO time
+  expires: string; // ISO time
+  state: InviteState;
+}
+
+/** A new Invite: everything but its times and state, and its token's SHA-256. */
+export type NewInvite = Pick<Invite, "id" | "account" | "email" | "role" | "channels" | "by"> & { hash: string };
+
+interface InviteRow {
+  id: string;
+  account: string | null;
+  email: string;
+  role: string;
+  channels: string;
+  by: string;
+  made: number;
+  expires: number;
+  used: number | null;
+  revoked: number | null;
+  [key: string]: SqlStorageValue;
+}
+
+const inviteOf = (r: InviteRow, now: number): Invite => ({
+  id: r.id,
+  account: r.account,
+  email: r.email,
+  role: r.role as Role,
+  channels: JSON.parse(r.channels) as string[],
+  by: r.by,
+  made: new Date(r.made).toISOString(),
+  expires: new Date(r.expires).toISOString(),
+  state: r.used !== null ? "used" : r.revoked !== null ? "revoked" : r.expires <= now ? "expired" : "pending",
+});
 
 /** An Account a Person is in, by its id, and their role in it. */
 export interface Membership {
@@ -58,6 +116,19 @@ export class Directory extends DurableObject<Env> {
       role TEXT NOT NULL,
       PRIMARY KEY (who, account))`);
     this.sql.exec("CREATE TABLE IF NOT EXISTS radio_keys (key TEXT PRIMARY KEY, account TEXT NOT NULL)");
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS invites (
+      id TEXT PRIMARY KEY,
+      hash TEXT NOT NULL UNIQUE,
+      account TEXT,
+      email TEXT NOT NULL,
+      role TEXT NOT NULL,
+      channels TEXT NOT NULL,
+      by TEXT NOT NULL,
+      made INTEGER NOT NULL,
+      expires INTEGER NOT NULL,
+      used INTEGER,
+      used_by TEXT,
+      revoked INTEGER)`);
     // The first Account's Owners from the config already added, each once only.
     this.sql.exec("CREATE TABLE IF NOT EXISTS seeded (who TEXT PRIMARY KEY)");
   }
@@ -97,6 +168,67 @@ export class Directory extends DurableObject<Env> {
   /** Forgets that `who` is in `account`, once the register has them gone (#337). */
   async forget(who: string, account: string): Promise<void> {
     this.sql.exec("DELETE FROM persons WHERE who = ? AND account = ?", who.toLowerCase(), account);
+  }
+
+  /**
+   * Keeps a new Invite, made `now`, lasting 7 days (#338). Refused with "pending" if the
+   * same Account has a pending Invite for the same email already.
+   */
+  async makeInvite(i: NewInvite, now: number): Promise<Invite | "pending"> {
+    const email = i.email.toLowerCase();
+    const open = this.sql
+      .exec("SELECT 1 FROM invites WHERE account IS ? AND email = ? AND used IS NULL AND revoked IS NULL AND expires > ?", i.account, email, now)
+      .toArray();
+    if (open.length > 0) return "pending";
+    this.sql.exec(
+      "INSERT INTO invites (id, hash, account, email, role, channels, by, made, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      i.id, i.hash, i.account, email, i.role, JSON.stringify(i.channels), i.by, now, now + INVITE_MS,
+    );
+    return this.invite(i.id, now)!;
+  }
+
+  /** The Account's pending Invites, oldest first. */
+  async invitesOf(account: string, now: number): Promise<Invite[]> {
+    return this.sql
+      .exec<InviteRow>("SELECT * FROM invites WHERE account = ? AND used IS NULL AND revoked IS NULL AND expires > ? ORDER BY made, rowid", account, now)
+      .toArray()
+      .map((r) => inviteOf(r, now));
+  }
+
+  /** The Invite whose link's token has SHA-256 `hash`, or null. */
+  async inviteByHash(hash: string, now: number): Promise<Invite | null> {
+    const row = this.sql.exec<InviteRow>("SELECT * FROM invites WHERE hash = ?", hash).toArray()[0];
+    return row ? inviteOf(row, now) : null;
+  }
+
+  /**
+   * Revokes the Account's pending Invite `id`, if `may` lets the caller revoke it. The
+   * Invite as it was; "unknown" if the Account has none with that id; or, refused, why.
+   */
+  async revokeInvite(account: string, id: string, now: number, may: Role[]): Promise<Invite | "unknown" | "not yours" | Exclude<InviteState, "pending">> {
+    const found = this.invite(id, now);
+    if (!found || found.account !== account) return "unknown";
+    if (found.state !== "pending") return found.state;
+    if (!may.includes(found.role)) return "not yours";
+    this.sql.exec("UPDATE invites SET revoked = ? WHERE id = ?", now, id);
+    return found;
+  }
+
+  /**
+   * Uses the Invite whose token has SHA-256 `hash`, for `who`: once only, so of two
+   * at once only one gets it. The Invite; or, refused, why.
+   */
+  async useInvite(hash: string, who: string, now: number): Promise<Invite | "unknown" | Exclude<InviteState, "pending">> {
+    const found = await this.inviteByHash(hash, now);
+    if (!found) return "unknown";
+    if (found.state !== "pending") return found.state;
+    this.sql.exec("UPDATE invites SET used = ?, used_by = ? WHERE id = ?", now, who.toLowerCase(), found.id);
+    return found;
+  }
+
+  private invite(id: string, now: number): Invite | null {
+    const row = this.sql.exec<InviteRow>("SELECT * FROM invites WHERE id = ?", id).toArray()[0];
+    return row ? inviteOf(row, now) : null;
   }
 
   /** The first Account, moved in if it hasn't been; tried again on the next call if that fails. */

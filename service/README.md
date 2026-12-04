@@ -15,7 +15,9 @@ The shared test token isn't in the repo. Ask Chris for it.
 | `src/turn-level.ts` | Reads a Turn's WAV and measures its length, peak and RMS level, and roughly how much of it is speech (#169). `words.ts` uses it, and `test/turn-level.mjs` hands it to the laptop tools |
 | `src/params.ts` | The rules for a Channel's name and a Member's name, `/transcribe`'s `channel`, `who` and `spurt`, and `/transcripts`' `channel` and `before`. Also `account()`, the one Account's Durable Object |
 | `src/account.ts` | The Account's register of Channels: each one's reference, Channel name, order and archived flag, and the Durable Object that holds it. See [The Account's Channels](#the-accounts-channels-203) |
-| `src/admin.ts` | The admin API for an Account: its Channels (list, create, rename, reorder, archive and delete), its record of changes and its Persons' roles, each route with its role rule, and the Accounts a Person is in. Deployed only behind Cloudflare Access, under `/portal/api` |
+| `src/admin.ts` | The admin API for an Account: its Channels (list, create, rename, reorder, archive and delete), its record of changes, its Persons' roles, adding Persons and Invites (#338), each route with its role rule, and the Accounts a Person is in. Deployed only behind Cloudflare Access, under `/portal/api` |
+| `src/outbox.ts` | The outbox seam (#338): send an email. TEMPORARY(#329): sends nothing until email sending is set up. See [Bringing people in](#bringing-people-in-338) |
+| `src/clock.ts` | The time, for what lasts a while (an Invite's 7 days), with a stand-in for tests |
 | `src/identity.ts` | The identity seam (#330): turns any request into a Person, a Steward, a Radio or nobody. Every route asks it; nothing else reads a token or signature. See [Who is asking](#who-is-asking-330) |
 | `src/access.ts` | The check on Cloudflare Access's token, which the identity seam uses (#204) |
 | `src/subprotocol.ts` | Picks the connection's Overline version from the Radio's `Sec-WebSocket-Protocol` offer, as [RFC 0001](../docs/rfcs/0001-overline-subprotocol.md) agrees: the highest `overline.v<N>` it speaks (only `overline.v1`), version 1 with nothing sent back if nothing was offered, or a refusal (400 `No supported Overline version`) if none it speaks was offered. The Durable Object puts the choice on its 101 itself, since the runtime doesn't, and `joined`'s `v` follows it. `test/subprotocol.test.mjs` tests it |
@@ -145,7 +147,7 @@ What we learned on the first deploy:
 
 ## Accounts and the directory (#334)
 
-Each Account has its own register, as spec #327 and ADR 0002 set out: one `Account` Durable Object, keyed by the Account's id, holding its Channels, its record of changes, its region and its Persons with their roles. A small service-wide **directory**, one `Directory` object (`src/directory.ts`), sits outside every Account: it says which Accounts a Person (by email, or `service:<client id>` for an Access service token) is in and with what role, and which Account a Radio key is in. It never holds Channels, Transcripts or a Radio's details. Invites, Stewards and Applications join it with their tickets; the Stewards stay the `STEWARDS` var for now.
+Each Account has its own register, as spec #327 and ADR 0002 set out: one `Account` Durable Object, keyed by the Account's id, holding its Channels, its record of changes, its region and its Persons with their roles. A small service-wide **directory**, one `Directory` object (`src/directory.ts`), sits outside every Account: it says which Accounts a Person (by email, or `service:<client id>` for an Access service token) is in and with what role, and which Account a Radio key is in. It never holds Channels, Transcripts or a Radio's details. It also keeps the Invites (#338, see Bringing people in). Stewards and Applications join it with their tickets; the Stewards stay the `STEWARDS` var for now.
 
 Every route asks the identity seam who is asking, then `accountOf` in `src/which-account.ts` which Account that is, and uses only that Account's register:
 
@@ -167,6 +169,7 @@ Each Person has a role in each Account they're in, kept in the Account's own reg
 |---|---|---|---|
 | `GET /accounts` | yes | yes | yes |
 | Every `/channels` route, `GET /changes`, `GET /people` | yes | yes | 403 |
+| `POST /people`, `GET`/`POST /invites`, `DELETE /invites/<id>` (#338): an Admin gives no role only | yes | yes | 403 |
 | `PATCH /people/<who>` `{"role": "owner"\|"admin"\|"none"}` | yes | 403 | 403 |
 | `DELETE /people/<who>`: leaving, your own only for now (removing someone else is #339) | yes | yes | yes |
 
@@ -177,6 +180,27 @@ Each Person has a role in each Account they're in, kept in the Account's own reg
 - A role change writes one `role changed` entry (`name` is the Person, `from` their role before, `role` after); leaving writes one `left` entry, by the Person. The register changes first and the directory's index after, so a retry after a failed index puts it right.
 
 `test/roles.test.mjs` runs every route as each role, makes and removes Admins and Owners, refuses the last Owner, and lists and names a Person's two Accounts.
+
+### Bringing people in (#338)
+
+An Owner or Admin brings a Person into the Account, either directly by email or with an **Invite**. An Owner can give any role. An Admin can bring in only Persons with no role: asking for another role is **403**, and nothing is written or sent. A Person with no role has **their Channels**, given as a list of the Account's Channel refs. An Owner or Admin has every Channel, so giving them Channels is 400.
+
+| Request (under `/portal/api`) | Does |
+|---|---|
+| `POST /people` `{"who", "role", "channels"}` | Adds the Person: 201 `{"who", "role", "channels"}`, and one `added` entry. Next time they sign in, the Account is in their `/accounts`. 409 if they're in the Account already; 400 for a bad email or role, or a Channel ref that isn't the Account's |
+| `GET /people` | `{"list": [{"who", "role", "channels"}, …]}` |
+| `POST /invites` `{"email", "role", "channels"}` | Makes an Invite and emails it through the outbox: 201 Invite, with its `link` and `emailed` (true if the outbox sent it). One `invite made` entry, and one `invite sent` entry if it was emailed. 409 if they're in the Account, or already have a pending Invite to it |
+| `GET /invites` | `{"list": [Invite, …]}`: the pending ones, oldest first |
+| `DELETE /invites/<id>` | Revokes a pending Invite: 204, and one `invite revoked` entry. An Admin can revoke only an Invite for a Person with no role (403 otherwise). 404 for no such Invite in the Account; 409 if it has been used, revoked or has expired |
+| `POST /invites/accept` `{"token"}` | Any Person signed in, naming no Account. 200 `{"account", "role", "channels"}`: the Account is now among theirs, with one `invite used` entry by them. 403 if the Invite is for another email; 404 for no such Invite; 410 if it has expired, been used or been revoked, saying which; 409 if they're in the Account already. A refused accept changes nothing |
+
+- **An Invite** is `{"id", "email", "role", "channels", "by", "made", "expires"}`. It works once, within 7 days, and only for the Person signed in with its email. Its link is `/portal/?invite=<token>`, where the token is 32 random bytes. The link appears only in the answer that makes the Invite and in its email: the directory keeps just the token's SHA-256, so the list never shows a link. A Channel deleted before the Invite is used is left out.
+- **The Invite store is in the directory** (`invites`), not in the Account's register. A link is opened with no Account in hand, and an Invite to start a new Account (#333) has no Account yet: its `account` is null. Each Invite's entries in the record of changes are its Account's.
+- **The outbox** (`src/outbox.ts`) is one interface: send an email, which reports whether it went. Tests give the Worker a recording stand-in as `OUTBOX`. TEMPORARY(#329): until email sending is set up, the real outbox sends nothing. It logs who the email was to, but never the link. `emailed` is then false, and the Portal shows the link to copy.
+- **Both stores stay in step,** as for roles. Adding a Person writes the register first (the truth, with its entry), then the directory's index. Accepting an Invite first uses it up in the directory (once only, so two accepts at once can't both get in), then adds the Person in the register, then indexes them.
+- Tests give the Worker a stand-in clock, `CLOCK`, so an Invite can expire in a test while Access tokens keep the real time (`src/clock.ts`).
+
+`test/people.test.mjs` covers adding by email, Invites (made, emailed, refused, accepted, expired, used and revoked), and accepting into a second Account, through the Worker with signed Access tokens and the recording outbox.
 
 ## The Account's Channels (#203)
 
@@ -236,10 +260,10 @@ A Change is `{"at", "admin", "action", "ref", "name"}`, and sometimes `from`, `o
 
 - `at`: when, as an ISO time (`2026-12-05T01:02:03.456Z`)
 - `admin`: who. The email from Access's token; `service:<client id>` for an Access service token, which has no email; `local` for `/admin/channels`; or `system` for what the service does itself (#334)
-- `action`: `created`, `renamed`, `reordered`, `archived`, `brought back` or `deleted`; `role changed` or `left` (#337, see Roles); and, by `system`, `moved in` (once, when today's Account moved into its own register; `ref` and `name` null) or `added` (an Owner added from `FIRST_ACCOUNT_OWNERS` or `FIRST_ACCOUNT_SCRIPTS`; `name` is who)
+- `action`: `created`, `renamed`, `reordered`, `archived`, `brought back` or `deleted`; `role changed` or `left` (#337, see Roles); `added`, `invite made`, `invite sent`, `invite revoked` or `invite used` (#338, see Bringing people in: `name` is the Person or the Invite's email, `role` the role given); and, by `system`, `moved in` (once, when today's Account moved into its own register; `ref` and `name` null) or `added` (an Owner added from `FIRST_ACCOUNT_OWNERS` or `FIRST_ACCOUNT_SCRIPTS`; `name` is who)
 - `ref` and `name`: the Channel, by its reference and its name after the change (on `deleted`, its name when it was deleted). On `role changed` and `left`, `ref` is null and `name` is the Person
 - `from`: on `renamed`, its name before; on `role changed`, the Person's role before
-- `role`: on `role changed` only, the Person's role after
+- `role`: on `role changed`, the Person's role after; on `added` by a Person and on an Invite's entries, the role given
 - `order`: on `reordered` only, every Channel's name in the new order. A reorder is one entry about every Channel, so its `ref` and `name` are `null`
 
 **`/admin/channels` is for local checks.** It answers only when the `ADMIN_PLACEHOLDER` var is `on`, and then only with the test token as `?token=`. Otherwise it answers 404 for everything, as if it weren't there. `wrangler.jsonc` never sets the var, so a deploy has it off. Set it for `wrangler dev` only, with `--var ADMIN_PLACEHOLDER:on` (CI does) or a line in `.dev.vars`. Under `wrangler dev`, the request's host is the deployed domain, so the service can't use the host to tell this laptop from production.
