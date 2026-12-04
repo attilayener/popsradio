@@ -1,0 +1,121 @@
+// The service-wide directory (#334, spec #327, ADR 0002): a small index outside every
+// Account that says which Account a request is for. One Durable Object, `Directory`
+// from the name "directory", with SQLite tables:
+//
+//   accounts    every Account's id
+//   persons     a Person (email, lower case; or `service:<client id>`) → each Account they're in, and their role
+//   radio_keys  a Radio key → its Account. Empty until pairing (#206) writes to it
+//
+// It never holds Channels, Transcripts or a Radio's details: those stay in the
+// Account's own register (src/account.ts). Invites, Stewards and Applications join it
+// with their tickets; the Stewards are the STEWARDS var until then (src/identity.ts).
+//
+// An Account's id is its register's Durable Object id, so `idFromString(id)` reaches
+// it. The first Account is today's one Account (spec #327, "Today's Account"): its id
+// is the id of the object it has always had, `idFromName("account")`, so its Channels,
+// record of changes and the Channels' objects (with their Transcripts) are not copied
+// or moved. The directory adds it the first time it is asked anything, after the
+// register has taken its region and Owners (Account.moveIn, once only, which writes the
+// one `moved in` entry). Owners named in the config later are added once each, so one
+// an Owner removes later (#337) stays removed.
+
+import { DurableObject } from "cloudflare:workers";
+import type { Role } from "./account.ts";
+
+/** An Account a Person is in, by its id, and their role in it. */
+export interface Membership {
+  account: string;
+  role: Role;
+}
+
+/** The name today's one Account's register has always had. */
+export const FIRST_ACCOUNT_OBJECT = "account";
+/** The first Account's region (spec #327): Oceania. */
+export const FIRST_ACCOUNT_REGION = "oc";
+
+/**
+ * The first Account's Owners from the config: FIRST_ACCOUNT_OWNERS (a plain var: emails)
+ * and FIRST_ACCOUNT_SCRIPTS (a secret, if set: `service:<client id>`s, for the Access
+ * service tokens that scripts use, which stay out of the repo). Each is separated by
+ * commas or spaces and kept in lower case.
+ */
+export function firstOwners(env: Env): string[] {
+  const { FIRST_ACCOUNT_OWNERS: owners = "", FIRST_ACCOUNT_SCRIPTS: scripts = "" } = env as Env & { FIRST_ACCOUNT_OWNERS?: string; FIRST_ACCOUNT_SCRIPTS?: string };
+  return [...new Set(`${owners} ${scripts}`.toLowerCase().split(/[\s,]+/).filter(Boolean))];
+}
+
+export class Directory extends DurableObject<Env> {
+  private sql: SqlStorage;
+  private settled: Promise<string> | null = null;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec("CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, created INTEGER NOT NULL)");
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS persons (
+      who TEXT NOT NULL,
+      account TEXT NOT NULL,
+      role TEXT NOT NULL,
+      PRIMARY KEY (who, account))`);
+    this.sql.exec("CREATE TABLE IF NOT EXISTS radio_keys (key TEXT PRIMARY KEY, account TEXT NOT NULL)");
+    // The first Account's Owners from the config already added, each once only.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS seeded (who TEXT PRIMARY KEY)");
+  }
+
+  /** TEMPORARY(hack day): the first Account's id, which the shared test token acts for. */
+  async firstAccount(): Promise<string> {
+    return this.settle();
+  }
+
+  /** Every Account `who` is in, with their role, oldest first. */
+  async accountsOf(who: string): Promise<Membership[]> {
+    await this.settle();
+    return this.sql
+      .exec<{ account: string; role: string }>("SELECT account, role FROM persons WHERE who = ? ORDER BY rowid", who.toLowerCase())
+      .toArray()
+      .map((r) => ({ account: r.account, role: r.role as Role }));
+  }
+
+  /** The Account a Radio key is in, or null. */
+  async accountOfKey(key: string): Promise<string | null> {
+    await this.settle();
+    return this.sql.exec<{ account: string }>("SELECT account FROM radio_keys WHERE key = ?", key).toArray()[0]?.account ?? null;
+  }
+
+  /** The first Account, moved in if it hasn't been; tried again on the next call if that fails. */
+  private settle(): Promise<string> {
+    this.settled ??= this.moveIn().catch((e) => {
+      this.settled = null;
+      throw e;
+    });
+    return this.settled;
+  }
+
+  private async moveIn(): Promise<string> {
+    const ns = this.env.ACCOUNT;
+    const id = ns.idFromName(FIRST_ACCOUNT_OBJECT).toString();
+    const register = ns.get(ns.idFromString(id));
+    const owners = firstOwners(this.env);
+    const known = this.sql.exec("SELECT 1 FROM accounts WHERE id = ?", id).toArray().length > 0;
+    if (!known) {
+      // The register first: if this fails, the directory doesn't name the Account yet, and
+      // the next call tries again. moveIn() is once only, so that writes no second entry.
+      await register.moveIn(owners, FIRST_ACCOUNT_REGION);
+      this.sql.exec("INSERT OR IGNORE INTO accounts (id, created) VALUES (?, ?)", id, Date.now());
+      for (const who of owners) this.seat(who, id);
+    } else {
+      const seeded = new Set(this.sql.exec<{ who: string }>("SELECT who FROM seeded").toArray().map((r) => r.who));
+      for (const who of owners.filter((w) => !seeded.has(w))) {
+        await register.addPerson(who, "owner");
+        this.seat(who, id);
+      }
+    }
+    return id;
+  }
+
+  /** Indexes a first Owner from the config, once. */
+  private seat(who: string, account: string): void {
+    this.sql.exec("INSERT OR IGNORE INTO persons (who, account, role) VALUES (?, ?, 'owner')", who, account);
+    this.sql.exec("INSERT OR IGNORE INTO seeded (who) VALUES (?)", who);
+  }
+}

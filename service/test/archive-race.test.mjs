@@ -45,7 +45,9 @@ async function world() {
   const env = (counter) => ({
     ADMIN_PLACEHOLDER: "on",
     TEST_TOKEN: "t",
-    ACCOUNT: { idFromName: (n) => n, get: () => stubs(reg, counter) },
+    ACCOUNT: { idFromString: (id) => id, get: () => stubs(reg, counter) },
+    // The test token's Account is the first (#334); asking the directory isn't a step that's held.
+    DIRECTORY: { idFromName: (n) => n, get: () => ({ firstAccount: async () => "first" }) },
     CHANNEL: { idFromName: (n) => n, get: (n) => (assert.equal(n, ref), stubs(c.ch, counter)) },
   });
   const patch = (archived, counter = {}) => {

@@ -15,7 +15,9 @@
 //
 // Answers: 200 {"text": …}, 401 wrong token, 400 not a WAV or a bad channel, who
 // or spurt, 409 the Channel is Private, 413 over 62 s of codec 0 audio, 405 not
-// POST, 502 if Whisper fails.
+// POST, 502 if Whisper fails. The Channel is looked up in the Radio's own Account
+// (#334): a Radio in no Account would be 404 on both routes, but none can be yet (the
+// test token is in the first Account, and no Radio key is in the directory until #206).
 // CORS lets the site call it.
 //
 // GET /transcripts?token=<token>&channel=<channel>&before=<at> (protocol,
@@ -27,8 +29,9 @@
 // when set, it is the words of every Turn and Whisper isn't called. Never set it in
 // wrangler.jsonc or on the deployed service.
 
-import { account, transcriptTarget, transcriptsQuery } from "./params";
+import { transcriptTarget, transcriptsQuery } from "./params";
 import { identify } from "./identity";
+import { accountOf, registerOf } from "./which-account";
 import { MODEL, turnWords } from "./words";
 
 // The longest Turn: 60 s from the grant (the service's limit), up to 1 s of Pre-roll
@@ -58,11 +61,14 @@ function json(body: object, status: number, request: Request): Response {
 export async function transcribe(request: Request, env: Env, url: URL): Promise<Response> {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request) });
   if (request.method !== "POST") return json({ error: "POST a WAV" }, 405, request);
-  if ((await identify(request, env)).kind !== "radio") return json({ error: "Unauthorised" }, 401, request);
+  const who = await identify(request, env);
+  if (who.kind !== "radio") return json({ error: "Unauthorised" }, 401, request);
 
   const target = transcriptTarget(url.searchParams);
   if (target === "bad") return json({ error: "Bad channel, who or spurt" }, 400, request);
-  const object = target && (await account(env).resolve(target.channel));
+  const account = await accountOf(who, env);
+  if (account === null) return json({ error: "No such Account" }, 404, request);
+  const object = target && (await registerOf(env, account).resolve(target.channel));
   if (typeof object === "string") return json({ error: object === "archived" ? "The Channel is archived" : "No such Channel" }, 400, request);
   const channel = object && env.CHANNEL.get(env.CHANNEL.idFromName(object.object));
   const isPrivate = () => json({ error: "The Channel is Private" }, 409, request);
@@ -96,10 +102,13 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
 export async function transcripts(request: Request, env: Env, url: URL): Promise<Response> {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request) });
   if (request.method !== "GET") return json({ error: "GET only" }, 405, request);
-  if ((await identify(request, env)).kind !== "radio") return json({ error: "Unauthorised" }, 401, request);
+  const who = await identify(request, env);
+  if (who.kind !== "radio") return json({ error: "Unauthorised" }, 401, request);
   const query = transcriptsQuery(url.searchParams);
   if (query === "bad") return json({ error: "Bad channel or before" }, 400, request);
-  const found = await account(env).resolve(query.channel);
+  const account = await accountOf(who, env);
+  if (account === null) return json({ error: "No such Account" }, 404, request);
+  const found = await registerOf(env, account).resolve(query.channel);
   if (typeof found === "string") return json({ error: found === "archived" ? "The Channel is archived" : "No such Channel" }, 400, request);
   const channel = env.CHANNEL.get(env.CHANNEL.idFromName(found.object));
   return json({ list: await channel.transcripts(query.before) }, 200, request);

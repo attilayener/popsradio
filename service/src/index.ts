@@ -3,13 +3,15 @@
 // Durable Object, one per channel.
 
 import { admin, portalApi } from "./admin";
-import { account, CHANNEL_RE, validName } from "./params";
+import { CHANNEL_RE, validName } from "./params";
 import { agree, NO_VERSION } from "./subprotocol";
 import { identify } from "./identity";
+import { accountOf, registerOf } from "./which-account";
 import { transcribe, transcripts } from "./transcribe";
 
 export { Channel } from "./channel";
 export { Account } from "./account";
+export { Directory } from "./directory";
 
 const PATH_RE = /^\/channel\/([^/]+)\/ws$/;
 
@@ -26,7 +28,8 @@ export default {
     const m = PATH_RE.exec(url.pathname);
     if (!m) return new Response("Not found\n", { status: 404 });
 
-    if ((await identify(request, env)).kind !== "radio") return new Response("Unauthorised\n", { status: 401 });
+    const who = await identify(request, env);
+    if (who.kind !== "radio") return new Response("Unauthorised\n", { status: 401 });
     const channel = m[1];
     const name = url.searchParams.get("name") ?? "";
     if (!CHANNEL_RE.test(channel) || !validName(name)) return new Response("Bad channel or name\n", { status: 400 });
@@ -37,8 +40,11 @@ export default {
     // Accepted as overline.v1 until every Radio offers it; the log says who doesn't yet.
     if (!agreed.protocol) console.log(`no subprotocol: name=${JSON.stringify(name)} channel=${channel}`);
 
-    // The name, resolved within the Account (#203). 400 is the spec's answer for a bad channel.
-    const found = await account(env).resolve(channel);
+    // The name, resolved within the Radio's own Account (#203, #334). 400 is the spec's
+    // answer for a bad channel; a Radio in no Account is 404.
+    const account = await accountOf(who, env);
+    if (account === null) return new Response("No such Account\n", { status: 404 });
+    const found = await registerOf(env, account).resolve(channel);
     if (found === "unknown") return new Response("No such Channel\n", { status: 400 });
     if (found === "archived") return new Response("The Channel is archived\n", { status: 400 });
 

@@ -19,8 +19,10 @@
   "durable_objects": {
     "bindings": [
       { "name": "CHANNEL", "class_name": "Channel" },
-      // The one Account's register of Channels (#203).
-      { "name": "ACCOUNT", "class_name": "Account" }
+      // Each Account's own register of Channels (#203), keyed by the Account's id (#334).
+      { "name": "ACCOUNT", "class_name": "Account" },
+      // The service-wide directory: which Account each Person and Radio key is in (#334).
+      { "name": "DIRECTORY", "class_name": "Directory" }
     ]
   },
   // Workers AI, for /transcribe (#52). It runs on Cloudflare even under
@@ -38,14 +40,23 @@
     "ACCESS_TEAM_DOMAIN": "cgbarlow.cloudflareaccess.com",
     "ACCESS_AUD": "cb933427c5071849e27ab82c00de2318bc98b898791ebd8f1bca8dd0424dd665",
     // The Stewards (#330, src/identity.ts): emails, or service:<client id> for an
-    // Access service token, separated by commas or spaces. Empty by default; set by hand.
-    "STEWARDS": ""
+    // Access service token, separated by commas or spaces. Chris and Richard are the
+    // first (spec #327, "Today's Account").
+    "STEWARDS": "cgbarlow@gmail.com richard.fortune@gmail.com",
+    // The first Account's Owners (#334, src/directory.ts): today's one Account moves in
+    // with them, and one named here later is added once. Emails, separated by commas or
+    // spaces. The scripts' Access service tokens go in the FIRST_ACCOUNT_SCRIPTS secret
+    // instead, as service:<client id>s, so their ids stay out of the repo.
+    "FIRST_ACCOUNT_OWNERS": "cgbarlow@gmail.com richard.fortune@gmail.com"
   },
   // Free-plan Durable Objects must be SQLite-backed.
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Channel"] },
-    { "tag": "v2", "new_sqlite_classes": ["Account"] }
+    { "tag": "v2", "new_sqlite_classes": ["Account"] },
+    // The directory (#334). Adds a class only: no existing object moves or changes.
+    { "tag": "v3", "new_sqlite_classes": ["Directory"] }
   ]
   // TEST_TOKEN is a secret: `wrangler secret put TEST_TOKEN` for the deployed
-  // service, and a gitignored .dev.vars file for `wrangler dev`.
+  // service, and a gitignored .dev.vars file for `wrangler dev`. FIRST_ACCOUNT_SCRIPTS
+  // is an optional secret too (see FIRST_ACCOUNT_OWNERS above).
 }

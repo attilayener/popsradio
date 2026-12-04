@@ -1,11 +1,5 @@
-// The rules for names in URLs, shared by the Channel route and /transcribe.
-
-import type { Account } from "./account";
-
-/** The one Account, which resolves Channel names (#203), until there are more (#200). */
-export function account(env: Env): DurableObjectStub<Account> {
-  return env.ACCOUNT.get(env.ACCOUNT.idFromName("account"));
-}
+// The rules for names in URLs, shared by the Channel route and /transcribe. Which
+// Account resolves a name is src/which-account.ts's (#334).
 
 /** A Channel's name: 1 to 32 of a-z, 0-9 and '-'. */
 export const CHANNEL_RE = /^[a-z0-9-]{1,32}$/;
