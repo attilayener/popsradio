@@ -4,6 +4,9 @@
 /** The Overline versions this service speaks. */
 const SPOKEN = [1];
 
+/** The version a Radio that offers nothing speaks: v1, during the move (RFC 0001, Compatibility). */
+const UNOFFERED_VERSION = 1;
+
 /** The body of the 400 when a Radio offers no version the service speaks. */
 export const NO_VERSION = "No supported Overline version";
 
@@ -24,7 +27,7 @@ export interface Agreed {
  */
 export function agree(offered: string | null): Agreed | null {
   const values = (offered ?? "").split(",").map((v) => v.trim()).filter(Boolean);
-  if (values.length === 0) return { version: 1, protocol: null };
+  if (values.length === 0) return { version: UNOFFERED_VERSION, protocol: null };
   let best = 0;
   for (const v of values) {
     const n = Number(NAME_RE.exec(v)?.[1] ?? 0);

@@ -24,6 +24,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { readHeader } from "./frame";
 import { agree, NO_VERSION } from "./subprotocol";
+
 const MAX_MEMBERS = 10;
 export const SILENCE_MS = 1500;
 export const LIMIT_MS = 60_000;
