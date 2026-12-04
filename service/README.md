@@ -170,6 +170,14 @@ A Channel is `{"ref", "name", "position", "archived"}`. A name follows the join 
 
 **Behind Cloudflare Access on the deployed service (#204).** The Portal reaches the API at `https://popsradio.chrisbarlow.nz/portal/api/channels`, with the same routes below that. A Worker route sends that path to this service; the site's DNS record is proxied so it can. Cloudflare Access guards `popsradio.chrisbarlow.nz/portal` and everything under it with the "Pop's Radio Portal" app: its "Admins" policy names the Admins' emails, who sign in with a one-time code. The service then checks the token Access adds (`Cf-Access-Jwt-Assertion`): signed by the team's key (RS256), for the app's audience tag (`ACCESS_AUD`), from the team (`ACCESS_TEAM_DOMAIN`), and not expired. Anything else is **401**, so going round Access, say to `pops-api.chrisbarlow.nz/portal/api/channels`, gets nowhere. To add or remove an Admin, change the policy in Zero Trust → Access → Applications.
 
+**Scripts and agents** call the same API with a Cloudflare Access service token instead of a browser sign-in. The token `popsradio-portal-cli` (valid to 4 December 2027) is let in by the app's second policy, "Portal CLI (service token)" (Service Auth). Its client ID and secret are in the gitignored `service/.portal-service-token`; never print or commit them. Revoke or renew it in Zero Trust → Access → Service credentials.
+
+```
+set -a; . service/.portal-service-token; set +a
+curl -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" \
+  https://popsradio.chrisbarlow.nz/portal/api/channels
+```
+
 **`/admin/channels` is for local checks.** It answers only when the `ADMIN_PLACEHOLDER` var is `on`, and then only with the test token as `?token=`. Otherwise it answers 404 for everything, as if it weren't there. `wrangler.jsonc` never sets the var, so a deploy has it off. Set it for `wrangler dev` only, with `--var ADMIN_PLACEHOLDER:on` (CI does) or a line in `.dev.vars`. Under `wrangler dev`, the request's host is the deployed domain, so the service can't use the host to tell this laptop from production.
 
 ```
