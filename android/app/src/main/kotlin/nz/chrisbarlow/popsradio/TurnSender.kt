@@ -15,7 +15,7 @@ class TurnSender(private val source: FrameSource, private val out: Out) {
     interface Out {
         fun floor()
         fun end()
-        /** One Frame for the wire, and the PCM it was made from (for the Transcript). */
+        /** One Frame for the wire, and the PCM it was made from (the recording POSTed for transcribing). */
         fun frame(bytes: ByteArray, pcm: ByteArray)
     }
 

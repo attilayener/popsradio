@@ -26,7 +26,9 @@ class TurnCaptureTest {
     private var codec = FrameHeader.CODEC_PCM
     private val encoders = mutableListOf<FakeEncoder>()
     private var encoderFails = false
-    private val capture = TurnCapture({ codec }, {
+    private var whileMaking: () -> Unit = {}
+    private val capture: TurnCapture = TurnCapture({ codec }, {
+        whileMaking()
         if (encoderFails) null else FakeEncoder(encoders.size + 1).also { encoders += it }
     })
 
@@ -91,7 +93,7 @@ class TurnCaptureTest {
         assertEquals(listOf(1, 1), capture.drain().map { it.codec })
     }
 
-    /** Chris's rule for #55: going back from Opus to codec 0 needs no rebuild, and takes from the next Turn. */
+    /** The owner's rule for #55: going back from Opus to codec 0 needs no rebuild, and takes from the next Turn. */
     @Test fun switching1To0SendsCodec0FromTheNextTurn() {
         val wire = mutableListOf<FrameHeader>()
         val source = object : FrameSource {
@@ -169,6 +171,23 @@ class TurnCaptureTest {
         capture.start(); capture.add(samples(1))
         assertEquals(FrameHeader.CODEC_PCM, capture.drain().single().codec)
         capture.release()
+        assertTrue(encoders[0].released)
+    }
+
+    /** A prepare that finishes after the capture is released mustn't keep its encoder. */
+    @Test fun anEncoderMadeAfterReleaseIsLetGo() {
+        codec = FrameHeader.CODEC_OPUS
+        whileMaking = { capture.release() } // the radio screen closes while the encoder is being made
+        capture.prepare()
+        assertEquals(1, encoders.size)
+        assertTrue(encoders[0].released)
+    }
+
+    @Test fun switchingBackTo0LetsGoOfTheSpare() {
+        codec = FrameHeader.CODEC_OPUS
+        capture.prepare()
+        codec = FrameHeader.CODEC_PCM
+        capture.start()
         assertTrue(encoders[0].released)
     }
 }

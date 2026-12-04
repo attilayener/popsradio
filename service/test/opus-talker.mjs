@@ -16,8 +16,8 @@
 
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { radio, frame, sleep, BASE, FRAME_MS } from "./radio.mjs";
-import { toneSamples } from "./tone-talker.mjs";
+import { radio, frame, sleep, BASE, FRAME_MS, FRAME_SAMPLES } from "./radio.mjs";
+import { toneSamples, frameCount, dueAt } from "./tone-talker.mjs";
 
 export const CODEC_OPUS = 1;
 
@@ -62,7 +62,11 @@ export function parseArgs(argv) {
     const value = argv[i + 1];
     if (!(key in opts) || value === undefined) throw new Error(`unknown or incomplete option ${argv[i]}`);
     if (key === "drop") opts.drop = value.split(",").map(Number);
-    else opts[key] = typeof opts[key] === "number" ? Number(value) : value;
+    else if (typeof opts[key] === "number") {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n <= 0) throw new Error(`--${key} needs a positive number, not ${value}`);
+      opts[key] = n;
+    } else opts[key] = value;
   }
   return opts;
 }
@@ -71,9 +75,9 @@ export async function talk({ channel, name, wav, seconds, freq, drop }, log = co
   let packets;
   if (wav) packets = encode(wav);
   else {
-    const n = Math.round((seconds * 1000) / FRAME_MS);
-    const pcm = new Int16Array(n * 320);
-    for (let seq = 0; seq < n; seq++) pcm.set(toneSamples(seq, freq), seq * 320);
+    const n = frameCount(seconds);
+    const pcm = new Int16Array(n * FRAME_SAMPLES);
+    for (let seq = 0; seq < n; seq++) pcm.set(toneSamples(seq, freq), seq * FRAME_SAMPLES);
     packets = encode(pcm);
   }
   const sizes = packets.map((p) => p.length);
@@ -99,7 +103,7 @@ export async function talk({ channel, name, wav, seconds, freq, drop }, log = co
   const start = performance.now();
   let sent = 0;
   for (let seq = 0; seq < packets.length && !cutShort(); seq++) {
-    const wait = start + seq * FRAME_MS - performance.now();
+    const wait = dueAt(start, seq) - performance.now();
     if (wait > 0) await sleep(wait);
     if (skip.has(seq)) continue;
     r.ws.send(frame(you, spurt, seq, packets[seq], CODEC_OPUS));

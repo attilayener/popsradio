@@ -7,7 +7,7 @@ import android.util.Log
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/**
+/*
  * Opus with Android's own codec (#55), used synchronously: each call queues one
  * buffer and waits briefly for its answer. On the R1 these are Codec2's software
  * `c2.android.opus.encoder` and `c2.android.opus.decoder`, which wrap libopus.
@@ -67,7 +67,7 @@ class MediaCodecOpusEncoder private constructor(private val codec: MediaCodec) :
             val format = MediaFormat.createAudioFormat(MIME, RATE, 1).apply {
                 setInteger(MediaFormat.KEY_BIT_RATE, BITRATE)
                 setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, FrameDecoder.SAMPLES * 2)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, FrameHeader.PCM_BYTES)
                 // In-band FEC and DTX: libopus has both off unless asked, and nothing here asks.
             }
             val c = MediaCodec.createEncoderByType(MIME)

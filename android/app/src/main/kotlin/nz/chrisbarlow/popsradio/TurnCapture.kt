@@ -3,7 +3,7 @@ package nz.chrisbarlow.popsradio
 /**
  * The Talker's captured audio as Frames ready to send (#55): the codec chosen at each
  * press, Pre-roll kept as encoded Frames (protocol.md "Pre-roll"), and the PCM each
- * Frame was made from kept beside it for the Transcript. Plain Kotlin and thread-safe:
+ * Frame was made from kept beside it for transcribing. Plain Kotlin and thread-safe:
  * the capture thread [add]s, the main thread does the rest.
  *
  * - [start] (button down) reads [sendCodec] and keeps that codec for the whole Turn,
@@ -23,6 +23,10 @@ class TurnCapture(
     private var codec = FrameHeader.CODEC_PCM
     private var encoder: OpusEncoder? = null
     private var pressed = false
+    /** A fresh encoder made ahead for the next codec 1 press, never yet used. */
+    private var spare: OpusEncoder? = null
+    /** [release]d: a [prepare] still running lets its encoder go rather than keep it. */
+    private var released = false
 
     /** Frames the encoder couldn't make, since this was made. */
     var encodeFailures = 0; private set
@@ -33,12 +37,15 @@ class TurnCapture(
     /** The button went down: a new Turn in the codec the switch says now. Returns that codec. */
     @Synchronized fun start(): Int {
         forget()
+        released = false
         codec = sendCodec()
         if (codec == FrameHeader.CODEC_OPUS) {
             encoder = spare ?: newEncoder()
-            spare = null
             if (encoder == null) codec = FrameHeader.CODEC_PCM // no Opus here: this Turn is codec 0
+        } else {
+            spare?.release() // switched back to codec 0: don't hold an idle encoder
         }
+        spare = null
         pressed = true
         return codec
     }
@@ -66,9 +73,6 @@ class TurnCapture(
     /** Throw away the Turn: its Frames and its encoder. */
     @Synchronized fun discard() = forget()
 
-    /** A fresh encoder made ahead for the next codec 1 press, never yet used. */
-    private var spare: OpusEncoder? = null
-
     /**
      * If the switch says codec 1, make the next Turn's encoder now, so the press doesn't
      * wait for it: making one takes about 100 ms on the R1, and the first word would
@@ -76,14 +80,15 @@ class TurnCapture(
      */
     fun prepare() {
         if (sendCodec() != FrameHeader.CODEC_OPUS) return
-        synchronized(this) { if (spare != null) return }
+        synchronized(this) { if (spare != null || released) return }
         val e = newEncoder() ?: return // made outside the lock, so a press isn't held up
-        synchronized(this) { if (spare == null) { spare = e; return } }
+        synchronized(this) { if (spare == null && !released) { spare = e; return } }
         e.release()
     }
 
     /** Finished with: let go of the Turn and the spare encoder. */
     @Synchronized fun release() {
+        released = true
         forget()
         spare?.release()
         spare = null

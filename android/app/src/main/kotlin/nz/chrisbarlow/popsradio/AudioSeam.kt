@@ -36,8 +36,8 @@ interface FrameSource {
 
 /**
  * One Frame's audio from a [FrameSource]: [payload] in [codec], as it goes on the wire,
- * and the 20 ms of 16 kHz little-endian [pcm] it was made from, for the Turn's
- * Transcript (protocol.md "Transcripts"). For codec 0 they are the same bytes.
+ * and the 20 ms of 16 kHz little-endian [pcm] it was made from, for the recording
+ * POSTed for transcribing (protocol.md "Transcripts"). For codec 0 they are the same bytes.
  */
 class SourceFrame(val codec: Int, val payload: ByteArray, val pcm: ByteArray) {
     companion object {

@@ -627,6 +627,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     }
 
     override fun onJoined(you: Int, members: Map<Int, String>, talking: Int?) {
+        // Under PopsChannel, with the join it belongs to, so `adb logcat -s PopsChannel` shows both (#55).
         Log.i(ChannelClient.TAG, "Sending ${SendCodec.describe(sendCodec)}; playing codec 0 and codec 1")
         onChannel.joined(); dropNote = null
         scheduleGraceOver()
