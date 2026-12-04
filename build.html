@@ -156,7 +156,7 @@
         <tbody>
           <tr><td>Voice, Wi-Fi, the screen, updates</td><td>ESP32-S3 module</td><td>Already approved as a radio module, and the same chip the hand-wired build uses</td></tr>
           <tr><td>The mesh</td><td>Heltec HT-CT62, on a plug-in card</td><td>Runs Meshtastic as it comes, on its own chip, so the mesh stays on while Pop talks</td></tr>
-          <tr><td>Hearing and speaking</td><td>Audio codec, a tiny microphone, a 3 W amplifier</td><td>The amplifier runs from a 5 V supply, so it's as loud on battery as on the stand</td></tr>
+          <tr><td>Hearing and speaking</td><td>Audio codec, a tiny microphone, a 3 W amplifier</td><td>The amplifier runs from a 5 V supply, so it's as loud on battery as on the stand. There's no echo cancelling, so talk takes turns: a true two-way call would need about a third of the chip and probably a different sound board</td></tr>
           <tr><td>FM radio</td><td>RDA5807M tuner</td><td>Plays through the same audio chip. Its aerial is a wire in the strap</td></tr>
           <tr><td>Lying on its back for games</td><td>Tilt sensor, on a sensor socket</td><td>Knows upright from flat. One of the plug-in sensors</td></tr>
           <tr><td>The screen</td><td>2.4 inch TFT, 320 × 240, shown in black and white</td><td>Quick enough for Pong, readable at night, about a seventh of the price of a paper-like screen</td></tr>
@@ -171,7 +171,7 @@
     <h3 class="sub">How it adds up</h3>
     <div class="stats">
       <div class="stat"><div class="n">0.1 to 0.2 s</div><div class="k">Delay on Wi-Fi</div><p>Mouth to ear, through the service and back. A little more on mobile data. Emergency-service radio networks measure about 0.4 s.</p></div>
-      <div class="stat"><div class="n">about 3 days</div><div class="k">Off its stand</div><p>With the mesh always on and 20 minutes of talk a day. Enough for most power cuts. It lives on its stand the rest of the time.</p></div>
+      <div class="stat"><div class="n">about 3 days</div><div class="k">Off its stand</div><p>With a 3000 mAh battery, the mesh always on and 20 minutes of talk a day. Enough for most power cuts. It lives on its stand the rest of the time.</p></div>
       <div class="stat"><div class="n">NZ$0</div><div class="k">Subscription, ever</div><p>Running a channel costs a dollar or two a year. Each built set comes with its channels, paid for life.</p></div>
       <div class="stat"><div class="n">200 MB</div><div class="k">Data, per month</div><p>For 20 minutes a day. Only matters on a SIM card; at home it uses the Wi-Fi.</p></div>
     </div>
