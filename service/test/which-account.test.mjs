@@ -169,7 +169,7 @@ async function twoAccounts() {
   const B = "id(bea)";
   const dir = w.directorySql();
   dir.exec("INSERT INTO accounts (id, created) VALUES (?, 0)", B);
-  dir.exec("INSERT INTO persons (who, account, role) VALUES ('bea@example.com', ?, 'owner')", B);
+  await w.seat("bea@example.com", B, "owner");
   dir.exec("INSERT INTO radio_keys (key, account) VALUES ('bea-radio-key', ?)", B);
   const garden = w.register(B).create("garden", "bea@example.com");
   const entries = () => [FIRST, B].map((id) => w.register(id).changes(500).length);

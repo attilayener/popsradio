@@ -19,7 +19,9 @@
 // none. Deleting a Channel keeps its entries.
 //
 // It also holds the Account's region (spec #327, "Regions") and its Persons with their
-// roles; the directory only indexes them (#334).
+// roles; the directory only indexes them (#334). The roles here are the truth: every
+// Portal route checks the caller's role here, not in the directory (#337). An Account
+// always has an Owner: the last one can't stop being one or leave.
 
 import { DurableObject } from "cloudflare:workers";
 
@@ -33,8 +35,12 @@ export interface ChannelEntry {
 /** What a Channel name means in the Account: its Durable Object, or why there is none. */
 export type Resolved = { object: string; ref: string } | "unknown" | "archived";
 
-/** What was done, as the record of changes says it: an Admin's change to a Channel, or (by `system`) the move and an Owner added from the config. */
-export type Action = "created" | "renamed" | "reordered" | "archived" | "brought back" | "deleted" | "moved in" | "added";
+/**
+ * What was done, as the record of changes says it: an Admin's change to a Channel; (by
+ * `system`) the move and an Owner added from the config; an Owner's change to a Person's
+ * role, and a Person leaving the Account (#337).
+ */
+export type Action = "created" | "renamed" | "reordered" | "archived" | "brought back" | "deleted" | "moved in" | "added" | "role changed" | "left";
 
 /** A Person's role in the Account (CONTEXT.md): an Owner, an Admin, or none. */
 export type Role = "owner" | "admin" | "none";
@@ -52,6 +58,9 @@ export interface PersonEntry {
  * The Account's move into its own register (#334) is one `moved in` entry by `system`,
  * with `ref` and `name` null. A Person added later from the service's config is one
  * `added` entry by `system`, whose `name` is who was added.
+ *
+ * A change to a Person (#337) has `ref` null and `name` the Person: `role changed` has
+ * their role before in `from` and after in `role`; `left` is by the Person who left.
  */
 export interface ChangeEntry {
   at: string; // ISO time
@@ -61,10 +70,14 @@ export interface ChangeEntry {
   name: string | null;
   from?: string;
   order?: string[];
+  role?: Role;
 }
 
 /** Why an Admin's change was refused, or the Channel it made or changed. */
 export type Change = ChannelEntry | "taken" | "unknown" | "not archived" | "bad order" | "deleting";
+
+/** Why a change to a Person was refused (#337): not in the Account, or the Account's last Owner. */
+export type PersonRefusal = "no person" | "last owner";
 
 // Today's Channels, moved into the first Account only, with the objects that hold their
 // Transcripts (moveIn). `puck-test` is the Channel the puck joins (firmware's
@@ -93,6 +106,7 @@ interface ChangeRow {
   name: string | null;
   from_name: string | null;
   order_names: string | null;
+  role: string | null;
   [key: string]: SqlStorageValue;
 }
 
@@ -104,6 +118,7 @@ const changeEntry = (r: ChangeRow): ChangeEntry => ({
   name: r.name,
   ...(r.from_name !== null && { from: r.from_name }),
   ...(r.order_names !== null && { order: JSON.parse(r.order_names) as string[] }),
+  ...(r.role !== null && { role: r.role as Role }),
 });
 
 interface Row {
@@ -143,6 +158,10 @@ export class Account extends DurableObject<Env> {
       name TEXT,
       from_name TEXT,
       order_names TEXT)`);
+    // A Person's role after a `role changed` entry (#337): added to a record made before it.
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(audit)").toArray().some((c) => c.name === "role")) {
+      this.sql.exec("ALTER TABLE audit ADD COLUMN role TEXT");
+    }
     // Each name once only, so a deleted `family` stays deleted.
     this.sql.exec("CREATE TABLE IF NOT EXISTS moves (name TEXT PRIMARY KEY)");
     // The Account's own settings (its region) and its Persons with their roles (#334).
@@ -195,6 +214,46 @@ export class Account extends DurableObject<Env> {
     const added = this.sql.exec("INSERT OR IGNORE INTO people (who, role) VALUES (?, ?)", who.toLowerCase(), role).rowsWritten > 0;
     if (added) this.record(SYSTEM, "added", { name: who.toLowerCase() });
     return added;
+  }
+
+  /** `who`'s role in the Account, or null if they aren't in it. The directory only indexes this (#337). */
+  roleOf(who: string): Role | null {
+    return (this.sql.exec<{ role: string }>("SELECT role FROM people WHERE who = ?", who.toLowerCase()).toArray()[0]?.role as Role) ?? null;
+  }
+
+  /**
+   * Gives a Person in the Account `role`, for the Owner `by` (#337): one `role changed`
+   * entry, or none if it was their role already. The last Owner can't stop being one.
+   */
+  setRole(who: string, role: Role, by: string): PersonEntry | PersonRefusal {
+    who = who.toLowerCase();
+    const was = this.roleOf(who);
+    if (was === null) return "no person";
+    if (was === role) return { who, role };
+    if (was === "owner" && this.owners() === 1) return "last owner";
+    this.sql.exec("UPDATE people SET role = ? WHERE who = ?", role, who);
+    this.record(by, "role changed", { name: who, from: was, role });
+    return { who, role };
+  }
+
+  /** `who` leaves the Account (#337): one `left` entry. The last Owner can't leave. */
+  leave(who: string): true | PersonRefusal {
+    who = who.toLowerCase();
+    const was = this.roleOf(who);
+    if (was === null) return "no person";
+    if (was === "owner" && this.owners() === 1) return "last owner";
+    this.sql.exec("DELETE FROM people WHERE who = ?", who);
+    this.record(who, "left", { name: who });
+    return true;
+  }
+
+  /** The Account's name, or null until it has one (naming an Account comes with its Invite). */
+  name(): string | null {
+    return this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'name'").toArray()[0]?.value ?? null;
+  }
+
+  private owners(): number {
+    return this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM people WHERE role = 'owner'").one().n;
   }
 
   /** The Account's region, one of Cloudflare's location hints; null before it moved in. */
@@ -294,9 +353,9 @@ export class Account extends DurableObject<Env> {
   }
 
   /** Writes one entry in the record of changes, and a line in the Worker's logs. */
-  private record(admin: string, action: Action, c: { ref?: string; name?: string; from?: string; order?: string[] }): void {
+  private record(admin: string, action: Action, c: { ref?: string; name?: string; from?: string; order?: string[]; role?: Role }): void {
     this.sql.exec(
-      "INSERT INTO audit (at, admin, action, ref, name, from_name, order_names) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO audit (at, admin, action, ref, name, from_name, order_names, role) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       Date.now(),
       admin,
       action,
@@ -304,8 +363,13 @@ export class Account extends DurableObject<Env> {
       c.name ?? null,
       c.from ?? null,
       c.order ? JSON.stringify(c.order) : null,
+      c.role ?? null,
     );
-    const what = c.order ? c.order.join(", ") : [c.ref, c.from !== undefined ? `${c.from} -> ${c.name}` : c.name].filter((x) => x !== undefined).join(" ");
+    const what = c.order
+      ? c.order.join(", ")
+      : c.role !== undefined
+        ? `${c.name} ${c.from} -> ${c.role}`
+        : [c.ref, c.from !== undefined ? `${c.from} -> ${c.name}` : c.name].filter((x) => x !== undefined).join(" ");
     console.log(`portal change: ${admin} ${action}${what ? ` ${what}` : ""}`);
   }
 
