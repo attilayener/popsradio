@@ -1,6 +1,6 @@
 # RFC 0001: Radios offer the overline.v1 WebSocket subprotocol
 
-Status: draft
+Status: accepted
 Issue: #149
 Authors: Chris Barlow, Richard Fortune
 
@@ -110,4 +110,4 @@ Later versions register their own name (`overline.v2`) in the RFC that brings th
 
 ## Decision
 
-Pending: accepted by both people in this PR.
+Accepted by Chris (cgbarlow) and Richard (richardofortune) together on 4 December 2026, as written; they expect to amend it later by a new RFC if needed.
