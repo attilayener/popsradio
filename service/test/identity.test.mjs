@@ -109,8 +109,10 @@ test("an unknown key or a bad Radio signature: nobody, with the pairing's refusa
   assert.deepEqual(await identify(req(`?key=${KEY}&ts=1&nonce=n&sig=forged`), env(), { pairing }), { kind: "nobody", refused: { status: 401, error: "bad signature" } });
 });
 
-test("a signed request with no pairing yet on main: nobody, not paired", async () => {
-  assert.deepEqual(await identify(req(`?key=${KEY}&ts=1&nonce=n&sig=good`), env()), { kind: "nobody", refused: { status: 403, error: "not paired" } });
+test("a signed request with no pairing given: the service's own, which refuses a bad signature before asking any Account", async () => {
+  const got = await identify(req(`?key=${KEY}&ts=1&nonce=n&sig=good`), env());
+  assert.equal(got.kind, "nobody");
+  assert.equal(got.refused.status, 400); // env() has no directory: the signature is refused before it is asked
 });
 
 test("TEMPORARY(hack day): the shared test token is a Radio with no key of its own", async () => {

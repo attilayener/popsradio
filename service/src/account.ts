@@ -24,6 +24,7 @@
 // always has an Owner: the last one can't stop being one or leave.
 
 import { DurableObject } from "cloudflare:workers";
+import { Radios, type CodeEntry, type PairAnswer, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
 
 export interface ChannelEntry {
   ref: string;
@@ -38,9 +39,21 @@ export type Resolved = { object: string; ref: string } | "unknown" | "archived";
 /**
  * What was done, as the record of changes says it: an Admin's change to a Channel; (by
  * `system`) the move and an Owner added from the config; an Owner's change to a Person's
- * role, and a Person leaving the Account (#337).
+ * role, and a Person leaving the Account (#337); an Admin adding or removing a Radio (#206).
  */
-export type Action = "created" | "renamed" | "reordered" | "archived" | "brought back" | "deleted" | "moved in" | "added" | "role changed" | "left";
+export type Action =
+  | "created"
+  | "renamed"
+  | "reordered"
+  | "archived"
+  | "brought back"
+  | "deleted"
+  | "moved in"
+  | "added"
+  | "role changed"
+  | "left"
+  | "added Radio"
+  | "removed Radio";
 
 /** A Person's role in the Account (CONTEXT.md): an Owner, an Admin, or none. */
 export type Role = "owner" | "admin" | "none";
@@ -134,6 +147,7 @@ const entry = (r: Row): ChannelEntry => ({ ref: r.ref, name: r.name, position: r
 
 export class Account extends DurableObject<Env> {
   private sql: SqlStorage;
+  private radios: Radios;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -167,6 +181,8 @@ export class Account extends DurableObject<Env> {
     // The Account's own settings (its region) and its Persons with their roles (#334).
     this.sql.exec("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS people (who TEXT PRIMARY KEY, role TEXT NOT NULL)");
+    // The Account's Radios (#206), in the same storage so their Channels are these.
+    this.radios = new Radios(this.sql, (admin, action, c) => this.record(admin, action, c));
   }
 
   /**
@@ -205,6 +221,64 @@ export class Account extends DurableObject<Env> {
       this.sql.exec("INSERT OR IGNORE INTO moves (name) VALUES (?)", name);
     }
   }
+
+  /**
+   * POST /radio/pair from a key this Account has (the directory sends it here), once the
+   * signature and clock have passed (RFC 0003). A new key registers in the directory.
+   */
+  pair(key: string, nonce: string, model: string | null, ip: string): PairAnswer {
+    return this.radios.pair(key, nonce, model, ip);
+  }
+
+  /** RFC 0003's steps 4 and 5 for a signed route other than /radio/pair. */
+  admit(key: string, nonce: string): ReturnType<Radios["admit"]> {
+    return this.radios.admit(key, nonce);
+  }
+
+  /** The Account's Radio records, for #280's edits inside this object (the RadioStore seam). */
+  radioStore(): RadioStore {
+    return this.radios.store();
+  }
+
+  /**
+   * What a live Pairing code belongs to, if it is one of this Account's Radios (a paired
+   * Radio with no Channels left shows one). A key waiting for an Admin is in the
+   * directory, in no Account (#334), so its code is "no code" here.
+   */
+  peekCode(code: string): CodeEntry | Refused {
+    return this.radios.peek(code, true);
+  }
+
+  /** An Admin gives one of this Account's Radios with a code its name and Channels again; "no code" for any other code. */
+  addRadio(code: string, name: string, channels: string[], admin: string): RadioEntry | Refused {
+    return this.radios.claim(code, name, channels, admin, true);
+  }
+
+  /** Why a Radio can't be added with this name and these Channels, or null if it can. */
+  checkClaim(name: string, channels: string[]): Refused | null {
+    return this.radios.checkClaim(name, channels);
+  }
+
+  /** An Admin adds a waiting key the directory handed this Account (Directory.claimCode), with its name and Channels. */
+  adopt(waiting: Waiting, name: string, channels: string[], admin: string): RadioEntry | Refused {
+    return this.radios.adopt(waiting, name, channels, admin);
+  }
+
+  /** The key of every Radio paired or removed here: for the directory, when today's Account moves in (#334). */
+  radioKeys(): string[] {
+    return this.radios.keys();
+  }
+
+  /** Every paired Radio, with its Channels. */
+  listRadios(): RadioEntry[] {
+    return this.radios.list();
+  }
+
+  /** Removes a Radio: its key is refused for good. */
+  removeRadio(ref: string, admin: string): true | Refused {
+    return this.radios.remove(ref, admin);
+  }
+
 
   /**
    * Adds a Person with `role`, from the service's own config (#334): one `added` entry.
@@ -343,6 +417,7 @@ export class Account extends DurableObject<Env> {
     const row = this.byRef(ref);
     if (!row || row.archived !== DELETING) return false;
     this.sql.exec("DELETE FROM channels WHERE ref = ?", ref);
+    this.radios.dropChannel(ref);
     this.record(admin, "deleted", { ref, name: row.name });
     return true;
   }

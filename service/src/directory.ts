@@ -4,11 +4,18 @@
 //
 //   accounts    every Account's id
 //   persons     a Person (email, lower case; or `service:<client id>`) → each Account they're in, and their role
-//   radio_keys  a Radio key → its Account. Empty until pairing (#206) writes to it
+//   radio_keys  a paired Radio's key → its Account. An Admin adding a Radio writes it (#206)
+//   radios, nonces, registrations
+//               keys waiting for an Admin (RFC 0003), which are in no Account yet: each
+//               one's Pairing code, and the limits on registering (src/radios.ts)
 //
-// It never holds Channels, Transcripts or a Radio's details: those stay in the
-// Account's own register (src/account.ts). Invites, Stewards and Applications join it
-// with their tickets; the Stewards are the STEWARDS var until then (src/identity.ts).
+// It never holds Channels, Transcripts or a paired Radio's details: those stay in the
+// Account's own register (src/account.ts). A key waits here until an Admin types its
+// code in the Portal; then the directory hands it to the Account the Admin is acting in,
+// which keeps the Radio's name and Channels, and from then on the key reaches that
+// Account and no other. A removed Radio's key stays in radio_keys, so its Account goes on
+// refusing it (410). Invites, Stewards and Applications join it with their tickets; the
+// Stewards are the STEWARDS var until then (src/identity.ts).
 //
 // An Account's id is its register's Durable Object id, so `idFromString(id)` reaches
 // it. The first Account is today's one Account (spec #327, "Today's Account"): its id
@@ -21,6 +28,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import type { Role } from "./account.ts";
+import { Radios, type CodeEntry, type PairAnswer, type Waiting } from "./radios.ts";
 
 /** An Account a Person is in, by its id, and their role in it. */
 export interface Membership {
@@ -47,6 +55,8 @@ export function firstOwners(env: Env): string[] {
 export class Directory extends DurableObject<Env> {
   private sql: SqlStorage;
   private settled: Promise<string> | null = null;
+  /** Keys waiting for an Admin. They have no Account yet, so nothing is recorded for them. */
+  private waiting: Radios;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -60,6 +70,7 @@ export class Directory extends DurableObject<Env> {
     this.sql.exec("CREATE TABLE IF NOT EXISTS radio_keys (key TEXT PRIMARY KEY, account TEXT NOT NULL)");
     // The first Account's Owners from the config already added, each once only.
     this.sql.exec("CREATE TABLE IF NOT EXISTS seeded (who TEXT PRIMARY KEY)");
+    this.waiting = new Radios(this.sql, () => {});
   }
 
   /** TEMPORARY(hack day): the first Account's id, which the shared test token acts for. */
@@ -80,6 +91,43 @@ export class Directory extends DurableObject<Env> {
   async accountOfKey(key: string): Promise<string | null> {
     await this.settle();
     return this.sql.exec<{ account: string }>("SELECT account FROM radio_keys WHERE key = ?", key).toArray()[0]?.account ?? null;
+  }
+
+  /**
+   * POST /radio/pair, once the signature and clock have passed (RFC 0003): a key in an
+   * Account is that Account's to answer, `{account}`; any other key waits here for an
+   * Admin, and gets its Pairing code.
+   */
+  async pair(key: string, nonce: string, model: string | null, ip: string): Promise<PairAnswer | { account: string }> {
+    const account = await this.accountOfKey(key);
+    return account !== null ? { account } : this.waiting.pair(key, nonce, model, ip);
+  }
+
+  /** What a waiting key's live Pairing code belongs to. */
+  async peekCode(code: string): Promise<CodeEntry | "bad code" | "no code"> {
+    return this.waiting.peek(code);
+  }
+
+  /**
+   * An Admin in `account` adds the waiting key a live code belongs to: it stops waiting,
+   * and from now on reaches `account` only. The Account adds it next (Account.adopt);
+   * if that refuses, unclaim() puts it back.
+   */
+  async claimCode(code: string, account: string): Promise<Waiting | "bad code" | "no code"> {
+    const taken = this.waiting.take(code);
+    if (typeof taken !== "string") this.sql.exec("INSERT INTO radio_keys (key, account) VALUES (?, ?)", taken.key, account);
+    return taken;
+  }
+
+  /** Puts a key claimCode() handed out back to waiting, in no Account. */
+  async unclaim(w: Waiting): Promise<void> {
+    this.sql.exec("DELETE FROM radio_keys WHERE key = ?", w.key);
+    this.waiting.restore(w);
+  }
+
+  /** Forgets every key still waiting for an Admin (RFC 0003). How many. */
+  async forgetWaiting(): Promise<number> {
+    return this.waiting.forgetWaiting();
   }
 
   /**
@@ -120,6 +168,8 @@ export class Directory extends DurableObject<Env> {
       await register.moveIn(owners, FIRST_ACCOUNT_REGION);
       this.sql.exec("INSERT OR IGNORE INTO accounts (id, created) VALUES (?, ?)", id, Date.now());
       for (const who of owners) this.seat(who, id);
+      // Radios paired before the directory (#206 on main) are today's Account's.
+      for (const key of await register.radioKeys()) this.sql.exec("INSERT OR IGNORE INTO radio_keys (key, account) VALUES (?, ?)", key, id);
     } else {
       const seeded = new Set(this.sql.exec<{ who: string }>("SELECT who FROM seeded").toArray().map((r) => r.who));
       for (const who of owners.filter((w) => !seeded.has(w))) {
