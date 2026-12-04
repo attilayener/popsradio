@@ -8,7 +8,7 @@
 // `wrangler dev` with ADMIN_PLACEHOLDER on, the site served on port 8091, and chromium:
 //   (cd service && npx wrangler dev --local --port 8787 --ip 127.0.0.1 --var "FAKE_TRANSCRIPT:Dinner's at six" --var ADMIN_PLACEHOLDER:on)
 //   python3 -m http.server 8091 --bind 127.0.0.1
-//   node talk/talk-pairing-e2e.mjs
+//   node talk/talk-pairing-e2e.mjs        (BASE=http://127.0.0.1:<port> for another port)
 // It prints each step; screenshots go to $SHOTS (default: the system temp folder).
 import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -18,7 +18,7 @@ import { radio, makeChannel, pcmFrame, sleep, TOKEN, BASE } from "../service/tes
 
 const SHOTS = process.env.SHOTS ?? tmpdir();
 
-const PAGE = "http://127.0.0.1:8091/talk.html?base=http://127.0.0.1:8787&debug";
+const PAGE = `http://127.0.0.1:8091/talk.html?base=${BASE}&debug`;
 const log = (...a) => console.log(new Date().toISOString().slice(11, 23), ...a);
 const admin = (path, init = {}) => fetch(`${BASE}/admin/${path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(TOKEN)}`, { ...init, headers: { "Content-Type": "application/json" } });
 
@@ -125,6 +125,24 @@ log("6. browser while the other talked:", listening, "| player stats:", stats);
 await admin(`channels/${ref}`, { method: "PATCH", body: JSON.stringify({ name: `${name}-x` }) });
 await until(`document.getElementById("where").textContent.includes(${JSON.stringify(`#${name}-x`)})`, 8000);
 log("7. renamed in the Portal; the page now says:", await evaluate(`document.getElementById("where").textContent`));
+
+// Two changes within a second: the second list is refused (429, one a second), and the
+// page asks again when it may, so it ends on the last name.
+await admin(`channels/${ref}`, { method: "PATCH", body: JSON.stringify({ name: `${name}-y` }) });
+await admin(`channels/${ref}`, { method: "PATCH", body: JSON.stringify({ name: `${name}-z` }) });
+await until(`document.getElementById("where").textContent.includes(${JSON.stringify(`#${name}-z`)})`, 8000);
+log("   renamed twice within a second; the page now says:", await evaluate(`document.getElementById("where").textContent`));
+
+// Older Transcripts by reference: reloaded, the page joins again (a tap), the joined
+// message brings the last Transcripts, and the end of the list asks /transcripts?ref= for
+// older ones, signed. None are older, so "more" ends.
+await cdp("Page.reload");
+await until(`!document.getElementById("setup").hidden && document.getElementById("pick").options.length > 0`, 10000);
+await evaluate(`document.getElementById("setup").requestSubmit(); true`);
+await until(`document.getElementById("word").textContent === "READY"`);
+const shown = await until(`document.querySelector("#transcripts li .said")?.textContent`, 8000);
+await until(`!document.getElementById("older")?.isConnected`, 8000);
+log("   reloaded and joined again: Transcripts shown", JSON.stringify(shown), "| older ones asked for by ref=, and none left");
 
 // 8. The Admin removes it: back to the pairing screen with a new key.
 const del = await admin(`radios/${added.ref}`, { method: "DELETE" });

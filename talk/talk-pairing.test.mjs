@@ -172,3 +172,24 @@ test("a problem on the pairing screen is shown, and it tries again", async () =>
   assert.equal(problems.length, 1);
   assert.equal(timers.pending(), 1);
 });
+
+// The service's rates (RFCs 0003 and 0004): one /radio/pair every 2 s and one list a
+// second, per key. A 429 is waited out, not shown.
+test("a pairing screen asked again too soon waits for Retry-After, and shows no problem", async () => {
+  const { radio } = setup({ limits: true });
+  await radio.pair(); // a reload, say, just after the last poll
+  const timers = fakeTimers();
+  const seen = [];
+  const pairing = new Pairing({ service: radio, timers, onCode: (c) => seen.push(["code", c.code]), onPaired: () => {}, onProblem: (w) => seen.push(["problem", w]) });
+  await pairing.start();
+  assert.deepEqual(seen, []);
+  assert.equal(await timers.run(), 2000, "asks again when the service says it may");
+});
+
+test("a list asked for twice within the second says when to ask again", async () => {
+  const { service, radio } = setup({ limits: true });
+  const { code } = await radio.pair();
+  service.claim(code, "Nana's laptop", [KITCHEN]);
+  assert.equal((await radio.channels()).state, "list");
+  assert.deepEqual(await radio.channels(), { state: "busy", retryAfter: 1 });
+});

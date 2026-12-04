@@ -360,15 +360,27 @@ function join() {
  * if it's still there, moves to the first if not, and goes to the pairing screen with none.
  */
 let listing = null;
+let askAgain = false; // a change came while a list was on its way, which may predate it
 function refreshList(why) {
-  listing ??= (async () => {
+  if (listing) {
+    askAgain = true;
+    return listing;
+  }
+  listing = (async () => {
     const got = await service.channels();
     listing = null;
+    if (askAgain && paired) {
+      askAgain = false;
+      refreshList(why); // within the second, so it's 429 and waits its turn (below)
+    }
     if (!paired) return; // left meanwhile
     if (got.state === "pairing" || got.state === "removed") {
       console.info(`talk: ${got.state === "removed" ? "removed by an Admin: a new key" : "no Channels"}, so the pairing screen`);
       return showPairing();
     }
+    // Two changes within a second (a reorder, then an archive): the second list is refused
+    // with 429, so ask again when the service says, or the change would be missed.
+    if (got.state === "busy") return void setTimeout(() => paired && refreshList(why), got.retryAfter * 1000);
     if (got.state !== "list") return console.warn(`talk: no Channel list (${why}): ${got.why}`); // the Radio keeps trying to join
     const next = whereNext(got.list, paired.ref);
     const renamed = got.radio !== paired.radio;
@@ -387,7 +399,11 @@ setInterval(() => { if (paired && radio) refreshList("hourly"); }, 60 * 60 * 100
 /** Where a browser starts: its Channel list if it's paired, else the pairing screen or, with ?channel=, by name. */
 async function begin() {
   showOnly("starting");
-  const got = await service.channels();
+  let got = await service.channels();
+  if (got.state === "busy") { // reloaded within the second
+    await new Promise((r) => setTimeout(r, got.retryAfter * 1000));
+    got = await service.channels();
+  }
   if (got.state === "list") return showPairedSetup(got);
   if (got.state === "error") console.warn("talk: no Channel list:", got.why);
   if (params.get("channel")) return showSetup();

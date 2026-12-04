@@ -7,16 +7,27 @@ const ALPHABET = "23456789ABCDEFGHJKMNPQRSTVWXYZ";
 const EMPTY = "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU";
 const b64 = (bytes) => Buffer.from(bytes).toString("base64url");
 
-export function fakeService({ clock = () => Date.now(), exposeDate = true } = {}) {
+export function fakeService({ clock = () => Date.now(), exposeDate = true, limits = false } = {}) {
   const radios = new Map(); // pub → { state, code, expires, name, list }
   const nonces = new Set();
   const calls = [];
   let serviceSkew = 0; // the service's clock minus the test's
 
-  const reply = (status, body) =>
+  // With `limits`, the service's own rates: one /radio/pair every 2 s and one list a second,
+  // per key. Answers how many seconds to wait, or 0 to go ahead.
+  const last = new Map(); // "<path> <key>" → when it was last answered
+  const tooSoon = (path, key, ms) => {
+    if (!limits) return 0;
+    const at = last.get(`${path} ${key}`);
+    if (at !== undefined && clock() - at < ms) return Math.ceil((at + ms - clock()) / 1000);
+    last.set(`${path} ${key}`, clock());
+    return 0;
+  };
+
+  const reply = (status, body, more = {}) =>
     new Response(JSON.stringify(body), {
       status,
-      headers: { "Content-Type": "application/json", ...(exposeDate && { Date: new Date(clock() + serviceSkew).toUTCString() }) },
+      headers: { "Content-Type": "application/json", ...(exposeDate && { Date: new Date(clock() + serviceSkew).toUTCString() }), ...more },
     });
 
   async function fetch(url, init = {}) {
@@ -45,6 +56,8 @@ export function fakeService({ clock = () => Date.now(), exposeDate = true } = {}
     if (path === "/radio/pair" && method === "POST") {
       if (JSON.parse(new TextDecoder().decode(body)).alg !== "Ed25519") return reply(400, { error: "alg is Ed25519" });
       if (!seen(key, p.get("nonce"))) return reply(401, { error: "replayed" });
+      const wait = tooSoon(path, key, 2000);
+      if (wait) return reply(429, { error: "too often" }, { "Retry-After": String(wait) });
       const radio = r ?? { state: "waiting", list: [] };
       radios.set(key, radio);
       if (radio.state === "paired" && radio.list.length) return reply(200, { state: "paired", name: radio.name });
@@ -57,6 +70,7 @@ export function fakeService({ clock = () => Date.now(), exposeDate = true } = {}
     if (path === "/radio/channels" && method === "GET") {
       if (r?.state !== "paired") return reply(403, { error: "not paired" });
       if (!seen(key, p.get("nonce"))) return reply(401, { error: "replayed" });
+      if (tooSoon(path, key, 1000)) return reply(429, { error: "too many" }, { "Retry-After": "1" });
       return reply(200, { radio: r.name, list: r.list });
     }
     return reply(404, { error: "no such route" });

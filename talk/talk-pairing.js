@@ -6,8 +6,9 @@
 //   const service = new RadioService({ base, store: idbStore() });
 //   await service.pair();      // { state: "waiting", code, expires, qr } | { state: "paired", name }
 //                              // | { state: "removed" } (a new key is made) | { state: "error", why }
+//                              // | { state: "busy", retryAfter } (asked too soon: 429)
 //   await service.channels();  // { state: "list", radio, list } | { state: "pairing" }
-//                              // | { state: "removed" } | { state: "error", why }
+//                              // | { state: "removed" } | { state: "error", why } | { state: "busy", retryAfter }
 //   await service.joinUrl(ref, token);  // wss://…/ref/<ref>/ws?token=…&key=…&ts=…&nonce=…&sig=…
 
 import { signUrl, q } from "./talk-sign.js";
@@ -121,7 +122,11 @@ export class RadioService {
   }
 }
 
+/** What an answer that isn't the one hoped for means. A 429 is "busy": ask again after retryAfter s. */
 function problem(a) {
+  // The service's rates: one /radio/pair every 2 s, one list a second. Retry-After is read
+  // only once the service exposes it to the page (CORS); till then, 2 s covers both.
+  if (a.status === 429) return { state: "busy", retryAfter: a.retryAfter || 2 };
   if (a.status === 0) return { state: "error", why: `can't reach the Channel service (${a.why})` };
   if (a.status === 401 && a.body?.error === "clock") return { state: "error", why: "this device's clock is more than 5 minutes out: set it right and reload" };
   const why = a.body?.error ? `${a.status} ${a.body.error}` : `HTTP ${a.status}`;
@@ -160,6 +165,7 @@ export class Pairing {
     if (!this.running) return;
     if (a.state === "waiting") this.onCode(a);
     else if (a.state === "removed") wait = 0; // a new key was made: register it now
+    else if (a.state === "busy") wait = a.retryAfter * 1000; // asked too soon (a reload, say): not a problem to show
     else if (a.state === "error") {
       this.onProblem(a.why);
       wait = Math.max(POLL_MS, (a.retryAfter || 0) * 1000);
