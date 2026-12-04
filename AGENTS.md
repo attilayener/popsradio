@@ -28,6 +28,7 @@ Each lane keeps to its own folder, so two agents never edit the same files.
 | `lane:web` | `talk.html` at the repo root, and its files in `talk/` | The site is served by GitHub Pages at `popsradio.chrisbarlow.nz` |
 | `lane:service` | `service/` | Run and test it as in [`service/README.md`](service/README.md) |
 | `lane:core` | `core/` | The plain C that the ESP32 Radio shares with any other C build. Needs no hardware: test it with `make -C core test` |
+| `lane:ios` | `ios/`, and `.github/workflows/ios.yml` | The native iOS Radio. Its logic is the Swift package `ios/PopsRadioKit`, tested with `swift test`, which runs on Linux too; the app builds and tests on CI's macOS runner. Run and test it as in [`ios/README.md`](ios/README.md) |
 | `human` | none | Work only a person can do. Agents leave these alone |
 
 ## The protocol comes first

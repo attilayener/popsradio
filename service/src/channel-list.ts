@@ -5,19 +5,23 @@
 //   If-None-Match: "<etag>"
 //
 //   200 {"radio": <its name>, "list": [{"ref","name"}, …]} with an ETag
-//   304 unchanged; 400, 401, 403 `not paired`, 410 `removed` from the signature (#206);
+//   304 unchanged; 400, 401, 403 `not paired`, 410 `removed` from the signature;
 //   429 more than one a second for a key, with Retry-After. Errors are {"error": …}.
 //
-// The list is the Account's order with only the Radio's Channels, archived ones left
-// out. The ETag is a hash of the answer, so it changes whenever anything in it does.
+// The identity seam checks the signature (src/identity.ts), and the directory says which
+// Account has the key (#334): the list is that Account's order with only the Radio's
+// Channels, archived ones left out. The ETag is a hash of the answer, so it changes
+// whenever anything in it does.
 //
-// When an Admin's change alters any paired Radio's answer, every connection that Radio
-// has open by reference, on any Channel, hears {"t":"channels"} (changed(), below). So
-// a Radio just taken off a Channel hears it on that Channel too.
+// When an Admin's change in an Account alters any of its paired Radios' answers, every
+// connection that Radio has open by reference, on any of that Account's Channels, hears
+// {"t":"channels"} (changed(), below). So a Radio just taken off a Channel hears it on
+// that Channel too. No other Account's Radios or Channels are asked.
 
 import type { ChannelEntry } from "./account.ts";
-import { account } from "./params.ts";
-import { pairing as pairingFor, type Pairing, type PairedRadio } from "./paired.ts";
+import { byKey, identify } from "./identity.ts";
+import type { PairedRadio } from "./radios.ts";
+import { accountOf, registerOf } from "./which-account.ts";
 
 export interface ChannelList {
   radio: string;
@@ -27,7 +31,7 @@ export interface ChannelList {
 const json = (body: object, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
 
-/** The Radio's answer, given the Account's Channels in order. */
+/** The Radio's answer, given its Account's Channels in order. */
 export function listFor(radio: PairedRadio, channels: ChannelEntry[]): ChannelList {
   const mine = new Set(radio.channels);
   return { radio: radio.name, list: channels.filter((c) => mine.has(c.ref) && !c.archived).map(({ ref, name }) => ({ ref, name })) };
@@ -48,27 +52,29 @@ function unchanged(ifNoneMatch: string | null, etag: string): boolean {
   });
 }
 
-/** Each paired Radio's ETag, by its reference. */
-async function etags(env: Env, pairing: Pairing): Promise<Map<string, string>> {
-  const radios = await pairing.radios();
+/** Each of the Account's paired Radios' ETags, by its reference. */
+async function etags(env: Env, account: string): Promise<Map<string, string>> {
+  const reg = registerOf(env, account);
+  const radios = await reg.pairedRadios();
   if (radios.length === 0) return new Map();
-  const channels = await account(env).list();
+  const channels = await reg.list();
   return new Map(await Promise.all(radios.map(async (r) => [r.ref, await etagOf(listFor(r, channels))] as const)));
 }
 
 /**
- * Runs an Admin's change, then tells every paired Radio whose answer it altered: on every
- * Channel in use, each connection that Radio joined by reference hears {"t":"channels"}.
- * Every Channel, not only those on its lists, so a Radio just taken off one hears it
- * there. An archived Channel has closed its Members already. Returns the change's answer.
+ * Runs an Admin's change in `account`, then tells each of that Account's paired Radios
+ * whose answer it altered: on every one of the Account's Channels in use, each connection
+ * that Radio joined by reference hears {"t":"channels"}. Every Channel, not only those on
+ * its lists, so a Radio just taken off one hears it there. An archived Channel has closed
+ * its Members already. Returns the change's answer.
  */
-export async function changed(env: Env, change: () => Promise<Response>, pairing: Pairing = pairingFor(env)): Promise<Response> {
-  const before = await etags(env, pairing);
+export async function changed(env: Env, account: string, change: () => Promise<Response>): Promise<Response> {
+  const before = await etags(env, account);
   const answer = await change();
-  const after = await etags(env, pairing);
+  const after = await etags(env, account);
   const radios = [...new Set([...before.keys(), ...after.keys()])].filter((r) => before.get(r) !== after.get(r));
   if (radios.length === 0) return answer;
-  const reg = account(env);
+  const reg = registerOf(env, account);
   const inUse = (await reg.list()).filter((c) => !c.archived);
   await Promise.all(
     inUse.map(async (c) => {
@@ -84,12 +90,16 @@ export async function changed(env: Env, change: () => Promise<Response>, pairing
   return answer;
 }
 
-export async function radioChannels(request: Request, env: Env, url: URL, pairing: Pairing = pairingFor(env)): Promise<Response> {
+/** GET /radio/channels: the signed Radio's Channel list, from its own Account. */
+export async function radioChannels(request: Request, env: Env): Promise<Response> {
   if (request.method !== "GET") return json({ error: "GET only" }, 405);
-  const signed = await pairing.verify(request, url, null);
-  if (!("radio" in signed)) return json({ error: signed.error }, signed.status);
-  if (!(await pairing.allow(signed.radio.key, 1000))) return json({ error: "too many" }, 429, { "Retry-After": "1" });
-  const answer = listFor(signed.radio, await account(env).list());
+  const signed = byKey(await identify(request, env));
+  if ("error" in signed) return json({ error: signed.error }, signed.status);
+  const account = await accountOf(signed.who, env);
+  if (account === null) return json({ error: "not paired" }, 403); // the key left its Account since the check
+  const reg = registerOf(env, account);
+  if (!(await reg.allowList(signed.who.key, 1000))) return json({ error: "too many" }, 429, { "Retry-After": "1" });
+  const answer = listFor(signed.radio, await reg.list());
   const etag = await etagOf(answer);
   if (unchanged(request.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers: { ETag: etag } });
   return json(answer, 200, { ETag: etag });

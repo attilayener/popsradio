@@ -45,11 +45,15 @@ async function world() {
   const env = (counter) => ({
     ADMIN_PLACEHOLDER: "on",
     TEST_TOKEN: "t",
-    ACCOUNT: { idFromName: (n) => n, get: () => stubs(reg, counter) },
+    ACCOUNT: { idFromString: (id) => id, get: () => stubs(reg, counter) },
+    // The test token's Account is the first (#334); asking the directory isn't a step that's held.
+    DIRECTORY: { idFromName: (n) => n, get: () => ({ firstAccount: async () => "first" }) },
     CHANNEL: { idFromName: (n) => n, get: (n) => (assert.equal(n, ref), stubs(c.ch, counter)) },
   });
-  const patch = (archived, counter = {}) =>
-    admin({ method: "PATCH", json: async () => ({ archived }) }, env(counter), new URL(`http://x/admin/channels/${ref}?token=t`));
+  const patch = (archived, counter = {}) => {
+    const url = new URL(`http://x/admin/channels/${ref}?token=t`);
+    return admin(new Request(url, { method: "PATCH", body: JSON.stringify({ archived }) }), env(counter), url);
+  };
   const listed = () => reg.list().find((e) => e.ref === ref).archived;
   const refused = async () => (await c.connect("Probe")).status === 400;
   // The record of changes (#252), oldest first, without the creating.

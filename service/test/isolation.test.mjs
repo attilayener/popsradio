@@ -1,0 +1,407 @@
+// The isolation suite between Accounts (#335, gate #289, spec #327 "Testing Decisions"). Two
+// Accounts, A (the first, which the test token reaches) and B. With each kind of
+// credential from A, every route aimed at B's Channels, Radios, Persons, Invites,
+// Transcripts and record of changes is refused, answers exactly as it does for one that
+// exists in no Account, and changes nothing in either Account.
+//
+// The routes come from the Worker's own table (ROUTES in src/index.ts), which is the only
+// way a request reaches a route. A method of a route in the table without a case in
+// CASES below fails this file, and so does a method a route answers that the table
+// doesn't list. Routes for Persons and Invites get their cases as they're added.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { world, FIRST, TOKEN } from "./accounts-world.mjs";
+import { testRadio } from "./pair-radio.mjs";
+
+const { ROUTES } = await import("../src/index.ts");
+
+const B = "id(bea)";
+const MAX = Number.MAX_SAFE_INTEGER;
+/** Every method a route might answer. */
+const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+const UPGRADE = { Upgrade: "websocket", "Sec-WebSocket-Protocol": "overline.v1" };
+
+/** A WAV of a second of silence: a Turn's audio. */
+function wav() {
+  const b = Buffer.alloc(44 + 32000);
+  b.write("RIFF", 0);
+  b.write("WAVE", 8);
+  return b;
+}
+
+/**
+ * Each kind of credential from Account A. `radio key` is a request signed with the key of
+ * a Radio paired in A (#206): the directory has the key in A, and A's register knows it.
+ */
+const CREDENTIALS = {
+  owner: { as: "chris@example.com" },
+  admin: { as: "ada@example.com" },
+  person: { as: "pat@example.com" },
+  "service token": { as: "service:a-script.access" },
+  "radio key": { radio: true },
+  "test token": { token: TOKEN }, // TEMPORARY(hack day): reaches the first Account, A
+};
+
+/**
+ * `radio` registers through POST /radio/pair, and `as` adds it in their Account through the
+ * Portal, with `channels`: a Radio paired as a real one is. Its Radio ref.
+ */
+async function pairRadio(w, radio, as, name, channels) {
+  const body = JSON.stringify({ alg: "Ed25519", model: "R1" });
+  const url = new URL(await radio.signUrl("POST", "https://pops-api.chrisbarlow.nz/radio/pair", body));
+  const waiting = await w.call(url.pathname + url.search, { method: "POST", rawBody: body, headers: { "Content-Type": "application/json" } });
+  const { code } = await waiting.json();
+  assert.match(code ?? "", /^[2-9A-Z]{6}$/, "the Radio waits with a Pairing code");
+  if (as === null) return code;
+  const added = await w.call("/portal/api/radios", { method: "POST", as, body: { code, name, channels } });
+  assert.equal(added.status, 201, `${as} adds ${name}`);
+  return (await added.json()).ref;
+}
+
+/**
+ * Two Accounts, each with Channels (one archived), a paired Radio, Persons, Transcripts and a
+ * record of changes. Bea's B is set up in the directory's storage, as no route makes
+ * Accounts yet. B also has a Radio whose only Channel is archived, so it shows a Pairing
+ * code again, and a Radio waits for an Admin in no Account.
+ */
+async function twoAccounts() {
+  const w = world({ FIRST_ACCOUNT_SCRIPTS: "service:a-script.access" });
+  assert.equal((await w.call("/admin/channels", { token: TOKEN })).status, 200, "A moves in");
+  const dir = w.directorySql();
+  const a = w.register(FIRST);
+  for (const [who, role] of [["ada@example.com", "admin"], ["pat@example.com", "none"]]) {
+    a.addPerson(who, role);
+    dir.exec("INSERT INTO persons (who, account, role) VALUES (?, ?, ?)", who, FIRST, role);
+  }
+  const kitchen = a.create("kitchen", "chris@example.com");
+
+  dir.exec("INSERT INTO accounts (id, created) VALUES (?, 0)", B);
+  dir.exec("INSERT INTO persons (who, account, role) VALUES ('bea@example.com', ?, 'owner')", B);
+  const b = w.register(B);
+  b.addPerson("bea@example.com", "owner");
+  b.addPerson("bo@example.com", "admin");
+  dir.exec("INSERT INTO persons (who, account, role) VALUES ('bo@example.com', ?, 'admin')", B);
+  const garden = b.create("garden", "bea@example.com");
+  const shed = b.create("shed", "bea@example.com");
+  for (const c of [garden, shed]) w.transcripts.set(b.resolve(c.name).object, [{ who: 1, name: "Bea", spurt: 2, text: `secret in ${c.name}`, at: 1000 }]);
+  w.transcripts.set(a.resolve("kitchen").object, [{ who: 1, name: "Pop", spurt: 1, text: "Dinner's at six", at: 1000 }]);
+
+  // The Radios: A's, paired with its kitchen; B's two, one on each of B's Channels.
+  w.aRadio = await testRadio();
+  await pairRadio(w, w.aRadio, "chris@example.com", "Kitchen R1", [kitchen.ref]);
+  const gardenRadio = await pairRadio(w, await testRadio(), "bea@example.com", "Garden R1", [garden.ref]);
+  const shedRadio = await pairRadio(w, await testRadio(), "bea@example.com", "Shed R1", [shed.ref]);
+  const waitingCode = await pairRadio(w, await testRadio(), null);
+  b.setArchived(shed.ref, true, "bea@example.com");
+  // The shed Radio, its only Channel archived, shows a code again on its next poll (RFC 0003): set here, as polling needs 2 s.
+  const shedCode = "BCDFGH";
+  w.stores.get(B).exec("UPDATE radios SET code = ?, expires = ? WHERE ref = ?", shedCode, Date.now() + 600000, shedRadio);
+  assert.equal((await b.peekCode(shedCode)).name, "Shed R1");
+
+  return {
+    w,
+    a: { kitchen, refs: a.list().map((c) => c.ref) },
+    /** B's Channels as A might aim at them: by reference, and by name. */
+    targets: [garden, shed].map((c) => ({ ref: c.ref, name: c.name })),
+    /** B's Radios as A might aim at them: by reference, and by the code B's shed Radio shows; and a Radio in no Account. */
+    radios: [
+      { name: "Garden R1", ref: gardenRadio, code: shedCode },
+      { name: "Shed R1", ref: shedRadio, code: shedCode },
+    ],
+    nowhereRadio: { name: "nowhere", ref: "fedcba9876543210fedcba9876543210", code: "ZZZZZZ" },
+    /** A key waiting for an Admin, in no Account. */
+    waitingCode,
+    /** A Channel that is in no Account. */
+    nowhere: { ref: "0123456789abcdef0123456789abcdef", name: "nowhere" },
+    /** B's Persons as A might aim at them, by email, and a Person in no Account. */
+    people: [{ who: "bea@example.com" }, { who: "bo@example.com" }],
+    nobody: { who: "nobody@example.com" },
+    /** What only B has, none of which an answer to A may contain. */
+    secrets: ["garden", "shed", "secret in", "bea@example.com", "bo@example.com", garden.ref, shed.ref, B, gardenRadio, shedRadio, shedCode, "Garden R1", "Shed R1"],
+  };
+}
+
+/** Everything A or B has, as the routes could change it. */
+function state(w) {
+  const account = (id) => {
+    const r = w.register(id);
+    return { list: r.list(), changes: r.changes(500), people: r.people(), region: r.region(), radios: r.listRadios() };
+  };
+  const dir = w.directorySql();
+  const table = (t) => dir.exec(`SELECT * FROM ${t} ORDER BY rowid`).toArray();
+  return {
+    A: account(FIRST),
+    B: account(B),
+    directory: { accounts: table("accounts"), persons: table("persons"), radio_keys: table("radio_keys") },
+    transcripts: [...w.transcripts].sort(),
+    channelCalls: w.channelCalls.length,
+  };
+}
+
+/**
+ * What every route answers to A aimed at B's things, by `${method} ${path}`.
+ *
+ * `aimed(t, ctx)` gives the requests aimed at Channel `t` ({ref, name}): B's, or one in no
+ * Account. With `on: "people"`, `t` is a Person ({who}) instead: B's, or one in no Account. `refused[credential]` is the answer's status, the same for both: 404 where
+ * the route looks a reference up, the protocol's 400 `No such Channel` where a Radio
+ * names a Channel (docs/protocol.md), 400 for an order naming a ref not in the Account,
+ * and 401 (or the local-only route's 404) for a credential the route doesn't take at all.
+ *
+ * `implicit(ctx)` gives the requests for a route that names nothing: the Account is the
+ * credential's alone. Its answer must hold nothing of B's, and B must be unchanged.
+ */
+// A Person with no role (Pat) is refused by the role rule (#337), 403, before any ref is looked up.
+const portalOnly = (status) => ({ owner: status, admin: status, person: 403, "service token": status, "radio key": 401, "test token": 401 });
+const radioOnly = (status, radioKey = status) => ({ owner: 401, admin: 401, person: 401, "service token": 401, "radio key": radioKey, "test token": status });
+const localOnly = (status) => ({ owner: 404, admin: 404, person: 404, "service token": 404, "radio key": 404, "test token": status });
+// By reference (RFC 0004) only a Radio's own key gets as far as the lookup: 404 for a reference
+// not in its Account. The test token alone is a signature missing, 400; anyone else 401.
+const byReference = { owner: 401, admin: 401, person: 401, "service token": 401, "radio key": 404, "test token": 400 };
+const preflight = { owner: 204, admin: 204, person: 204, "service token": 204, "radio key": 204, "test token": 204 };
+
+const channelRoutes = (base, refused) => ({
+  [`GET ${base}/channels`]: { implicit: () => [{ path: `${base}/channels` }] },
+  [`POST ${base}/channels`]: { implicit: () => [{ path: `${base}/channels`, method: "POST", body: { name: "fresh" } }] },
+  [`PUT ${base}/channels/order`]: {
+    aimed: (t, { a }) => [
+      { path: `${base}/channels/order`, method: "PUT", body: { refs: [...a.refs, t.ref] } },
+      { path: `${base}/channels/order`, method: "PUT", body: { refs: [t.ref] } },
+    ],
+    refused: refused(400),
+  },
+  [`PATCH ${base}/channels/:ref`]: {
+    aimed: (t) => [{ name: "mine" }, { archived: true }, { archived: false }].map((body) => ({ path: `${base}/channels/${t.ref}`, method: "PATCH", body })),
+    refused: refused(404),
+  },
+  [`DELETE ${base}/channels/:ref`]: { aimed: (t) => [{ path: `${base}/channels/${t.ref}`, method: "DELETE" }], refused: refused(404) },
+  [`GET ${base}/changes`]: { implicit: () => [{ path: `${base}/changes?limit=500` }] },
+});
+
+// A Radio's routes (#206). A Radio is aimed at by its ref, or by the Pairing code it shows.
+// Adding one is aimed both ways: B's code with A's own Channel (404, no Radio waits with it
+// in A), and a code waiting in no Account with B's Channel (400, no such Channel in A).
+const radioRoutes = (base, refused) => ({
+  [`GET ${base}/radios`]: { implicit: () => [{ path: `${base}/radios` }] },
+  [`POST ${base}/radios`]: {
+    on: "radios",
+    aimed: (t, { a, waitingCode, targets, nowhere }) => [
+      { path: `${base}/radios`, method: "POST", body: { code: t.code, name: "Mine", channels: [a.kitchen.ref] } },
+      { path: `${base}/radios`, method: "POST", body: { code: waitingCode, name: "Mine", channels: [(t.name === "nowhere" ? nowhere : targets[0]).ref] } },
+    ],
+    refused: [refused(404), refused(400)],
+  },
+  [`GET ${base}/radios/code/:code`]: { on: "radios", aimed: (t) => [{ path: `${base}/radios/code/${t.code}` }], refused: refused(404) },
+  [`DELETE ${base}/radios/:ref`]: { on: "radios", aimed: (t) => [{ path: `${base}/radios/${t.ref}`, method: "DELETE" }], refused: refused(404) },
+  [`POST ${base}/radios/forget-waiting`]: { implicit: () => [{ path: `${base}/radios/forget-waiting`, method: "POST" }] },
+});
+
+export const CASES = {
+  "GET /": { implicit: () => [{ path: "/" }] },
+  "HEAD /": { implicit: () => [{ path: "/", method: "HEAD" }] },
+  "GET /channel/:channel/ws": { aimed: (t) => [{ path: `/channel/${t.name}/ws?name=Pop`, headers: UPGRADE }], refused: radioOnly(400) },
+  // By name and by reference (#207). The seam is handed the body, which a Radio's signature covers.
+  "POST /transcribe": {
+    aimed: (t) => [`channel=${t.name}`, `ref=${t.ref}`].map((at) => ({ path: `/transcribe?${at}&who=1&spurt=1`, method: "POST", rawBody: wav(), headers: { "Content-Type": "audio/wav" } })),
+    refused: [radioOnly(400), byReference],
+  },
+  "OPTIONS /transcribe": { aimed: (t) => [{ path: `/transcribe?channel=${t.name}&who=1&spurt=1`, method: "OPTIONS" }], refused: preflight },
+  "GET /transcripts": { aimed: (t) => [`channel=${t.name}`, `ref=${t.ref}`].map((at) => ({ path: `/transcripts?${at}&before=${MAX}` })), refused: [radioOnly(400), byReference] },
+  "OPTIONS /transcripts": { aimed: (t) => [{ path: `/transcripts?channel=${t.name}&before=${MAX}`, method: "OPTIONS" }], refused: preflight },
+  // A Radio registering names nothing: as A's Radio it hears about A's Radio only (or is told to poll less often).
+  "POST /radio/pair": { implicit: () => [{ path: "/radio/pair", method: "POST", body: { alg: "Ed25519" } }] },
+  "OPTIONS /radio/pair": { implicit: () => [{ path: "/radio/pair", method: "OPTIONS" }] },
+  // A paired Radio's Channel list names nothing (#207): as A's Radio it lists A's Channels only.
+  "GET /radio/channels": { implicit: () => [{ path: "/radio/channels" }] },
+  // Joining by reference (#207): B's reference is looked up in A only, so it is as one in no Account.
+  "GET /ref/:reference/ws": { aimed: (t) => [{ path: `/ref/${t.ref}/ws`, headers: UPGRADE }], refused: byReference },
+  ...channelRoutes("/admin", localOnly),
+  ...channelRoutes("/portal/api", portalOnly),
+  ...radioRoutes("/admin", localOnly),
+  ...radioRoutes("/portal/api", portalOnly),
+  "GET /portal/api/accounts": { implicit: () => [{ path: "/portal/api/accounts" }] },
+  "GET /portal/api/people": { implicit: () => [{ path: "/portal/api/people" }] },
+  // Only an Owner gets past the role rule, to find no such Person in A; Ada and Pat are 403 at it.
+  "PATCH /portal/api/people/:who": {
+    on: "people",
+    aimed: (t) => ["owner", "admin", "none"].map((role) => ({ path: `/portal/api/people/${encodeURIComponent(t.who)}`, method: "PATCH", body: { role } })),
+    refused: { ...portalOnly(404), admin: 403 },
+  },
+  // Removing someone else is #339: today it is refused to everyone, before any register is asked.
+  "DELETE /portal/api/people/:who": { on: "people", aimed: (t) => [{ path: `/portal/api/people/${encodeURIComponent(t.who)}`, method: "DELETE" }], refused: portalOnly(403) },
+};
+
+/** `${method} ${path}` for every method of every route in `routes` that `cases` has no case for. */
+export function missingCases(routes, cases) {
+  return routes.flatMap((r) => r.methods.map((m) => `${m} ${r.path}`)).filter((k) => !(k in cases));
+}
+
+/**
+ * A's request `req` as `credential`, and an attempt to steer it to B: `account=` in the
+ * query. A Radio key signs it, as A's paired Radio, over its query and body.
+ */
+async function send(w, req, credential) {
+  const url = new URL(req.path, "https://pops-api.chrisbarlow.nz");
+  url.searchParams.set("account", B);
+  let path = url.pathname + url.search;
+  if (credential.radio) {
+    const body = req.rawBody ? req.rawBody.toString("utf8") : req.body !== undefined ? JSON.stringify(req.body) : "";
+    const signed = new URL(await w.aRadio.signUrl(req.method ?? "GET", url.href, body, { query: url.search.slice(1) }));
+    path = signed.pathname + signed.search;
+  }
+  return w.call(path, { ...req, as: credential.as, token: credential.token });
+}
+
+const answer = async (r) => `${r.status} ${await r.text()}`;
+
+test("every method of every route in the Worker's table has an isolation case", () => {
+  assert.deepEqual(missingCases(ROUTES, CASES), []);
+  const listed = new Set(ROUTES.flatMap((r) => r.methods.map((m) => `${m} ${r.path}`)));
+  assert.deepEqual(Object.keys(CASES).filter((k) => !listed.has(k)), [], "a case for a route the table no longer has");
+});
+
+test("the check fails a route added to the table without an isolation case", () => {
+  const added = [...ROUTES, { path: "/portal/api/persons", methods: ["GET", "POST"], handle: () => new Response() }];
+  assert.deepEqual(missingCases(added, CASES), ["GET /portal/api/persons", "POST /portal/api/persons"]);
+  const method = ROUTES.map((r) => (r.path === "/portal/api/channels/:ref" ? { ...r, methods: [...r.methods, "POST"] } : r));
+  assert.deepEqual(missingCases(method, CASES), ["POST /portal/api/channels/:ref"]);
+});
+
+for (const [route, c] of Object.entries(CASES)) {
+  for (const [kind, credential] of Object.entries(CREDENTIALS)) {
+    test(`${route}, as A's ${kind}: B's things are out of reach, and nothing changes`, async () => {
+      const ctx = await twoAccounts();
+      const { w } = ctx;
+      if (c.aimed) {
+        const before = state(w);
+        const [targets, nowhere] = { people: [ctx.people, ctx.nobody], radios: [ctx.radios, ctx.nowhereRadio] }[c.on] ?? [ctx.targets, ctx.nowhere];
+        for (const target of targets) {
+          target.name ??= target.who;
+          for (const [i, req] of c.aimed(target, ctx).entries()) {
+            const atB = await answer(await send(w, req, credential));
+            assert.deepEqual(state(w), before, `${route} #${i} at B's ${target.name} changed something`);
+            const atNowhere = await answer(await send(w, c.aimed(nowhere, ctx)[i], credential));
+            assert.deepEqual(state(w), before, `${route} #${i} at a Channel in no Account changed something`);
+            assert.equal(atB, atNowhere, `${route} #${i}: B's ${target.name} answers as one in no Account does`);
+            const want = Array.isArray(c.refused) ? c.refused[i][kind] : c.refused[kind];
+            assert.equal(Number(atB.slice(0, 3)), want, `${route} #${i} at B's ${target.name}: ${atB}`);
+          }
+        }
+      } else {
+        for (const req of c.implicit(ctx)) {
+          const before = state(w);
+          const r = await send(w, req, credential);
+          const text = await r.text();
+          for (const s of ctx.secrets) assert.ok(!text.toLowerCase().includes(s.toLowerCase()), `${route} answered with B's ${s}: ${text}`);
+          const after = state(w);
+          assert.deepEqual(after.B, before.B, `${route} changed B`);
+          if (r.status >= 400) assert.deepEqual(after, before, `${route} was refused (${r.status}) but changed something`);
+        }
+      }
+    });
+  }
+}
+
+/**
+ * The most a credential can do on each route, aimed at its own Account's Channel. A
+ * method the table doesn't list must be refused, 404 or 405, and change nothing: a route
+ * that answered it would be reachable with no isolation case.
+ */
+function owned(path, ctx) {
+  if (path.startsWith("/portal/")) return { credential: { as: "bea@example.com" }, ref: ctx.targets[0].ref, name: ctx.targets[0].name };
+  return { credential: { token: TOKEN }, ref: ctx.a.kitchen.ref, name: "kitchen" };
+}
+
+for (const route of ROUTES) {
+  test(`${route.path} refuses every method the table doesn't list for it`, async () => {
+    for (const method of METHODS.filter((m) => !route.methods.includes(m))) {
+      const ctx = await twoAccounts();
+      const { credential, ref, name } = owned(route.path, ctx);
+      const path = route.path.replace(":reference", ref).replace(":ref", ref).replace(":channel", name).replace(":who", encodeURIComponent(credential.as ?? "x")).replace(":code", "BCDFGH");
+      const before = state(ctx.w);
+      const r = await ctx.w.call(`${path}?channel=${name}&who=1&spurt=1&before=${MAX}&name=Pop`, {
+        method,
+        as: credential.as,
+        token: credential.token,
+        headers: UPGRADE,
+        ...(!["GET", "HEAD"].includes(method) && { body: { name: "fresh", archived: true, refs: [ref] } }),
+      });
+      assert.ok([404, 405].includes(r.status), `${method} ${route.path} answered ${r.status}: list it in ROUTES, with an isolation case`);
+      assert.deepEqual(state(ctx.w), before, `${method} ${route.path} changed something`);
+    }
+  });
+}
+
+test("A's Persons naming B in the Pops-Account header get 404 No such Account on every Portal route, and nothing changes", async () => {
+  const ctx = await twoAccounts();
+  const before = state(ctx.w);
+  const sample = { ":ref": ctx.targets[0].ref, ":who": encodeURIComponent("bea@example.com"), ":code": ctx.radios[0].code };
+  for (const route of ROUTES.filter((r) => r.path.startsWith("/portal/api/"))) {
+    const path = route.path.replace(/:\w+/g, (p) => sample[p]);
+    for (const method of route.methods) {
+      for (const kind of ["owner", "admin", "person", "service token"]) {
+        const req = { method, headers: { "Pops-Account": B }, ...(method !== "GET" && { body: { name: "mine", role: "owner", refs: [ctx.targets[0].ref], code: ctx.waitingCode, channels: [ctx.targets[0].ref] } }) };
+        const r = await ctx.w.call(path, { ...req, as: CREDENTIALS[kind].as });
+        const text = await r.text();
+        if (route.path === "/portal/api/accounts") {
+          // Names no Account: the header is no use here, and the list is A's alone.
+          for (const s of ctx.secrets) assert.ok(!text.includes(s), `${method} ${route.path} as ${kind} answered with B's ${s}`);
+        } else {
+          assert.equal(`${r.status} ${text}`, '404 {"error":"No such Account"}', `${method} ${route.path} as ${kind}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(state(ctx.w), before);
+});
+
+test("the Worker's table and admin.ts's role table list the same Portal routes", async () => {
+  const { ROUTES: RULES } = await import("../src/admin.ts");
+  const sample = { ":ref": "0123456789abcdef0123456789abcdef", ":who": "pat%40example.com", ":code": "BCDFGH" };
+  const worker = ROUTES.filter((r) => r.path.startsWith("/portal/api/") && r.path !== "/portal/api/accounts") // /accounts names no Account, so has no role rule
+    .flatMap((r) => r.methods.map((m) => ({ method: m, path: r.path.replace("/portal/api", "").replace(/:\w+/g, (p) => sample[p]) })));
+  for (const rule of RULES) assert.ok(worker.some((w) => w.method === rule.method && rule.path.test(w.path)), `${rule.method} ${rule.path} has a role rule but no row in the Worker's ROUTES`);
+  for (const w of worker) assert.ok(RULES.some((rule) => rule.method === w.method && rule.path.test(w.path)), `${w.method} ${w.path} is in the Worker's ROUTES but has no role rule`);
+});
+
+test("a path in no route is 404 before anyone is asked who they are, and changes nothing", async () => {
+  const ctx = await twoAccounts();
+  const before = state(ctx.w);
+  for (const path of ["/portal/api/persons", "/portal/api/channels/not-a-ref", "/admin/channels/order/more", `/portal/api/accounts/${B}`, "/channel/garden"]) {
+    for (const credential of [CREDENTIALS.owner, CREDENTIALS["test token"], { as: "bea@example.com" }]) {
+      const r = await send(ctx.w, { path, method: "POST", body: { name: "x" } }, credential);
+      assert.equal(await answer(r), "404 Not found\n", path);
+    }
+  }
+  assert.deepEqual(state(ctx.w), before);
+});
+
+test("a Channel name both Accounts use means A's own Channel to A's Radio, and never B's", async () => {
+  const ctx = await twoAccounts();
+  const { w } = ctx;
+  const bKitchen = w.register(B).create("kitchen", "bea@example.com");
+  const [aObject, bObject] = [FIRST, B].map((id) => w.register(id).resolve("kitchen").object);
+  assert.notEqual(aObject, bObject);
+  w.transcripts.set(bObject, [{ who: 1, name: "Bea", spurt: 2, text: "secret in B's kitchen", at: 1000 }]);
+
+  assert.equal(await w.join("kitchen"), aObject);
+  // A's paired Radio, by its own key, joins A's kitchen, and B's garden is as a Channel in no Account to it.
+  const joins = w.channelCalls.length;
+  const own = await send(w, { path: "/channel/kitchen/ws?name=Pop", headers: UPGRADE }, CREDENTIALS["radio key"]);
+  assert.equal(await own.text(), `joined ${aObject}`);
+  assert.deepEqual(w.channelCalls.slice(joins).map((c) => c[1]), [aObject]);
+  for (const channel of ["garden", "nowhere"]) {
+    const r = await send(w, { path: `/channel/${channel}/ws?name=Pop`, headers: UPGRADE }, CREDENTIALS["radio key"]);
+    assert.equal(await answer(r), "400 No such Channel\n", channel);
+  }
+  const said = await send(w, CASES["POST /transcribe"].aimed({ name: "kitchen" })[0], CREDENTIALS["test token"]);
+  assert.equal(said.status, 200);
+  assert.deepEqual(w.channelCalls.filter((c) => c[0] === "transcript").map((c) => c[1]), [aObject]);
+  const list = await (await send(w, { path: `/transcripts?channel=kitchen&before=${MAX}` }, CREDENTIALS["test token"])).json();
+  assert.deepEqual(list.list.map((t) => t.text), ["Dinner's at six"]);
+  // And A's Persons, aiming at B's kitchen by its reference, reach nothing.
+  for (const kind of ["owner", "admin", "person", "service token"]) {
+    const r = await send(w, { path: `/portal/api/channels/${bKitchen.ref}`, method: "PATCH", body: { name: "mine" } }, CREDENTIALS[kind]);
+    assert.equal(r.status, kind === "person" ? 403 : 404, kind); // Pat has no role: refused at the role rule
+  }
+  assert.equal(w.register(B).resolve("kitchen").ref, bKitchen.ref);
+});

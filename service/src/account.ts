@@ -1,18 +1,30 @@
-// The one Account's register of Channels (#203, spec #200, ADR 0001). Each Channel
-// has an opaque reference, which never changes; a Channel name, unique within the
-// Account, which an Admin can change; an order; and an archived flag.
+// An Account's register of Channels (#203, spec #200, ADR 0001). Each Channel has an
+// opaque reference, which never changes; a Channel name, unique within the Account,
+// which an Admin can change; an order; and an archived flag.
 //
-// It is one Durable Object, `Account` from the name "account", with a SQLite table.
-// Each row also names the Channel's Durable Object. For `family` and `test`, moved in
-// on first use, that is the object they have always had (made from their name), so
-// their kept Transcripts stay. A new Channel's object is made from its reference, so
-// a rename never moves its data.
+// Each Account has its own register (#334, ADR 0002): one Durable Object, keyed by the
+// Account's id, with SQLite tables. The directory (src/directory.ts) says which Account
+// a request is for; nothing here is shared between Accounts. The first Account's
+// register is the object today's one Account has always had, `Account` from the name
+// "account", so its Channels and record of changes stay where they are.
+//
+// Each Channel row also names the Channel's Durable Object. For today's `family`, `test`
+// and `puck-test`, moved into the first Account only, that is the object they have
+// always had (made from their name), so their kept Transcripts stay. A new Channel's
+// object is made from its reference, so a rename never moves its data, and no two
+// Accounts' Channels share one.
 //
 // It also keeps the record of Admins' changes (#252): one entry for each change an
 // Admin makes, written in the same call as the change, so a refused change writes
 // none. Deleting a Channel keeps its entries.
+//
+// It also holds the Account's region (spec #327, "Regions") and its Persons with their
+// roles; the directory only indexes them (#334). The roles here are the truth: every
+// Portal route checks the caller's role here, not in the directory (#337). An Account
+// always has an Owner: the last one can't stop being one or leave.
 
 import { DurableObject } from "cloudflare:workers";
+import { Radios, type CodeEntry, type PairAnswer, type PairedRadio, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
 
 export interface ChannelEntry {
   ref: string;
@@ -24,30 +36,65 @@ export interface ChannelEntry {
 /** What a Channel name means in the Account: its Durable Object, or why there is none. */
 export type Resolved = { object: string; ref: string } | "unknown" | "archived";
 
-/** What an Admin did to a Channel, as the record of changes says it. */
-export type Action = "created" | "renamed" | "reordered" | "archived" | "brought back" | "deleted";
+/**
+ * What was done, as the record of changes says it: an Admin's change to a Channel; (by
+ * `system`) the move and an Owner added from the config; an Owner's change to a Person's
+ * role, and a Person leaving the Account (#337); an Admin adding or removing a Radio (#206).
+ */
+export type Action =
+  | "created"
+  | "renamed"
+  | "reordered"
+  | "archived"
+  | "brought back"
+  | "deleted"
+  | "moved in"
+  | "added"
+  | "role changed"
+  | "left"
+  | "added Radio"
+  | "removed Radio";
+
+/** A Person's role in the Account (CONTEXT.md): an Owner, an Admin, or none. */
+export type Role = "owner" | "admin" | "none";
+
+/** One of the Account's Persons: their email, or `service:<client id>` for an Access service token. */
+export interface PersonEntry {
+  who: string;
+  role: Role;
+}
 
 /**
  * One entry in the record of changes (#252). `ref` and `name` are the Channel's, its
  * name after the change; `from` is its name before a rename. A reorder is about every
  * Channel, so its `ref` and `name` are null and `order` gives their names in the new order.
+ * The Account's move into its own register (#334) is one `moved in` entry by `system`,
+ * with `ref` and `name` null. A Person added later from the service's config is one
+ * `added` entry by `system`, whose `name` is who was added.
+ *
+ * A change to a Person (#337) has `ref` null and `name` the Person: `role changed` has
+ * their role before in `from` and after in `role`; `left` is by the Person who left.
  */
 export interface ChangeEntry {
   at: string; // ISO time
-  admin: string; // the Admin's email from Access, `service:<id>` for a service token, or `local`
+  admin: string; // the Admin's email from Access, `service:<id>` for a service token, `local`, or `system`
   action: Action;
   ref: string | null;
   name: string | null;
   from?: string;
   order?: string[];
+  role?: Role;
 }
 
 /** Why an Admin's change was refused, or the Channel it made or changed. */
 export type Change = ChannelEntry | "taken" | "unknown" | "not archived" | "bad order" | "deleting";
 
-// Today's Channels, moved in with the objects that hold their Transcripts. A name
-// added here later is moved in when the register next starts, if it is still free.
-// `puck-test` is the Channel the puck joins (firmware's CONFIG_PR_CHANNEL).
+/** Why a change to a Person was refused (#337): not in the Account, or the Account's last Owner. */
+export type PersonRefusal = "no person" | "last owner";
+
+// Today's Channels, moved into the first Account only, with the objects that hold their
+// Transcripts (moveIn). `puck-test` is the Channel the puck joins (firmware's
+// CONFIG_PR_CHANNEL). Closed since #334: a Channel now is made by an Admin.
 const MOVED_IN = ["family", "test", "puck-test"];
 // The first version (#203) moved in these two and wrote one `moved-in` row for both.
 const FIRST_MOVE = ["family", "test"];
@@ -58,6 +105,12 @@ const IN_USE = 0;
 const ARCHIVED = 1;
 const DELETING = 2;
 
+// The `moves` row that says the Account has moved into its own register (#334). A
+// Channel name can't hold a colon, so no Channel's row can be taken for it.
+const ACCOUNT_MOVED = "account:moved-in";
+// Who the record of changes names for what the service does by itself.
+const SYSTEM = "system";
+
 interface ChangeRow {
   at: number;
   admin: string;
@@ -66,6 +119,7 @@ interface ChangeRow {
   name: string | null;
   from_name: string | null;
   order_names: string | null;
+  role: string | null;
   [key: string]: SqlStorageValue;
 }
 
@@ -77,6 +131,7 @@ const changeEntry = (r: ChangeRow): ChangeEntry => ({
   name: r.name,
   ...(r.from_name !== null && { from: r.from_name }),
   ...(r.order_names !== null && { order: JSON.parse(r.order_names) as string[] }),
+  ...(r.role !== null && { role: r.role as Role }),
 });
 
 interface Row {
@@ -92,6 +147,9 @@ const entry = (r: Row): ChannelEntry => ({ ref: r.ref, name: r.name, position: r
 
 export class Account extends DurableObject<Env> {
   private sql: SqlStorage;
+  private radios: Radios;
+  /** When each key last had its Channel list (#207). */
+  private lastList = new Map<string, number>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -116,8 +174,44 @@ export class Account extends DurableObject<Env> {
       name TEXT,
       from_name TEXT,
       order_names TEXT)`);
+    // A Person's role after a `role changed` entry (#337): added to a record made before it.
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(audit)").toArray().some((c) => c.name === "role")) {
+      this.sql.exec("ALTER TABLE audit ADD COLUMN role TEXT");
+    }
     // Each name once only, so a deleted `family` stays deleted.
     this.sql.exec("CREATE TABLE IF NOT EXISTS moves (name TEXT PRIMARY KEY)");
+    // The Account's own settings (its region) and its Persons with their roles (#334).
+    this.sql.exec("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS people (who TEXT PRIMARY KEY, role TEXT NOT NULL)");
+    // The Account's Radios (#206), in the same storage so their Channels are these.
+    this.radios = new Radios(this.sql, (admin, action, c) => this.record(admin, action, c));
+  }
+
+  /**
+   * Moves today's one Account into its own register, as the first Account (#334): today's
+   * Channels if they aren't here yet, its region, its first Owners, and one `moved in`
+   * entry in the record of changes. The Channels it already has, their objects and its
+   * record so far stay as they are. Only the directory calls it, and only for the first
+   * Account: today's Channels' objects are its own, so no other Account may name them.
+   * Once only: true if this call moved it; false if it had moved already, and then it
+   * changes nothing.
+   */
+  moveIn(owners: string[], region: string): boolean {
+    if (this.sql.exec("SELECT 1 FROM moves WHERE name = ?", ACCOUNT_MOVED).toArray().length > 0) return false;
+    this.moveTodaysChannels();
+    this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('region', ?)", region);
+    for (const who of owners) this.sql.exec("INSERT OR IGNORE INTO people (who, role) VALUES (?, 'owner')", who.toLowerCase());
+    this.sql.exec("INSERT INTO moves (name) VALUES (?)", ACCOUNT_MOVED);
+    this.record(SYSTEM, "moved in", {});
+    return true;
+  }
+
+  /**
+   * Today's Channels, mapped to the objects they have always had (made from their names),
+   * each once only, so a deleted `family` stays deleted. Until #334 every register did
+   * this as it started, so on the deployed first Account they are all here already.
+   */
+  private moveTodaysChannels(): void {
     const moved = new Set(this.sql.exec<{ name: string }>("SELECT name FROM moves").toArray().map((r) => r.name));
     if (moved.has("moved-in")) FIRST_MOVE.forEach((name) => moved.add(name));
     for (const name of MOVED_IN.filter((n) => !moved.has(n))) {
@@ -128,6 +222,140 @@ export class Account extends DurableObject<Env> {
       }
       this.sql.exec("INSERT OR IGNORE INTO moves (name) VALUES (?)", name);
     }
+  }
+
+  /**
+   * POST /radio/pair from a key this Account has (the directory sends it here), once the
+   * signature and clock have passed (RFC 0003). A new key registers in the directory.
+   */
+  pair(key: string, nonce: string, model: string | null, ip: string): PairAnswer {
+    return this.radios.pair(key, nonce, model, ip);
+  }
+
+  /** RFC 0003's steps 4 and 5 for a signed route other than /radio/pair. */
+  admit(key: string, nonce: string): ReturnType<Radios["admit"]> {
+    return this.radios.admit(key, nonce);
+  }
+
+  /** The Account's Radio records, for #280's edits inside this object (the RadioStore seam). */
+  radioStore(): RadioStore {
+    return this.radios.store();
+  }
+
+  /**
+   * What a live Pairing code belongs to, if it is one of this Account's Radios (a paired
+   * Radio with no Channels left shows one). A key waiting for an Admin is in the
+   * directory, in no Account (#334), so its code is "no code" here.
+   */
+  peekCode(code: string): CodeEntry | Refused {
+    return this.radios.peek(code, true);
+  }
+
+  /** An Admin gives one of this Account's Radios with a code its name and Channels again; "no code" for any other code. */
+  addRadio(code: string, name: string, channels: string[], admin: string): RadioEntry | Refused {
+    return this.radios.claim(code, name, channels, admin, true);
+  }
+
+  /** Why a Radio can't be added with this name and these Channels, or null if it can. */
+  checkClaim(name: string, channels: string[]): Refused | null {
+    return this.radios.checkClaim(name, channels);
+  }
+
+  /** An Admin adds a waiting key the directory handed this Account (Directory.claimCode), with its name and Channels. */
+  adopt(waiting: Waiting, name: string, channels: string[], admin: string): RadioEntry | Refused {
+    return this.radios.adopt(waiting, name, channels, admin);
+  }
+
+  /** The key of every Radio paired or removed here: for the directory, when today's Account moves in (#334). */
+  radioKeys(): string[] {
+    return this.radios.keys();
+  }
+
+  /** Every paired Radio, with its Channels. */
+  listRadios(): RadioEntry[] {
+    return this.radios.list();
+  }
+
+  /** Removes a Radio: its key is refused for good. */
+  removeRadio(ref: string, admin: string): true | Refused {
+    return this.radios.remove(ref, admin);
+  }
+
+  /** Every paired Radio as a signed route knows it, for telling them their lists changed (#207). */
+  pairedRadios(): PairedRadio[] {
+    return this.radios.store().paired().map(({ ref, key, name, channels }) => ({ ref, key, name, channels }));
+  }
+
+  /**
+   * RFC 0004's limit on GET /radio/channels: false if `key` had a list within the last
+   * `ms`. Kept in memory: a new instance forgets it, which lets one more list through.
+   */
+  allowList(key: string, ms: number): boolean {
+    const now = Date.now();
+    if (now - (this.lastList.get(key) ?? -Infinity) < ms) return false;
+    this.lastList.set(key, now);
+    return true;
+  }
+
+
+  /**
+   * Adds a Person with `role`, from the service's own config (#334): one `added` entry.
+   * A Person already in the Account keeps their role, and nothing is written.
+   */
+  addPerson(who: string, role: Role): boolean {
+    const added = this.sql.exec("INSERT OR IGNORE INTO people (who, role) VALUES (?, ?)", who.toLowerCase(), role).rowsWritten > 0;
+    if (added) this.record(SYSTEM, "added", { name: who.toLowerCase() });
+    return added;
+  }
+
+  /** `who`'s role in the Account, or null if they aren't in it. The directory only indexes this (#337). */
+  roleOf(who: string): Role | null {
+    return (this.sql.exec<{ role: string }>("SELECT role FROM people WHERE who = ?", who.toLowerCase()).toArray()[0]?.role as Role) ?? null;
+  }
+
+  /**
+   * Gives a Person in the Account `role`, for the Owner `by` (#337): one `role changed`
+   * entry, or none if it was their role already. The last Owner can't stop being one.
+   */
+  setRole(who: string, role: Role, by: string): PersonEntry | PersonRefusal {
+    who = who.toLowerCase();
+    const was = this.roleOf(who);
+    if (was === null) return "no person";
+    if (was === role) return { who, role };
+    if (was === "owner" && this.owners() === 1) return "last owner";
+    this.sql.exec("UPDATE people SET role = ? WHERE who = ?", role, who);
+    this.record(by, "role changed", { name: who, from: was, role });
+    return { who, role };
+  }
+
+  /** `who` leaves the Account (#337): one `left` entry. The last Owner can't leave. */
+  leave(who: string): true | PersonRefusal {
+    who = who.toLowerCase();
+    const was = this.roleOf(who);
+    if (was === null) return "no person";
+    if (was === "owner" && this.owners() === 1) return "last owner";
+    this.sql.exec("DELETE FROM people WHERE who = ?", who);
+    this.record(who, "left", { name: who });
+    return true;
+  }
+
+  /** The Account's name, or null until it has one (naming an Account comes with its Invite). */
+  name(): string | null {
+    return this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'name'").toArray()[0]?.value ?? null;
+  }
+
+  private owners(): number {
+    return this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM people WHERE role = 'owner'").one().n;
+  }
+
+  /** The Account's region, one of Cloudflare's location hints; null before it moved in. */
+  region(): string | null {
+    return this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'region'").toArray()[0]?.value ?? null;
+  }
+
+  /** The Account's Persons and their roles. */
+  people(): PersonEntry[] {
+    return this.sql.exec<{ who: string; role: string }>("SELECT who, role FROM people ORDER BY who").toArray().map((r) => ({ who: r.who, role: r.role as Role }));
   }
 
   /** A Channel name, resolved within the Account. */
@@ -214,6 +442,7 @@ export class Account extends DurableObject<Env> {
     const row = this.byRef(ref);
     if (!row || row.archived !== DELETING) return false;
     this.sql.exec("DELETE FROM channels WHERE ref = ?", ref);
+    this.radios.dropChannel(ref);
     this.record(admin, "deleted", { ref, name: row.name });
     return true;
   }
@@ -224,9 +453,9 @@ export class Account extends DurableObject<Env> {
   }
 
   /** Writes one entry in the record of changes, and a line in the Worker's logs. */
-  private record(admin: string, action: Action, c: { ref?: string; name?: string; from?: string; order?: string[] }): void {
+  private record(admin: string, action: Action, c: { ref?: string; name?: string; from?: string; order?: string[]; role?: Role }): void {
     this.sql.exec(
-      "INSERT INTO audit (at, admin, action, ref, name, from_name, order_names) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO audit (at, admin, action, ref, name, from_name, order_names, role) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       Date.now(),
       admin,
       action,
@@ -234,9 +463,14 @@ export class Account extends DurableObject<Env> {
       c.name ?? null,
       c.from ?? null,
       c.order ? JSON.stringify(c.order) : null,
+      c.role ?? null,
     );
-    const what = c.order ? c.order.join(", ") : `${c.ref} ${c.from !== undefined ? `${c.from} -> ` : ""}${c.name}`;
-    console.log(`portal change: ${admin} ${action} ${what}`);
+    const what = c.order
+      ? c.order.join(", ")
+      : c.role !== undefined
+        ? `${c.name} ${c.from} -> ${c.role}`
+        : [c.ref, c.from !== undefined ? `${c.from} -> ${c.name}` : c.name].filter((x) => x !== undefined).join(" ");
+    console.log(`portal change: ${admin} ${action}${what ? ` ${what}` : ""}`);
   }
 
   private byName(name: string): Row | undefined {

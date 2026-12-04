@@ -15,7 +15,7 @@
 //   STALE_MS=3000 npm test
 
 import { radio as testRadio, frame, writeHeader, readHeader, BASE, TOKEN, sleep, hex } from "./radio.mjs";
-import { radioKey, signedUrl } from "./radio-signing.mjs";
+import { testRadio as keyedRadio } from "./pair-radio.mjs";
 import { wav } from "./recorder.mjs";
 import http from "node:http";
 import https from "node:https";
@@ -79,6 +79,16 @@ async function logHas(text, ms = 3000) {
 }
 
 console.log(`Channel service checks against ${BASE}\n`);
+
+// Today's Account moves into its own register as the first Account (#334) on the
+// service's first request after the deploy. On a fresh `wrangler dev` (as in CI) this
+// Radio's join is that request: it joins a moved-in Channel by name with the test token,
+// and stays on through the run, which checks near the end that it still works. (A Radio
+// that was already on before a deploy is a socket in the Channel's object, which the move
+// doesn't touch: test/which-account.test.mjs checks its Turns still reach that object.)
+console.log("A Radio on today's Channel, joined as the Account moves in (#334)");
+const mover = radio("puck-test", `Mover-${RUN}`);
+check((await mover.opened) && !!(await mover.waitFor((m) => m.t === "joined")), "a Radio joins puck-test by name with the test token");
 
 // The Account's register (#203): a Channel must exist before a Radio can join it by
 // name, so this run's fresh Channels are made first, through the admin API. That API
@@ -433,8 +443,14 @@ await adminApi(`/${anew.ref}`, "DELETE");
 console.log("\nThe record of Admins' changes (#252)");
 const changes = (q = "", token = TOKEN) => fetch(`${BASE}/admin/changes?token=${encodeURIComponent(token ?? "")}${q}`);
 const record = await changes("&limit=500").then((r) => (r.status === 200 ? r.json() : { status: r.status }));
-const entries = record.list ?? [];
+// The move (#334) is the service's own entry, by system; every other here is by local.
+const allEntries = record.list ?? [];
+const entries = allEntries.filter((e) => e.admin !== "system");
 check(entries.length > 0 && entries.every((e) => e.admin === "local"), `GET /admin/changes lists the changes, each by the Admin local (${entries.length})`);
+const movedIn = allEntries.filter((e) => e.action === "moved in");
+// A long-lived local service may have pushed it out of the newest 500; a fresh one can't have.
+const moveShown = movedIn.length === 1 ? movedIn[0].admin === "system" && movedIn[0].ref === null : movedIn.length === 0 && allEntries.length === 500;
+check(moveShown, `the move of today's Account is one entry, by system (${movedIn.length})`);
 check(entries.every((e, i) => typeof e.at === "string" && !isNaN(Date.parse(e.at)) && (i === 0 || Date.parse(e.at) <= Date.parse(entries[i - 1].at))), "newest first, each at an ISO time");
 const told = (e) => [e.action, e.name, e.from].filter((x) => x !== undefined).join(" ");
 const ofK = entries.filter((e) => e.ref === k.ref).reverse().map(told);
@@ -452,7 +468,7 @@ check(entries.filter((e) => e.action === "created" && e.name === kitchen).length
 const two = await changes("&limit=2").then((r) => r.json());
 check(two.list?.length === 2 && two.list.map(told).join(", ") === `deleted ${pantry}, archived ${pantry}`, "limit=2 gives the newest two");
 const byDefault = await changes().then((r) => r.json());
-check(byDefault.list?.length === Math.min(50, entries.length), `with no limit, the newest 50 at most (${byDefault.list?.length})`);
+check(byDefault.list?.length === Math.min(50, allEntries.length), `with no limit, the newest 50 at most (${byDefault.list?.length})`);
 const badLimit = await Promise.all(["&limit=0", "&limit=abc", "&limit=-1", "&limit=1.5"].map((q) => changes(q).then((r) => r.status)));
 check(badLimit.every((s) => s === 400), `a bad limit is 400 (${badLimit.join(", ")})`);
 check((await changes("&limit=501")).status === 200, "a limit over 500 gives 500 at most");
@@ -461,36 +477,53 @@ check((await fetch(`${BASE}/portal/api/changes`)).status === 401, "GET /portal/a
 const loggedChange = await logHas(`portal change: local renamed ${k.ref} ${kitchen} -> ${pantry}`);
 if (loggedChange !== null) check(loggedChange, "the Worker logs each change");
 
+console.log("\nThe Radio that joined as the Account moved in, later (#334)");
+const moverJoined = mover.got.find((m) => m.t === "joined");
+check(mover.ws.readyState === 1, "it is still on puck-test");
+const moverSaid = await transcribe(`channel=puck-test&who=${moverJoined?.you}&spurt=1`);
+check(moverSaid.status === 200, `its Turn is transcribed (${moverSaid.status})`);
+check(!!(await mover.waitFor((m) => m.t === "transcript" && m.spurt === 1)), "and it gets the Transcript on puck-test");
+const moverKept = await older(`channel=puck-test&before=${Number.MAX_SAFE_INTEGER}`).then((r) => r.json());
+check(!!moverKept.list?.some((e) => e.name === `Mover-${RUN}` && e.spurt === 1), "puck-test keeps it, as it always has");
+await mover.close();
+
 // RFC 0004: a paired Radio fetches its list, hears when it changes, and joins by reference.
-// Pairing (#206) isn't built yet, so the key is paired through the local-only stand-in,
-// /admin/radios/<key>, which doesn't check signatures. The Radio here signs properly
-// anyway, so these checks hold once #206's real check replaces the stand-in.
+// It pairs as a real one does (#206): it registers through POST /radio/pair, and the Admin
+// adds it with its code through /admin/radios, the local-only twin of the Portal's. Every
+// request it makes is signed with its key (RFC 0003).
 console.log("\nA paired Radio's Channel list, and joining by reference (RFC 0004)");
-const me = radioKey();
-const signedGet = (path, query = "") => signedUrl(me, "GET", `${BASE}${path}${query && `?${query}`}`);
-const pairAs = (name, channels) =>
-  fetch(`${BASE}/admin/radios/${me.key}?token=${encodeURIComponent(TOKEN ?? "")}`, { method: "PUT", body: JSON.stringify({ name, channels }), headers: { "Content-Type": "application/json" } });
-const myList = (etag) => fetch(signedGet("/radio/channels"), etag ? { headers: { "If-None-Match": etag } } : {});
+const me = await keyedRadio({ ip: `10.207.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}` });
+const myName = `R1 ${RUN}`;
+const tokenQuery = `token=${encodeURIComponent(TOKEN ?? "")}`;
+const signedGet = (path, query = "") => me.signUrl("GET", `${BASE}${path}`, "", { query });
+const myList = async (etag) => fetch(await signedGet("/radio/channels"), etag ? { headers: { "If-None-Match": etag } } : {});
 const unpaired = await myList();
 check(unpaired.status === 403 && (await unpaired.json()).error === "not paired", "before it is paired, GET /radio/channels is 403 not paired");
 const [lounge, porch] = await Promise.all([`la-${RUN}`, `lb-${RUN}`].map((n) => adminApi("", "POST", { name: n }).then((r) => r.json())));
-check((await pairAs("Kitchen R1", [porch.ref, lounge.ref])).status === 200, "paired through the stand-in, with two Channels");
+const waiting = await me.pair("R1");
+const claimed = await fetch(`${BASE}/admin/radios?${tokenQuery}`, {
+  method: "POST",
+  body: JSON.stringify({ code: waiting.body?.code, name: myName, channels: [porch.ref, lounge.ref] }),
+  headers: { "Content-Type": "application/json" },
+});
+const myRef = claimed.status === 201 ? (await claimed.json()).ref : null;
+check(waiting.body?.state === "waiting" && !!myRef, `paired through /radio/pair and the Admin's claim, with two Channels (${claimed.status})`);
 let listed = await myList();
 let etag = listed.headers.get("ETag");
 let body = await listed.json();
 check(listed.status === 200 && /^"[^"]+"$/.test(etag ?? ""), `200 with a strong ETag (${etag})`);
-check(body.radio === "Kitchen R1" && body.list.map((c) => c.name).join() === `${lounge.name},${porch.name}`, `its name, and its Channels in the Account's order (${body.list.map((c) => c.name)})`);
+check(body.radio === myName && body.list.map((c) => c.name).join() === `${lounge.name},${porch.name}`, `its name, and its Channels in the Account's order (${body.list.map((c) => c.name)})`);
 check(body.list[0].ref === lounge.ref, "each with its reference");
 await sleep(1000); // one list a second per key
 check((await myList(etag)).status === 304, "the same ETag in If-None-Match: 304");
 const tooSoon = await myList(etag);
 check(tooSoon.status === 429 && !!tooSoon.headers.get("Retry-After"), "a second list within the second: 429 with Retry-After");
 
-const byRef = (ref, query = `token=${encodeURIComponent(TOKEN ?? "")}`) => signedGet(`/ref/${ref}/ws`, query);
-const kitchenR1 = radio(null, "Kitchen R1", { url: byRef(lounge.ref, `token=${encodeURIComponent(TOKEN ?? "")}&name=Ignored`), protocols: ["overline.v1"] });
+const byRef = (ref, query = tokenQuery) => signedGet(`/ref/${ref}/ws`, query);
+const kitchenR1 = radio(null, myName, { url: await byRef(lounge.ref, `${tokenQuery}&name=Ignored`), protocols: ["overline.v1"] });
 check(await kitchenR1.opened, "it joins its first Channel by reference");
 const krJ = await kitchenR1.waitFor((m) => m.t === "joined");
-check(krJ?.members?.map((m) => m.name).join() === "Kitchen R1", "as the name in its record; the name it sent is ignored");
+check(krJ?.members?.map((m) => m.name).join() === myName, "as the name in its record; the name it sent is ignored");
 const byName = radio(lounge.name, "Pop");
 await byName.opened;
 check(!!(await kitchenR1.waitFor((m) => m.t === "member" && m.name === "Pop" && m.present)), "a Radio by name on the same Channel lands beside it");
@@ -518,41 +551,41 @@ check(heardChannels() === heardBefore + 1, "archiving one of its Channels: it he
 await sleep(1000);
 body = await (await myList(etag)).json();
 check(body.list?.map((c) => c.name).join() === lounge.name, "and the archived Channel is left out of its list");
-const archivedJoin = await handshakeAt(byRef(porch.ref), "overline.v1");
+const archivedJoin = await handshakeAt(await byRef(porch.ref), "overline.v1");
 check(archivedJoin.status === 404 && archivedJoin.body === "The Channel is archived\n", "joining the archived one by reference: 404 The Channel is archived");
-const unknownJoin = await handshakeAt(byRef("f".repeat(32)), "overline.v1");
+const unknownJoin = await handshakeAt(await byRef("f".repeat(32)), "overline.v1");
 check(unknownJoin.status === 404 && unknownJoin.body === "No such Channel\n", "an unknown reference: 404 No such Channel");
-check((await handshakeAt(byRef("not.a.ref"), "overline.v1")).status === 400, "a reference that breaks its syntax: 400");
-const strangerJoin = await handshakeAt(signedUrl(radioKey(), "GET", `${BASE}/ref/${lounge.ref}/ws?token=${encodeURIComponent(TOKEN ?? "")}`), "overline.v1");
+check((await handshakeAt(await byRef("not.a.ref"), "overline.v1")).status === 400, "a reference that breaks its syntax: 400");
+const unpairedKey = await keyedRadio();
+const strangerJoin = await handshakeAt(await unpairedKey.signUrl("GET", `${BASE}/ref/${lounge.ref}/ws`, "", { query: tokenQuery }), "overline.v1");
 check(strangerJoin.status === 403 && strangerJoin.body === "Not paired\n", "a key that isn't paired: 403 Not paired");
-heardBefore = heardChannels();
-await pairAs("Kitchen R1", []);
-for (let i = 0; i < 30 && heardChannels() === heardBefore; i++) await sleep(100);
-check(heardChannels() === heardBefore + 1, "taken off the Channel it is on, it hears channels there");
-await sleep(1000);
-body = await (await myList()).json();
-check(Array.isArray(body.list) && body.list.length === 0, "and with no Channels its list is empty");
 
-await pairAs("Kitchen R1", [lounge.ref]);
 const kJoined = await kitchenR1.waitFor((m) => m.t === "joined");
 const wavBytes = wav(new Int16Array(1600));
-const byRefTranscribe = (ref, extra = "") =>
-  fetch(signedUrl(me, "POST", `${BASE}/transcribe?token=${encodeURIComponent(TOKEN ?? "")}&ref=${ref}&who=${kJoined?.you}&spurt=4${extra}`, wavBytes), {
+const byRefTranscribe = async (ref, extra = "") =>
+  fetch(await me.signUrl("POST", `${BASE}/transcribe`, wavBytes, { query: `${tokenQuery}&ref=${ref}&who=${kJoined?.you}&spurt=4${extra}` }), {
     method: "POST",
     body: wavBytes,
     headers: { "Content-Type": "audio/wav" },
   });
 const sentByRef = await byRefTranscribe(lounge.ref);
 check(sentByRef.status === 200 && !!(await byName.waitFor((m) => m.t === "transcript" && m.spurt === 4)), "POST /transcribe with ref=, signed over the WAV: the Channel gets the transcript");
-const keptByRef = await fetch(signedGet("/transcripts", `token=${encodeURIComponent(TOKEN ?? "")}&ref=${lounge.ref}&before=${Number.MAX_SAFE_INTEGER}`));
-check(keptByRef.status === 200 && (await keptByRef.json()).list?.some((t) => t.spurt === 4 && t.name === "Kitchen R1"), "GET /transcripts with ref= lists it");
+const keptByRef = await fetch(await signedGet("/transcripts", `${tokenQuery}&ref=${lounge.ref}&before=${Number.MAX_SAFE_INTEGER}`));
+check(keptByRef.status === 200 && (await keptByRef.json()).list?.some((t) => t.spurt === 4 && t.name === myName), "GET /transcripts with ref= lists it");
 check((await byRefTranscribe(porch.ref)).status === 404, "/transcribe with an archived ref: 404");
-const unknownKept = await fetch(signedGet("/transcripts", `token=${encodeURIComponent(TOKEN ?? "")}&ref=${"f".repeat(32)}&before=1`));
+const unknownKept = await fetch(await signedGet("/transcripts", `${tokenQuery}&ref=${"f".repeat(32)}&before=1`));
 check(unknownKept.status === 404, "/transcripts with an unknown ref: 404");
 check((await byRefTranscribe(lounge.ref, `&channel=${lounge.name}`)).status === 400, "both ref and channel: 400");
 const loggedByName = await logHas(`joined by name: name="Pop" channel=${lounge.name}`);
 if (loggedByName !== null) check(loggedByName, "the Worker logs joined by name for the join by name");
-await fetch(`${BASE}/admin/radios/${me.key}?token=${encodeURIComponent(TOKEN ?? "")}`, { method: "DELETE" });
+
+heardBefore = heardChannels();
+await fetch(`${BASE}/admin/radios/${myRef}?${tokenQuery}`, { method: "DELETE" });
+for (let i = 0; i < 30 && heardChannels() === heardBefore; i++) await sleep(100);
+check(heardChannels() === heardBefore + 1, "removed by the Admin, it hears channels on the Channel it is on");
+await sleep(1000);
+const removed = await myList();
+check(removed.status === 410 && (await removed.json()).error === "removed", "and its list is 410 removed");
 for (const r of [kitchenR1, byName]) await r.close();
 
 console.log(`\nA Member that goes silent (no pings, no close; dropped after ${STALE_MS / 1000} s)`);

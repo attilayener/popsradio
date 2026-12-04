@@ -70,5 +70,5 @@ export async function channel(stored) {
   // `connect` gives the Channel's Response; `join` the Member's socket. `more` is any
   // more of the query, such as `&radio=<ref>` for a join by reference.
   const connect = (name, headers = {}, more = "") => ch.fetch({ url: `http://x/?name=${encodeURIComponent(name)}${more}`, headers: new Headers(headers) });
-  return { ch, connect, join: async (name, more) => (await connect(name, {}, more), sockets.at(-1)) };
+  return { ch, connect, sockets, join: async (name, more) => (await connect(name, {}, more), sockets.at(-1)) };
 }
