@@ -162,10 +162,8 @@ export class Radio {
     this.version = null;
     ws.onopen = () => {
       if (ws !== this.ws) return;
-      const v = agreedVersion(ws.protocol);
-      if (v === undefined) return this.#protocolError(`the service answered ${ws.protocol}, not ${SUBPROTOCOL}`);
-      this.version = v; // null: none answered, so joined's v says
-      this.attempt = 0;
+      this.version = agreedVersion(ws.protocol);
+      if (this.version == null) return this.#protocolError(`the service answered ${ws.protocol || "no subprotocol"}, not ${SUBPROTOCOL}`);
       this.#schedulePing();
     };
     ws.onmessage = (e) => {
@@ -221,7 +219,8 @@ export class Radio {
     console.warn(`talk: protocol error: ${why}`);
     this.#dropped(`Protocol error: ${why}`);
     // 1002 is the spec's code, but a browser may only send 1000 or 3000 to 4999 and
-    // throws for 1002; then a plain close, with the reason, is what it can do.
+    // throws for 1002; then a plain close, with the reason, is what it can do (raised
+    // on #152). A close reason is at most 123 bytes.
     try { ws?.close(1002, why); } catch { try { ws?.close(1000, `protocol error: ${why}`.slice(0, 120)); } catch {} }
   }
 
@@ -246,7 +245,8 @@ export class Radio {
         this.#clearTimer("pong");
         break;
       case "joined":
-        if (this.version != null && m.v !== this.version) return this.#protocolError(`joined says v ${m.v} on ${SUBPROTOCOL}`);
+        if (m.v !== this.version) return this.#protocolError(`joined says v ${m.v} on ${SUBPROTOCOL}`);
+        this.attempt = 0; // only a good joined resets the backoff, so a faulty service is retried ever more slowly
         this.#clearTimer("grace");
         this.you = m.you;
         this.turn.sender = m.you;

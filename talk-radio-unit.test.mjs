@@ -360,10 +360,30 @@ test("joined's v not matching the agreed version closes as a protocol error and 
   r.stop();
 });
 
-test("a service that answers no subprotocol: joined's v is the version", () => {
+test("a service that answers no subprotocol fails the connection too", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(console, "warn", () => {});
   const { r, ws } = bareRadio();
   ws.open("");
-  ws.from({ t: "joined", v: 1, you: 1, members: [{ id: 1, name: "Me" }], talking: null });
-  assert.equal(r.view().state, STATES.READY);
+  assert.equal(ws.readyState, 3, "closed");
+  assert.match(r.view().note, /no subprotocol/);
+  r.stop();
+});
+
+test("a service that keeps breaking the agreement is retried ever more slowly", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(console, "warn", () => {});
+  t.mock.method(Math, "random", () => 0);
+  const { r } = bareRadio();
+  const waits = [];
+  for (let i = 0; i < 4; i++) {
+    const ws = FakeWS.last;
+    ws.open("overline.v1");
+    ws.from({ t: "joined", v: 2, you: 1, members: [], talking: null });
+    let ms = 0;
+    while (FakeWS.last === ws) t.mock.timers.tick(250), (ms += 250);
+    waits.push(ms);
+  }
+  assert.deepEqual(waits, [1000, 2000, 4000, 8000]);
   r.stop();
 });

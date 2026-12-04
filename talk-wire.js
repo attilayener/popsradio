@@ -7,12 +7,11 @@ export const SUBPROTOCOL = `overline.v${VERSION}`;
 
 /**
  * The version a connection agreed, from the subprotocol the service answered:
- * VERSION for ours, null for none (then joined's v says), or undefined for one we
- * didn't offer, which fails the connection.
+ * VERSION for ours, or null for anything else, including none, which fails the
+ * connection (a browser does this itself; this catches any other WebSocket).
  */
 export function agreedVersion(answered) {
-  if (!answered) return null;
-  return answered === SUBPROTOCOL ? VERSION : undefined;
+  return answered === SUBPROTOCOL ? VERSION : null;
 }
 export const CODEC_PCM = 0; // TEMPORARY(hack day): raw 16 kHz PCM until Opus (codec 1) is agreed
 export const HEADER_BYTES = 8;
