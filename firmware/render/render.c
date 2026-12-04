@@ -149,8 +149,13 @@ int main(int argc, char **argv) {
     int right = tap(W / 2, H / 2, true, "the middle") + tap(8, H / 2, true, "the rim at nine o'clock") +
                 tap(W / 2, 84, false, "the volume value") + tap(170, 84, false, "volume down") +
                 tap(40, 84, false, "the volume band beside the buttons") + tap(W / 2, H - 84, false, "the mic value") +
-                tap(322, H - 84, false, "mic up");
-    if (right != 7) return 1;
+                tap(322, H - 84, false, "mic up") +
+                /* The bands run from the rim to 40 px past the buttons, so a near miss either side
+                 * of a control does nothing; the glass just inside them still talks. */
+                tap(W / 2, 6, false, "the rim above the volume row") + tap(W / 2, 148, false, "just below volume") +
+                tap(W / 2, H - 148, false, "just above mic") + tap(W / 2, H - 6, false, "the rim below the mic row") +
+                tap(W / 2, 160, true, "the top of the talk area") + tap(W / 2, H - 160, true, "the foot of the talk area");
+    if (right != 13) return 1;
 
     /* Sleep and dim: dark after 30 s left alone; the waking tap does not talk; a held button or a
      * Turn keeps it lit and a Turn coming in wakes it; dimmer off USB power. */

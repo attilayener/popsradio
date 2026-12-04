@@ -250,10 +250,14 @@ static void on_press(lv_event_t *e) {
 }
 
 /* ---- volume and microphone gain: a row of minus, value, plus near the top and the bottom of the
- * circle. Each row is a band right across the screen that takes its own touches, so a finger on or
- * near a control never presses the talk button; the screen between the two bands still does. */
-#define CTL_BAND_HEIGHT 96
+ * circle. Each row sits in a band that runs right across the screen, from the edge of the glass to
+ * CTL_MARGIN past its buttons, and takes its own touches. So a finger that misses a control, on
+ * either side of it, never presses the talk button. The talk button is the glass between the two
+ * bands. */
 #define CTL_BUTTON 56
+#define CTL_INSET 56  /* from the edge of the glass to the buttons: this far in, they fit the circle */
+#define CTL_MARGIN 40 /* how far the band reaches past the buttons, towards the middle */
+#define CTL_BAND_HEIGHT (CTL_INSET + CTL_BUTTON + CTL_MARGIN)
 
 typedef enum { CTL_VOLUME, CTL_MIC } control;
 static const struct {
@@ -278,13 +282,17 @@ static void on_ctl(lv_event_t *e) {
     ctl_show(c->which);
 }
 
-static void ctl_row(lv_obj_t *screen, control which, lv_align_t align, int y) {
+static void ctl_row(lv_obj_t *screen, control which, bool top) {
     lv_obj_t *row = lv_obj_create(screen);
     lv_obj_remove_style_all(row);
     lv_obj_set_floating(row, true);
     lv_obj_set_size(row, LV_PCT(100), CTL_BAND_HEIGHT);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    /* The row is centred in what's left of the band after padding its rim side, which puts the
+     * buttons CTL_INSET in from the edge of the glass, with the value lined up between them. */
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_top(row, top ? CTL_INSET - CTL_MARGIN : 0, 0);
+    lv_obj_set_style_pad_bottom(row, top ? 0 : CTL_INSET - CTL_MARGIN, 0);
     for (int i = 0; i < 3; i++) {
         if (i == 1) {
             s_ctl_value[which] = lv_label_create(row);
@@ -312,7 +320,7 @@ static void ctl_row(lv_obj_t *screen, control which, lv_align_t align, int y) {
         lv_label_set_text_static(sign, i == 2 ? LV_SYMBOL_PLUS : LV_SYMBOL_MINUS);
         lv_obj_center(sign);
     }
-    lv_obj_align(row, align, 0, y);
+    lv_obj_align(row, top ? LV_ALIGN_TOP_MID : LV_ALIGN_BOTTOM_MID, 0, 0);
 }
 
 /* ---- the spinner: an arc at the rim that animate() moves round. It sits on top of everything and
@@ -429,10 +437,8 @@ void ui_start(void (*on_touch)(bool down)) {
         lv_label_set_long_mode(lines[i], LV_LABEL_LONG_MODE_WRAP);
     }
 
-    /* Bands this far in from the edge put the buttons where they fit inside the circle. */
-    int band_inset = 56 - (CTL_BAND_HEIGHT - CTL_BUTTON) / 2;
-    ctl_row(screen, CTL_VOLUME, LV_ALIGN_TOP_MID, band_inset);
-    ctl_row(screen, CTL_MIC, LV_ALIGN_BOTTOM_MID, -band_inset);
+    ctl_row(screen, CTL_VOLUME, true);
+    ctl_row(screen, CTL_MIC, false);
     spinner_create(screen);
     s_curtain = lv_obj_create(screen);
     lv_obj_remove_style_all(s_curtain);
