@@ -320,6 +320,12 @@ The open questions, each settled as recommended:
 5. A Radio can't remove itself in v1.
 6. The QR carries the Portal's add URL with the code, as the service gives it in `qr`.
 
+Clarified when folded in, 5 December 2026, by Chris Barlow (#283, #PRNUM):
+
+- The shared token rides only on the requests that took it before: the WebSocket join, `/transcribe` and `/transcripts`. `GET /radio/channels` takes no token, as `POST /radio/pair` doesn't: the signature is enough. The examples above were right; "a signed request carries `token` as well" means a signed request to one of those three.
+- Error texts are in sentence case everywhere, as the service's other errors are: `Not paired`, `Removed`, `Bad signature`, `Clock`, `Replayed`.
+- On `/transcribe` and `/transcripts` an error body is JSON, `{"error":"Not paired"}`, as their other refusals already are; `/transcripts` answers exactly as `/transcribe` does. Only the WebSocket join answers with a plain-text line.
+
 [RFC 8032]: https://www.rfc-editor.org/rfc/rfc8032
 [RFC 4648]: https://www.rfc-editor.org/rfc/rfc4648
 [RFC 9110]: https://www.rfc-editor.org/rfc/rfc9110

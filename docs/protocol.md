@@ -211,11 +211,13 @@ The service MUST answer before the upgrade with HTTP {{RFC9110}} status:
 
 | Status | Body | When |
 |---|---|---|
-| 400 | | A bad Channel name or `name`; or, by name, no Channel of that name in the Account, or an archived one |
+| 400 | | A bad Channel name or `name` |
+| 400 | `No such Channel` | By name, no Channel of that name in the Account |
+| 400 | `The Channel is archived` | By name, the Channel is archived |
 | 400 | `Bad reference` | `ref` does not match the rule above |
 | 400 | `No supported Overline version` | No supported Overline version ({{subprotocol}}) |
 | 400 | | By reference, a signature parameter missing or malformed ({{signing-a-request}}) |
-| 401 | | A wrong token; or, by reference, `bad signature`, `clock` or `replayed` ({{signing-a-request}}) |
+| 401 | | A wrong token; or, by reference, `Bad signature`, `Clock` or `Replayed` ({{signing-a-request}}) |
 | 403 | `Not paired` | By reference, the key is not paired ({{unknown-and-removed-keys}}) |
 | 404 | `No such Channel` | By reference, no Channel has this reference, or it was deleted |
 | 404 | `The Channel is archived` | By reference, the Channel is archived |
@@ -366,25 +368,28 @@ The service checks, in this order, and answers the first that fails:
 1. `key`, `ts`, `nonce` and `sig` are present and well formed, and `sig` is last
    and appears once: otherwise **400**.
 2. The signature verifies over the signed text with `key`: otherwise **401**
-   `bad signature`.
+   `Bad signature`.
 3. `ts` is within **5 minutes** of the service's clock, either way: otherwise
-   **401** `clock`.
+   **401** `Clock`.
 4. The key is paired: otherwise **403** or **410**
    ({{unknown-and-removed-keys}}). `POST /radio/pair` ({{pairing}}) registers an
    unknown key here instead.
 5. This `nonce` has not been seen with this `key` before: otherwise **401**
-   `replayed`. The service remembers each nonce for 10 minutes, and only for keys
+   `Replayed`. The service remembers each nonce for 10 minutes, and only for keys
    it has registered.
 
-While the shared test token lasts ({{hack-day-shortcuts}}), a signed request to
-an endpoint that takes the token carries it as well, inside the signed query.
-The service checks the token as before and the signature as above, and refuses
-a request whose signature fails even if the token is right.
+**The shared test token.** While it lasts ({{hack-day-shortcuts}}), only the
+requests that took it before keyed Radios take it now: the WebSocket join,
+`/transcribe` and `/transcripts`. A signed request to one of those carries the
+token as well, inside the signed query. The service checks the token as before
+and the signature as above, and refuses a request whose signature fails even if
+the token is right. `POST /radio/pair` and `GET /radio/channels` take no token:
+the signature is enough.
 
 **Clocks.** Every answer from the service MUST carry an HTTP `Date` header
 (Section 6.6.1 of {{RFC9110}}). A Radio SHOULD keep the difference between its
 own clock and the last `Date` it saw, and sign with its own clock plus that
-difference. On **401** `clock`, it MUST take the difference from that answer's
+difference. On **401** `Clock`, it MUST take the difference from that answer's
 `Date` and retry once with a new `ts` and `nonce`.
 
 **Which requests are signed.** A paired Radio signs every request it makes to the
@@ -406,15 +411,17 @@ state, before it checks the nonce. This applies to every signed request except
 
 | Key | Status | Reason | What the Radio does |
 |---|---|---|---|
-| Unknown: never registered, or a waiting key forgotten | 403 | `not paired` | Shows its pairing screen and registers ({{pairing}}) |
-| Waiting: registered, not yet added | 403 | `not paired` | The same |
+| Unknown: never registered, or a waiting key forgotten | 403 | `Not paired` | Shows its pairing screen and registers ({{pairing}}) |
+| Waiting: registered, not yet added | 403 | `Not paired` | The same |
 | Paired | As the request | | |
-| Removed | 410 | `removed` | Forgets its key, makes a new one, and registers that |
+| Removed | 410 | `Removed` | Forgets its key, makes a new one, and registers that |
 {: title="Answers by the key's state"}
 
-On the endpoints under `/radio/`, an error answer is JSON, as in
-`{"error":"not paired"}`. Elsewhere it is a plain-text line, as the other
-refusals there are.
+Every error body in this document is in sentence case, the same on every
+endpoint: `Not paired`, `Removed`, `Bad signature`, `No such Channel`. On the
+endpoints under `/radio/` and on `/transcribe` and `/transcripts`, an error
+answer is JSON, as in `{"error":"Not paired"}`. On the WebSocket join it is a
+plain-text line. Each is how that endpoint's other refusals already are.
 
 When an Admin removes a Radio, the service marks its key removed and keeps that
 mark for good. It SHOULD close the Radio's open connections.
@@ -467,8 +474,8 @@ Once it is paired with at least one Channel:
 |---|---|
 | 200 | One of the answers above |
 | 400 | Bad body, or a signature parameter missing or malformed |
-| 401 | `bad signature`, `clock` or `replayed` ({{signing-a-request}}) |
-| 410 | `removed`: this key was removed. Make a new one and register that |
+| 401 | `Bad signature`, `Clock` or `Replayed` ({{signing-a-request}}) |
+| 410 | `Removed`: this key was removed. Make a new one and register that |
 | 429 | Too many (below). Carries `Retry-After` in seconds |
 {: title="/radio/pair answers"}
 
@@ -527,8 +534,8 @@ GET /radio/channels?key=<key>&ts=<ts>&nonce=<nonce>&sig=<sig>
 If-None-Match: "7"
 ~~~
 
-The request is signed ({{signing-a-request}}). The service answers with the
-Radio's Channels and an `ETag`:
+The request is signed ({{signing-a-request}}) and carries no token: the signature
+is enough. The service answers with the Radio's Channels and an `ETag`:
 
 ~~~ json
 {"radio":"Kitchen R1",
@@ -549,8 +556,8 @@ Radio's Channels and an `ETag`:
 | 200 | The list, with an `ETag` |
 | 304 | Unchanged since the `ETag` in `If-None-Match`; no body |
 | 400, 401 | A signature problem ({{signing-a-request}}) |
-| 403 | `not paired`: show the pairing screen ({{unknown-and-removed-keys}}) |
-| 410 | `removed`: make a new key and show the pairing screen ({{unknown-and-removed-keys}}) |
+| 403 | `Not paired`: show the pairing screen ({{unknown-and-removed-keys}}) |
+| 410 | `Removed`: make a new key and show the pairing screen ({{unknown-and-removed-keys}}) |
 | 429 | Too many: at most one a second per key. Carries `Retry-After` in seconds |
 {: title="/radio/channels answers"}
 
@@ -923,12 +930,12 @@ nothing.
 | Status | Meaning |
 |---|---|
 | 200 | Transcribed |
-| 401 | Wrong token; or `bad signature`, `clock` or `replayed` ({{signing-a-request}}) |
-| 400 | Not a WAV, or bad parameters, such as both `ref` and `channel` or a signature parameter missing or malformed |
-| 403 | `not paired` ({{unknown-and-removed-keys}}) |
+| 401 | Wrong token; or `Bad signature`, `Clock` or `Replayed` ({{signing-a-request}}) |
+| 400 | Not a WAV, or bad parameters, such as both `ref` and `channel` or a signature parameter missing or malformed. With `channel`: `No such Channel` if the Account has no Channel of that name, `The Channel is archived` if it is archived |
+| 403 | `Not paired` ({{unknown-and-removed-keys}}) |
 | 404 | `No such Channel`: no Channel has this `ref`, or it was deleted. `The Channel is archived`: it is archived. The Radio fetches its Channel list again ({{the-channel-list}}) |
 | 409 | The Channel is Private ({{private}}) |
-| 410 | `removed` ({{unknown-and-removed-keys}}) |
+| 410 | `Removed` ({{unknown-and-removed-keys}}) |
 | 413 | Too long |
 | 502 | Transcription failed |
 {: title="/transcribe answers"}
@@ -964,11 +971,11 @@ means there are no more.
 | Status | Meaning |
 |---|---|
 | 200 | The list |
-| 401 | Wrong token; or `bad signature`, `clock` or `replayed` ({{signing-a-request}}) |
-| 400 | Bad parameters, such as both `ref` and `channel` or a signature parameter missing or malformed |
-| 403 | `not paired` ({{unknown-and-removed-keys}}) |
+| 401 | Wrong token; or `Bad signature`, `Clock` or `Replayed` ({{signing-a-request}}) |
+| 400 | Bad parameters, such as both `ref` and `channel` or a signature parameter missing or malformed. With `channel`: `No such Channel` or `The Channel is archived`, as for `/transcribe` |
+| 403 | `Not paired` ({{unknown-and-removed-keys}}) |
 | 404 | `No such Channel` or `The Channel is archived`, as for `/transcribe` |
-| 410 | `removed` ({{unknown-and-removed-keys}}) |
+| 410 | `Removed` ({{unknown-and-removed-keys}}) |
 {: title="/transcripts answers"}
 
 ## Keeping Transcripts
