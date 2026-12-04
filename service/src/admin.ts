@@ -63,7 +63,23 @@
 // ChangeEntry in src/account.ts. That's the email from Access's token, `service:<client
 // id>` for an Access service token, or `local` for /admin.
 //
-// TEMPORARY(hack day): /admin/channels and /admin/changes, without Access, for local
+// And the Account's Radios (#206, RFC 0003, "The Admin's claim"):
+//
+//   GET    /radios                 {"list": [Radio, …]} the paired Radios, by name                Owner, Admin
+//   GET    /radios/code/<code>     {"model", "name", "registered"}: what a live Pairing code      Owner, Admin
+//                                  belongs to
+//   POST   /radios                 {"code", "name", "channels": [ref, …]} → 201 Radio. 404 for an  Owner, Admin
+//                                  unknown or expired code; 409 if a Radio in the Account has the name
+//   DELETE /radios/<ref>           204: removed, and its key refused for good. 404 if unknown       Owner, Admin
+//   POST   /radios/forget-waiting  {"forgot": n}: every key still waiting for an Admin             Owner, Admin
+//
+// A Radio is {"ref", "name", "model", "channels": [{"ref", "name"}, …], "addedBy", "addedAt"}.
+// A code may be typed in either case, with spaces or hyphens; a character outside its
+// alphabet is 400. A key waiting for an Admin is in no Account: it waits in the directory
+// (src/directory.ts). Adding it moves it into the Account the request is in, and from then
+// the directory sends the Radio's key to that Account only (#334).
+//
+// TEMPORARY(hack day): /admin/channels, /admin/changes and /admin/radios, without Access, for local
 // checks only. Off unless the ADMIN_PLACEHOLDER var is "on", and then it needs the test
 // token, `?token=`, and acts on the first Account as an Owner, as the test token does
 // everywhere (#334). Turn it on only for `wrangler dev`: `--var ADMIN_PLACEHOLDER:on` (CI
@@ -72,6 +88,7 @@
 // the deployed domain, so the host can't tell this laptop from production.)
 
 import type { Account, AddRefusal, Change, PersonRefusal, Role } from "./account.ts";
+import type { Refused } from "./radios.ts";
 import { CHANNEL_RE } from "./params.ts";
 import { hasTestToken, identify } from "./identity.ts";
 import { ACCOUNT_HEADER, accountOf, directory, registerOf, seatOf } from "./which-account.ts";
@@ -163,6 +180,7 @@ const ADMINS: readonly Role[] = ["owner", "admin"];
 const ANYONE: readonly Role[] = ROLES;
 const REF = "([0-9a-f]{32})";
 const REF_RE = /^[0-9a-f]{32}$/;
+const CODE = "([^/]{1,32})";
 
 /** Every route in an Account, each with its role rule. */
 export const ROUTES: readonly Route[] = [
@@ -179,9 +197,14 @@ export const ROUTES: readonly Route[] = [
   { method: "DELETE", path: new RegExp(`^/invites/${REF}$`), roles: ADMINS, run: revokeInvite },
   { method: "PATCH", path: /^\/people\/([^/]+)$/, roles: OWNERS, run: setRole },
   { method: "DELETE", path: /^\/people\/([^/]+)$/, roles: ANYONE, run: leave },
+  { method: "GET", path: /^\/radios$/, roles: ADMINS, run: async (c) => json({ list: await c.reg.listRadios() }) },
+  { method: "POST", path: /^\/radios$/, roles: ADMINS, run: addRadio },
+  { method: "GET", path: new RegExp(`^/radios/code/${CODE}$`), roles: ADMINS, run: peekCode },
+  { method: "DELETE", path: new RegExp(`^/radios/${REF}$`), roles: ADMINS, run: removeRadio },
+  { method: "POST", path: /^\/radios\/forget-waiting$/, roles: ADMINS, run: forgetWaiting },
 ];
 
-/** /admin/channels and /admin/changes: the local-only way in, behind ADMIN_PLACEHOLDER and the test token. */
+/** /admin/channels, /admin/changes and /admin/radios: the local-only way in, behind ADMIN_PLACEHOLDER and the test token. */
 export async function admin(request: Request, env: Env, url: URL): Promise<Response> {
   const on = (env as Env & { ADMIN_PLACEHOLDER?: string }).ADMIN_PLACEHOLDER === "on";
   const who = on ? await identify(request, env) : null;
@@ -226,6 +249,76 @@ async function accounts(env: Env, who: string): Promise<Response> {
     }),
   );
   return json({ who: who.toLowerCase(), list: list.filter((a) => a !== null) });
+}
+
+const RADIO_REFUSED: Record<Refused, [number, string]> = {
+  "bad code": [400, "Check the code: six of 2-9 and A-Z, without 0 O 1 I L U"],
+  "no code": [404, "No Radio is waiting with that code. It may have run out: the Radio shows a new one"],
+  "bad name": [400, "Give a name: 1 to 32 characters"],
+  taken: [409, "A Radio in the Account has that name"],
+  "bad channels": [400, "Tick at least one Channel, each once, none archived"],
+  unknown: [404, "No such Radio"],
+};
+
+const refusedRadio = (why: Refused) => json({ error: RADIO_REFUSED[why][1] }, RADIO_REFUSED[why][0]);
+
+
+/**
+ * An Admin adds the Radio a Pairing code belongs to, in the Account the request is in.
+ * A paired Radio of this Account's with no Channels left shows its code from the Account
+ * itself, so that is tried first. Otherwise the code is a waiting key's, in the directory:
+ * the name and Channels are checked here first, then the directory hands the key over and
+ * names this Account as its own, and then the Account adds it. If the Account refuses it
+ * after all (a name taken in between), the directory has the key waiting again.
+ */
+async function addRadio(c: Ctx): Promise<Response> {
+  const b = await body(c.request);
+  const chosen = b?.channels;
+  if (typeof b?.code !== "string" || typeof b.name !== "string" || !Array.isArray(chosen) || !chosen.every((x) => typeof x === "string")) {
+    return json({ error: "Give code, name and channels: a list of Channel refs" }, 400);
+  }
+  const own = await c.reg.addRadio(b.code, b.name, chosen, c.by);
+  if (own !== "no code") return typeof own === "string" ? refusedRadio(own) : json(own, 201);
+  const dir = directory(c.env);
+  const peeked = await dir.peekCode(b.code);
+  if (typeof peeked === "string") return refusedRadio(peeked);
+  const unfit = await c.reg.checkClaim(b.name, chosen);
+  if (unfit !== null) return refusedRadio(unfit);
+  const waiting = await dir.claimCode(b.code, c.account);
+  if (typeof waiting === "string") return refusedRadio(waiting);
+  const added = await c.reg.adopt(waiting, b.name, chosen, c.by);
+  if (typeof added !== "string") return json(added, 201);
+  await dir.unclaim(waiting);
+  return refusedRadio(added);
+}
+
+/** What a live Pairing code belongs to: one of this Account's Radios, or a key waiting in the directory. */
+async function peekCode(c: Ctx, [, encoded]: RegExpExecArray): Promise<Response> {
+  let code: string;
+  try {
+    code = decodeURIComponent(encoded);
+  } catch {
+    return refusedRadio("bad code");
+  }
+  const own = await c.reg.peekCode(code);
+  if (own !== "no code") return typeof own === "string" ? refusedRadio(own) : json(own);
+  const waiting = await directory(c.env).peekCode(code);
+  return typeof waiting === "string" ? refusedRadio(waiting) : json(waiting);
+}
+
+async function removeRadio(c: Ctx, [, ref]: RegExpExecArray): Promise<Response> {
+  const gone = await c.reg.removeRadio(ref, c.by);
+  return gone === true ? json(null, 204) : refusedRadio(gone);
+}
+
+/**
+ * Forgets every key still waiting for an Admin (RFC 0003, "When the waiting keys are
+ * full"). Waiting keys are in no Account yet, so this is the directory's list, which every
+ * Account's Radios wait in: a Radio whose key is forgotten registers again on its next
+ * poll, with a new code.
+ */
+async function forgetWaiting(c: Ctx): Promise<Response> {
+  return json({ forgot: await directory(c.env).forgetWaiting() });
 }
 
 /** The record of changes, newest first: `limit` of them, 50 unless it says, 500 at most. */

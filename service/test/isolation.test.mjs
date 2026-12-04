@@ -7,10 +7,11 @@
 // The routes come from the Worker's own table (ROUTES in src/index.ts), which is the only
 // way a request reaches a route. A method of a route in the table without a case in
 // CASES below fails this file, and so does a method a route answers that the table
-// doesn't list. Routes for Radios, Persons and Invites get their cases as they're added.
+// doesn't list. Routes for Persons and Invites get their cases as they're added.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { world, FIRST, TOKEN } from "./accounts-world.mjs";
+import { testRadio } from "./pair-radio.mjs";
 
 const { ROUTES } = await import("../src/index.ts");
 
@@ -30,23 +31,39 @@ function wav() {
 }
 
 /**
- * Each kind of credential from Account A. `radio key` is a request signed with A's Radio's
- * key: TEMPORARY(#206, #207) the Worker has no pairing yet, so today it is nobody to every
- * route; once identify() gets the Account's pairing it is A's Radio, and the same cases hold.
+ * Each kind of credential from Account A. `radio key` is a request signed with the key of
+ * a Radio paired in A (#206): the directory has the key in A, and A's register knows it.
  */
 const CREDENTIALS = {
   owner: { as: "chris@example.com" },
   admin: { as: "ada@example.com" },
   person: { as: "pat@example.com" },
   "service token": { as: "service:a-script.access" },
-  "radio key": { key: "a-radio-key" },
+  "radio key": { radio: true },
   "test token": { token: TOKEN }, // TEMPORARY(hack day): reaches the first Account, A
 };
 
 /**
- * Two Accounts, each with Channels (one archived), a Radio key, Persons, Transcripts and a
+ * `radio` registers through POST /radio/pair, and `as` adds it in their Account through the
+ * Portal, with `channels`: a Radio paired as a real one is. Its Radio ref.
+ */
+async function pairRadio(w, radio, as, name, channels) {
+  const body = JSON.stringify({ alg: "Ed25519", model: "R1" });
+  const url = new URL(await radio.signUrl("POST", "https://pops-api.chrisbarlow.nz/radio/pair", body));
+  const waiting = await w.call(url.pathname + url.search, { method: "POST", rawBody: body, headers: { "Content-Type": "application/json" } });
+  const { code } = await waiting.json();
+  assert.match(code ?? "", /^[2-9A-Z]{6}$/, "the Radio waits with a Pairing code");
+  if (as === null) return code;
+  const added = await w.call("/portal/api/radios", { method: "POST", as, body: { code, name, channels } });
+  assert.equal(added.status, 201, `${as} adds ${name}`);
+  return (await added.json()).ref;
+}
+
+/**
+ * Two Accounts, each with Channels (one archived), a paired Radio, Persons, Transcripts and a
  * record of changes. Bea's B is set up in the directory's storage, as no route makes
- * Accounts yet.
+ * Accounts yet. B also has a Radio whose only Channel is archived, so it shows a Pairing
+ * code again, and a Radio waits for an Admin in no Account.
  */
 async function twoAccounts() {
   const w = world({ FIRST_ACCOUNT_SCRIPTS: "service:a-script.access" });
@@ -57,12 +74,10 @@ async function twoAccounts() {
     a.addPerson(who, role);
     dir.exec("INSERT INTO persons (who, account, role) VALUES (?, ?, ?)", who, FIRST, role);
   }
-  dir.exec("INSERT INTO radio_keys (key, account) VALUES ('a-radio-key', ?)", FIRST);
   const kitchen = a.create("kitchen", "chris@example.com");
 
   dir.exec("INSERT INTO accounts (id, created) VALUES (?, 0)", B);
   dir.exec("INSERT INTO persons (who, account, role) VALUES ('bea@example.com', ?, 'owner')", B);
-  dir.exec("INSERT INTO radio_keys (key, account) VALUES ('bea-radio-key', ?)", B);
   const b = w.register(B);
   b.addPerson("bea@example.com", "owner");
   b.addPerson("bo@example.com", "admin");
@@ -70,16 +85,35 @@ async function twoAccounts() {
   const garden = b.create("garden", "bea@example.com");
   const shed = b.create("shed", "bea@example.com");
   for (const c of [garden, shed]) w.transcripts.set(b.resolve(c.name).object, [{ who: 1, name: "Bea", spurt: 2, text: `secret in ${c.name}`, at: 1000 }]);
+  w.transcripts.set(a.resolve("kitchen").object, [{ who: 1, name: "Pop", spurt: 1, text: "Dinner's at six", at: 1000 }]);
+
+  // The Radios: A's, paired with its kitchen; B's two, one on each of B's Channels.
+  w.aRadio = await testRadio();
+  await pairRadio(w, w.aRadio, "chris@example.com", "Kitchen R1", [kitchen.ref]);
+  const gardenRadio = await pairRadio(w, await testRadio(), "bea@example.com", "Garden R1", [garden.ref]);
+  const shedRadio = await pairRadio(w, await testRadio(), "bea@example.com", "Shed R1", [shed.ref]);
+  const waitingCode = await pairRadio(w, await testRadio(), null);
   b.setArchived(shed.ref, true, "bea@example.com");
+  // The shed Radio, its only Channel archived, shows a code again on its next poll (RFC 0003): set here, as polling needs 2 s.
+  const shedCode = "BCDFGH";
+  w.stores.get(B).exec("UPDATE radios SET code = ?, expires = ? WHERE ref = ?", shedCode, Date.now() + 600000, shedRadio);
+  assert.equal((await b.peekCode(shedCode)).name, "Shed R1");
   // B's pending Invite (#338), for Bex, with a Channel of B's.
   await w.env.DIRECTORY.get().makeInvite({ id: B_INVITE, hash: "b-invite-token-hash", account: B, email: "bex@example.com", role: "none", channels: [garden.ref], by: "bea@example.com" }, Date.now());
-  w.transcripts.set(a.resolve("kitchen").object, [{ who: 1, name: "Pop", spurt: 1, text: "Dinner's at six", at: 1000 }]);
 
   return {
     w,
     a: { kitchen, refs: a.list().map((c) => c.ref) },
     /** B's Channels as A might aim at them: by reference, and by name. */
     targets: [garden, shed].map((c) => ({ ref: c.ref, name: c.name })),
+    /** B's Radios as A might aim at them: by reference, and by the code B's shed Radio shows; and a Radio in no Account. */
+    radios: [
+      { name: "Garden R1", ref: gardenRadio, code: shedCode },
+      { name: "Shed R1", ref: shedRadio, code: shedCode },
+    ],
+    nowhereRadio: { name: "nowhere", ref: "fedcba9876543210fedcba9876543210", code: "ZZZZZZ" },
+    /** A key waiting for an Admin, in no Account. */
+    waitingCode,
     /** A Channel that is in no Account. */
     nowhere: { ref: "0123456789abcdef0123456789abcdef", name: "nowhere" },
     /** B's Persons as A might aim at them, by email, and a Person in no Account. */
@@ -89,7 +123,7 @@ async function twoAccounts() {
     invites: [{ ref: B_INVITE, name: "B's Invite" }],
     noInvite: { ref: "fedcba9876543210fedcba9876543210" },
     /** What only B has, none of which an answer to A may contain. */
-    secrets: ["garden", "shed", "secret in", "bea@example.com", "bo@example.com", "bex@example.com", B_INVITE, garden.ref, shed.ref, B],
+    secrets: ["garden", "shed", "secret in", "bea@example.com", "bo@example.com", "bex@example.com", B_INVITE, garden.ref, shed.ref, B, gardenRadio, shedRadio, shedCode, "Garden R1", "Shed R1"],
   };
 }
 
@@ -97,7 +131,7 @@ async function twoAccounts() {
 function state(w) {
   const account = (id) => {
     const r = w.register(id);
-    return { list: r.list(), changes: r.changes(500), people: r.people(), region: r.region() };
+    return { list: r.list(), changes: r.changes(500), people: r.people(), region: r.region(), radios: r.listRadios() };
   };
   const dir = w.directorySql();
   const table = (t) => dir.exec(`SELECT * FROM ${t} ORDER BY rowid`).toArray();
@@ -126,7 +160,7 @@ function state(w) {
  */
 // A Person with no role (Pat) is refused by the role rule (#337), 403, before any ref is looked up.
 const portalOnly = (status) => ({ owner: status, admin: status, person: 403, "service token": status, "radio key": 401, "test token": 401 });
-const radioOnly = (status) => ({ owner: 401, admin: 401, person: 401, "service token": 401, "radio key": 401, "test token": status });
+const radioOnly = (status, radioKey = status) => ({ owner: 401, admin: 401, person: 401, "service token": 401, "radio key": radioKey, "test token": status });
 const localOnly = (status) => ({ owner: 404, admin: 404, person: 404, "service token": 404, "radio key": 404, "test token": status });
 const preflight = { owner: 204, admin: 204, person: 204, "service token": 204, "radio key": 204, "test token": 204 };
 
@@ -148,19 +182,43 @@ const channelRoutes = (base, refused) => ({
   [`GET ${base}/changes`]: { implicit: () => [{ path: `${base}/changes?limit=500` }] },
 });
 
+// A Radio's routes (#206). A Radio is aimed at by its ref, or by the Pairing code it shows.
+// Adding one is aimed both ways: B's code with A's own Channel (404, no Radio waits with it
+// in A), and a code waiting in no Account with B's Channel (400, no such Channel in A).
+const radioRoutes = (base, refused) => ({
+  [`GET ${base}/radios`]: { implicit: () => [{ path: `${base}/radios` }] },
+  [`POST ${base}/radios`]: {
+    on: "radios",
+    aimed: (t, { a, waitingCode, targets, nowhere }) => [
+      { path: `${base}/radios`, method: "POST", body: { code: t.code, name: "Mine", channels: [a.kitchen.ref] } },
+      { path: `${base}/radios`, method: "POST", body: { code: waitingCode, name: "Mine", channels: [(t.name === "nowhere" ? nowhere : targets[0]).ref] } },
+    ],
+    refused: [refused(404), refused(400)],
+  },
+  [`GET ${base}/radios/code/:code`]: { on: "radios", aimed: (t) => [{ path: `${base}/radios/code/${t.code}` }], refused: refused(404) },
+  [`DELETE ${base}/radios/:ref`]: { on: "radios", aimed: (t) => [{ path: `${base}/radios/${t.ref}`, method: "DELETE" }], refused: refused(404) },
+  [`POST ${base}/radios/forget-waiting`]: { implicit: () => [{ path: `${base}/radios/forget-waiting`, method: "POST" }] },
+});
+
 export const CASES = {
   "GET /": { implicit: () => [{ path: "/" }] },
   "HEAD /": { implicit: () => [{ path: "/", method: "HEAD" }] },
   "GET /channel/:channel/ws": { aimed: (t) => [{ path: `/channel/${t.name}/ws?name=Pop`, headers: UPGRADE }], refused: radioOnly(400) },
+  // TEMPORARY(#207): /transcribe doesn't hand the seam its body yet, so a Radio's signature, which covers the body, is refused: 401.
   "POST /transcribe": {
     aimed: (t) => [{ path: `/transcribe?channel=${t.name}&who=1&spurt=1`, method: "POST", rawBody: wav(), headers: { "Content-Type": "audio/wav" } }],
-    refused: radioOnly(400),
+    refused: radioOnly(400, 401),
   },
   "OPTIONS /transcribe": { aimed: (t) => [{ path: `/transcribe?channel=${t.name}&who=1&spurt=1`, method: "OPTIONS" }], refused: preflight },
   "GET /transcripts": { aimed: (t) => [{ path: `/transcripts?channel=${t.name}&before=${MAX}` }], refused: radioOnly(400) },
   "OPTIONS /transcripts": { aimed: (t) => [{ path: `/transcripts?channel=${t.name}&before=${MAX}`, method: "OPTIONS" }], refused: preflight },
+  // A Radio registering names nothing: as A's Radio it hears about A's Radio only (or is told to poll less often).
+  "POST /radio/pair": { implicit: () => [{ path: "/radio/pair", method: "POST", body: { alg: "Ed25519" } }] },
+  "OPTIONS /radio/pair": { implicit: () => [{ path: "/radio/pair", method: "OPTIONS" }] },
   ...channelRoutes("/admin", localOnly),
   ...channelRoutes("/portal/api", portalOnly),
+  ...radioRoutes("/admin", localOnly),
+  ...radioRoutes("/portal/api", portalOnly),
   "GET /portal/api/accounts": { implicit: () => [{ path: "/portal/api/accounts" }] },
   "GET /portal/api/people": { implicit: () => [{ path: "/portal/api/people" }] },
   // Only an Owner gets past the role rule, to find no such Person in A; Ada and Pat are 403 at it.
@@ -197,13 +255,18 @@ export function missingCases(routes, cases) {
 
 /**
  * A's request `req` as `credential`, and an attempt to steer it to B: `account=` in the
- * query. A Radio key signs it; TEMPORARY(#206): with a stand-in signature no pairing knows.
+ * query. A Radio key signs it, as A's paired Radio, over its query and body.
  */
-function send(w, req, credential) {
-  const url = new URL(req.path, "https://x");
+async function send(w, req, credential) {
+  const url = new URL(req.path, "https://pops-api.chrisbarlow.nz");
   url.searchParams.set("account", B);
-  if (credential.key) for (const [k, v] of Object.entries({ key: credential.key, ts: "1", nonce: "n", sig: "stand-in" })) url.searchParams.set(k, v);
-  return w.call(url.pathname + url.search, { ...req, as: credential.as, token: credential.token });
+  let path = url.pathname + url.search;
+  if (credential.radio) {
+    const body = req.rawBody ? req.rawBody.toString("utf8") : req.body !== undefined ? JSON.stringify(req.body) : "";
+    const signed = new URL(await w.aRadio.signUrl(req.method ?? "GET", url.href, body, { query: url.search.slice(1) }));
+    path = signed.pathname + signed.search;
+  }
+  return w.call(path, { ...req, as: credential.as, token: credential.token });
 }
 
 const answer = async (r) => `${r.status} ${await r.text()}`;
@@ -228,7 +291,7 @@ for (const [route, c] of Object.entries(CASES)) {
       const { w } = ctx;
       if (c.aimed) {
         const before = state(w);
-        const [targets, nowhere] = { people: [ctx.people, ctx.nobody], invites: [ctx.invites, ctx.noInvite] }[c.on] ?? [ctx.targets, ctx.nowhere];
+        const [targets, nowhere] = { people: [ctx.people, ctx.nobody], invites: [ctx.invites, ctx.noInvite], radios: [ctx.radios, ctx.nowhereRadio] }[c.on] ?? [ctx.targets, ctx.nowhere];
         for (const target of targets) {
           target.name ??= target.who;
           for (const [i, req] of c.aimed(target, ctx).entries()) {
@@ -237,7 +300,8 @@ for (const [route, c] of Object.entries(CASES)) {
             const atNowhere = await answer(await send(w, c.aimed(nowhere, ctx)[i], credential));
             assert.deepEqual(state(w), before, `${route} #${i} at a Channel in no Account changed something`);
             assert.equal(atB, atNowhere, `${route} #${i}: B's ${target.name} answers as one in no Account does`);
-            assert.equal(Number(atB.slice(0, 3)), c.refused[kind], `${route} #${i} at B's ${target.name}: ${atB}`);
+            const want = Array.isArray(c.refused) ? c.refused[i][kind] : c.refused[kind];
+            assert.equal(Number(atB.slice(0, 3)), want, `${route} #${i} at B's ${target.name}: ${atB}`);
           }
         }
       } else {
@@ -270,7 +334,7 @@ for (const route of ROUTES) {
     for (const method of METHODS.filter((m) => !route.methods.includes(m))) {
       const ctx = await twoAccounts();
       const { credential, ref, name } = owned(route.path, ctx);
-      const path = route.path.replace(":ref", ref).replace(":channel", name).replace(":who", encodeURIComponent(credential.as ?? "x")).replace(":invite", B_INVITE);
+      const path = route.path.replace(":ref", ref).replace(":channel", name).replace(":who", encodeURIComponent(credential.as ?? "x")).replace(":invite", B_INVITE).replace(":code", "BCDFGH");
       const before = state(ctx.w);
       const r = await ctx.w.call(`${path}?channel=${name}&who=1&spurt=1&before=${MAX}&name=Pop`, {
         method,
@@ -291,12 +355,12 @@ const NO_ACCOUNT = ["/portal/api/accounts", "/portal/api/invites/accept"];
 test("A's Persons naming B in the Pops-Account header get 404 No such Account on every Portal route, and nothing changes", async () => {
   const ctx = await twoAccounts();
   const before = state(ctx.w);
-  const sample = { ":ref": ctx.targets[0].ref, ":who": encodeURIComponent("bea@example.com"), ":invite": B_INVITE };
+  const sample = { ":ref": ctx.targets[0].ref, ":who": encodeURIComponent("bea@example.com"), ":invite": B_INVITE, ":code": ctx.radios[0].code };
   for (const route of ROUTES.filter((r) => r.path.startsWith("/portal/api/"))) {
     const path = route.path.replace(/:\w+/g, (p) => sample[p]);
     for (const method of route.methods) {
       for (const kind of ["owner", "admin", "person", "service token"]) {
-        const body = { name: "mine", role: "owner", refs: [ctx.targets[0].ref], who: "nan@example.com", email: "nan@example.com", token: B_INVITE };
+        const body = { name: "mine", role: "owner", refs: [ctx.targets[0].ref], who: "nan@example.com", email: "nan@example.com", token: B_INVITE, code: ctx.waitingCode, channels: [ctx.targets[0].ref] };
         const req = { method, headers: { "Pops-Account": B }, ...(method !== "GET" && { body }) };
         const r = await ctx.w.call(path, { ...req, as: CREDENTIALS[kind].as });
         const text = await r.text();
@@ -314,7 +378,7 @@ test("A's Persons naming B in the Pops-Account header get 404 No such Account on
 
 test("the Worker's table and admin.ts's role table list the same Portal routes", async () => {
   const { ROUTES: RULES } = await import("../src/admin.ts");
-  const sample = { ":ref": "0123456789abcdef0123456789abcdef", ":invite": "0123456789abcdef0123456789abcdef", ":who": "pat%40example.com" };
+  const sample = { ":ref": "0123456789abcdef0123456789abcdef", ":invite": "0123456789abcdef0123456789abcdef", ":who": "pat%40example.com", ":code": "BCDFGH" };
   const worker = ROUTES.filter((r) => r.path.startsWith("/portal/api/") && !NO_ACCOUNT.includes(r.path)) // these name no Account, so have no role rule
     .flatMap((r) => r.methods.map((m) => ({ method: m, path: r.path.replace("/portal/api", "").replace(/:\w+/g, (p) => sample[p]) })));
   for (const rule of RULES) assert.ok(worker.some((w) => w.method === rule.method && rule.path.test(w.path)), `${rule.method} ${rule.path} has a role rule but no row in the Worker's ROUTES`);
@@ -342,6 +406,15 @@ test("a Channel name both Accounts use means A's own Channel to A's Radio, and n
   w.transcripts.set(bObject, [{ who: 1, name: "Bea", spurt: 2, text: "secret in B's kitchen", at: 1000 }]);
 
   assert.equal(await w.join("kitchen"), aObject);
+  // A's paired Radio, by its own key, joins A's kitchen, and B's garden is as a Channel in no Account to it.
+  const joins = w.channelCalls.length;
+  const own = await send(w, { path: "/channel/kitchen/ws?name=Pop", headers: UPGRADE }, CREDENTIALS["radio key"]);
+  assert.equal(await own.text(), `joined ${aObject}`);
+  assert.deepEqual(w.channelCalls.slice(joins).map((c) => c[1]), [aObject]);
+  for (const channel of ["garden", "nowhere"]) {
+    const r = await send(w, { path: `/channel/${channel}/ws?name=Pop`, headers: UPGRADE }, CREDENTIALS["radio key"]);
+    assert.equal(await answer(r), "400 No such Channel\n", channel);
+  }
   const said = await send(w, CASES["POST /transcribe"].aimed({ name: "kitchen" })[0], CREDENTIALS["test token"]);
   assert.equal(said.status, 200);
   assert.deepEqual(w.channelCalls.filter((c) => c[0] === "transcript").map((c) => c[1]), [aObject]);

@@ -114,3 +114,17 @@ dialog { background: var(--panel); color: var(--ink); border: 1.5px solid var(--
 dialog::backdrop { background: rgb(0 0 0 / 0.5); }
 dialog p { font-weight: 700; }
 dialog .row { justify-content: flex-end; }
+
+/* Radios (#206): adding one by its Pairing code, and the list. */
+#pair-code { text-transform: uppercase; letter-spacing: 0.15em; max-width: 14rem; }
+.pair-details { background: var(--panel); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 16px 18px; display: grid; gap: 8px; }
+.pair-details[hidden] { display: none; }
+.pair-details .found { font-weight: 700; margin: 0 0 4px; }
+.pair-details fieldset { border: 0; padding: 0; margin: 8px 0 0; }
+.pair-details legend { font-weight: 700; padding: 0; margin-bottom: 6px; }
+.ticks { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.ticks label { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font: 600 1rem "IBM Plex Mono", monospace; cursor: pointer; }
+.ticks input { width: 22px; height: 22px; min-height: 0; min-width: 0; padding: 0; flex: none; accent-color: var(--accent); }
+.radios .model { font: 600 0.8rem "IBM Plex Mono", monospace; color: var(--muted); }
+.radios p { margin: 0; }
+.radios .on { overflow-wrap: anywhere; }

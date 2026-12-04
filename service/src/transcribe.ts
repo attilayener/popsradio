@@ -29,10 +29,10 @@
 // when set, it is the words of every Turn and Whisper isn't called. Never set it in
 // wrangler.jsonc or on the deployed service.
 
-import { transcriptTarget, transcriptsQuery } from "./params";
-import { identify } from "./identity";
-import { accountOf, registerOf } from "./which-account";
-import { MODEL, turnWords } from "./words";
+import { transcriptTarget, transcriptsQuery } from "./params.ts";
+import { identify } from "./identity.ts";
+import { accountOf, registerOf } from "./which-account.ts";
+import { MODEL, turnWords } from "./words.ts";
 
 // The longest Turn: 60 s from the grant (the service's limit), up to 1 s of Pre-roll
 // from before it, and a second spare, at 16 kHz mono 16-bit.
@@ -40,7 +40,7 @@ const MAX_SECONDS = 62;
 const MAX_BYTES = 44 + MAX_SECONDS * 16000 * 2;
 
 /** The site, and a page served from this laptop for testing. */
-function allowedOrigin(origin: string | null): string | null {
+export function allowedOrigin(origin: string | null): string | null {
   if (!origin) return null;
   if (origin === "https://popsradio.chrisbarlow.nz") return origin;
   if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return origin;
