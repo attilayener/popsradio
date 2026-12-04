@@ -13,6 +13,7 @@
 // none. Deleting a Channel keeps its entries.
 
 import { DurableObject } from "cloudflare:workers";
+import { Radios, type CodeEntry, type PairAnswer, type RadioEntry, type RadioStore, type Refused } from "./radios.ts";
 
 export interface ChannelEntry {
   ref: string;
@@ -25,7 +26,7 @@ export interface ChannelEntry {
 export type Resolved = { object: string; ref: string } | "unknown" | "archived";
 
 /** What an Admin did to a Channel, as the record of changes says it. */
-export type Action = "created" | "renamed" | "reordered" | "archived" | "brought back" | "deleted";
+export type Action = "created" | "renamed" | "reordered" | "archived" | "brought back" | "deleted" | "added Radio" | "removed Radio";
 
 /**
  * One entry in the record of changes (#252). `ref` and `name` are the Channel's, its
@@ -92,6 +93,7 @@ const entry = (r: Row): ChannelEntry => ({ ref: r.ref, name: r.name, position: r
 
 export class Account extends DurableObject<Env> {
   private sql: SqlStorage;
+  private radios: Radios;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -128,6 +130,48 @@ export class Account extends DurableObject<Env> {
       }
       this.sql.exec("INSERT OR IGNORE INTO moves (name) VALUES (?)", name);
     }
+    // The Account's Radios (#206), in the same storage so their Channels are these.
+    this.radios = new Radios(this.sql, (admin, action, c) => this.record(admin, action, c));
+  }
+
+  /** POST /radio/pair, once the signature and clock have passed (RFC 0003). */
+  pair(key: string, nonce: string, model: string | null, ip: string): PairAnswer {
+    return this.radios.pair(key, nonce, model, ip);
+  }
+
+  /** RFC 0003's steps 4 and 5 for a signed route other than /radio/pair. */
+  admit(key: string, nonce: string): ReturnType<Radios["admit"]> {
+    return this.radios.admit(key, nonce);
+  }
+
+  /** The Account's Radio records, for #280's edits inside this object (the RadioStore seam). */
+  radioStore(): RadioStore {
+    return this.radios.store();
+  }
+
+  /** What a live Pairing code belongs to. */
+  peekCode(code: string): CodeEntry | Refused {
+    return this.radios.peek(code);
+  }
+
+  /** An Admin adds the Radio a Pairing code belongs to, with its name and Channels. */
+  addRadio(code: string, name: string, channels: string[], admin: string): RadioEntry | Refused {
+    return this.radios.claim(code, name, channels, admin);
+  }
+
+  /** Every paired Radio, with its Channels. */
+  listRadios(): RadioEntry[] {
+    return this.radios.list();
+  }
+
+  /** Removes a Radio: its key is refused for good. */
+  removeRadio(ref: string, admin: string): true | Refused {
+    return this.radios.remove(ref, admin);
+  }
+
+  /** Forgets every waiting key. How many. */
+  forgetWaiting(): number {
+    return this.radios.forgetWaiting();
   }
 
   /** A Channel name, resolved within the Account. */
@@ -207,6 +251,7 @@ export class Account extends DurableObject<Env> {
     const row = this.byRef(ref);
     if (!row || row.archived !== DELETING) return false;
     this.sql.exec("DELETE FROM channels WHERE ref = ?", ref);
+    this.radios.dropChannel(ref);
     this.record(admin, "deleted", { ref, name: row.name });
     return true;
   }

@@ -7,6 +7,7 @@ import { account, CHANNEL_RE, validName } from "./params";
 import { agree, NO_VERSION } from "./subprotocol";
 import { identify } from "./identity";
 import { transcribe, transcripts } from "./transcribe";
+import { radioPair } from "./radio";
 
 export { Channel } from "./channel";
 export { Account } from "./account";
@@ -19,8 +20,9 @@ export default {
     if (url.pathname === "/") return new Response("Pop's Radio channel service, protocol v0.1\n");
     if (url.pathname === "/transcribe") return transcribe(request, env, url);
     if (url.pathname === "/transcripts") return transcripts(request, env, url);
-    if (url.pathname === "/admin/channels" || url.pathname.startsWith("/admin/channels/") || url.pathname === "/admin/changes") return admin(request, env, url);
-    if (url.pathname === "/portal/api/channels" || url.pathname.startsWith("/portal/api/channels/") || url.pathname === "/portal/api/changes") {
+    if (url.pathname === "/radio/pair") return radioPair(request, env);
+    if (/^\/admin\/(channels|radios)(\/|$)/.test(url.pathname) || url.pathname === "/admin/changes") return admin(request, env, url);
+    if (/^\/portal\/api\/(channels|radios)(\/|$)/.test(url.pathname) || url.pathname === "/portal/api/changes") {
       return portalApi(request, env, url);
     }
     const m = PATH_RE.exec(url.pathname);
