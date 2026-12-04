@@ -27,7 +27,7 @@
 // when set, it is the words of every Turn and Whisper isn't called. Never set it in
 // wrangler.jsonc or on the deployed service.
 
-import { transcriptTarget, transcriptsQuery } from "./params";
+import { account, transcriptTarget, transcriptsQuery } from "./params";
 import { tokenOk } from "./token";
 import { MODEL, turnWords } from "./words";
 
@@ -62,7 +62,9 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
 
   const target = transcriptTarget(url.searchParams);
   if (target === "bad") return json({ error: "Bad channel, who or spurt" }, 400, request);
-  const channel = target && env.CHANNEL.get(env.CHANNEL.idFromName(target.channel));
+  const object = target && (await account(env).resolve(target.channel));
+  if (typeof object === "string") return json({ error: object === "archived" ? "The Channel is archived" : "No such Channel" }, 400, request);
+  const channel = object && env.CHANNEL.get(env.CHANNEL.idFromName(object.object));
   const isPrivate = () => json({ error: "The Channel is Private" }, 409, request);
   if (await channel?.isPrivate()) return isPrivate();
 
@@ -97,7 +99,9 @@ export async function transcripts(request: Request, env: Env, url: URL): Promise
   if (!(await tokenOk(url.searchParams.get("token"), env))) return json({ error: "Unauthorised" }, 401, request);
   const query = transcriptsQuery(url.searchParams);
   if (query === "bad") return json({ error: "Bad channel or before" }, 400, request);
-  const channel = env.CHANNEL.get(env.CHANNEL.idFromName(query.channel));
+  const found = await account(env).resolve(query.channel);
+  if (typeof found === "string") return json({ error: found === "archived" ? "The Channel is archived" : "No such Channel" }, 400, request);
+  const channel = env.CHANNEL.get(env.CHANNEL.idFromName(found.object));
   return json({ list: await channel.transcripts(query.before) }, 200, request);
 }
 

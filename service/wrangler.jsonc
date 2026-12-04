@@ -11,7 +11,11 @@
   "workers_dev": false,
   "preview_urls": false,
   "durable_objects": {
-    "bindings": [{ "name": "CHANNEL", "class_name": "Channel" }]
+    "bindings": [
+      { "name": "CHANNEL", "class_name": "Channel" },
+      // The one Account's register of Channels (#203).
+      { "name": "ACCOUNT", "class_name": "Account" }
+    ]
   },
   // Workers AI, for /transcribe (#52). It runs on Cloudflare even under
   // `wrangler dev`, so local checks make real, small, calls.
@@ -21,7 +25,10 @@
   // shortens it for a quick local smoke run.
   "vars": { "STALE_MS": "75000" },
   // Free-plan Durable Objects must be SQLite-backed.
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Channel"] }]
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Channel"] },
+    { "tag": "v2", "new_sqlite_classes": ["Account"] }
+  ]
   // TEST_TOKEN is a secret: `wrangler secret put TEST_TOKEN` for the deployed
   // service, and a gitignored .dev.vars file for `wrangler dev`.
 }
