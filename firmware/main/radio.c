@@ -4,6 +4,7 @@
 #include "radio.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 
@@ -94,6 +95,7 @@ typedef struct {
     int status; /* -1: no answer */
     char date[48];
     char etag[PR_ETAG_MAX + 1];
+    char retry_after[48];
     char body[BODY_MAX];
     size_t len;
 } answer;
@@ -103,7 +105,15 @@ static esp_err_t on_http(esp_http_client_event_t *e) {
     if (e->event_id != HTTP_EVENT_ON_HEADER) return ESP_OK;
     if (strcasecmp(e->header_key, "Date") == 0) strlcpy(a->date, e->header_value, sizeof a->date);
     if (strcasecmp(e->header_key, "ETag") == 0) strlcpy(a->etag, e->header_value, sizeof a->etag);
+    if (strcasecmp(e->header_key, "Retry-After") == 0) strlcpy(a->retry_after, e->header_value, sizeof a->retry_after);
     return ESP_OK;
+}
+
+void radio_saw_date(const char *date) {
+    if (!date || !date[0]) return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    pr_clock_set(&s_clock, date, now_ms());
+    xSemaphoreGive(s_lock);
 }
 
 static void ask_once(const char *method, const char *path, const char *body, const char *if_none_match, answer *a) {
@@ -141,24 +151,22 @@ static void ask_once(const char *method, const char *path, const char *body, con
         a->body[a->len] = '\0';
     }
     esp_http_client_cleanup(http);
-
-    if (a->date[0]) {
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        pr_clock_set(&s_clock, a->date, now_ms());
-        xSemaphoreGive(s_lock);
-    }
+    radio_saw_date(a->date);
 }
 
-/* Signs and sends a request. On 401 clock it has already taken the service's time from that
+/* Signs and sends a request. On 401 Clock it has already taken the service's time from that
  * answer's Date, so it signs again and tries once more (RFC 0003, "Clocks"). */
-static void ask(const char *method, const char *path, const char *body, const char *if_none_match, answer *a) {
+static pr_answer_kind ask(const char *method, const char *path, const char *body, const char *if_none_match, answer *a) {
     ask_once(method, path, body, if_none_match, a);
-    char error[32];
-    if (a->status == 401 && pr_parse_error(a->body, a->len, error, sizeof error) == 0 && strcmp(error, "clock") == 0) {
-        ESP_LOGW(TAG, "%s %s: 401 clock, trying again by the service's clock", method, path);
+    pr_answer_kind kind = pr_answer(a->status, a->body, a->len);
+    if (kind == PR_ANS_CLOCK) {
+        ESP_LOGW(TAG, "%s %s: 401 Clock, trying again by the service's clock", method, path);
         ask_once(method, path, body, if_none_match, a);
+        kind = pr_answer(a->status, a->body, a->len);
+        if (kind == PR_ANS_CLOCK) kind = PR_ANS_FAILED; /* once only */
     }
-    if (a->status != 200 && a->status != 304) ESP_LOGW(TAG, "%s %s: %d %s", method, path, a->status, a->body);
+    if (kind != PR_ANS_OK && kind != PR_ANS_SAME) ESP_LOGW(TAG, "%s %s: %d %s", method, path, a->status, a->body);
+    return kind;
 }
 
 /* ---- what the task asks, and what it does with the answer */
@@ -168,15 +176,29 @@ static pr_pair_answer s_pair; /* the last waiting answer, for the pairing screen
 static pr_channel_list s_next;
 static int64_t s_listed_at;
 
-static pr_link_event refused(int status) {
-    return status == 403 ? PR_LEV_NOT_PAIRED : status == 410 ? PR_LEV_REMOVED : PR_LEV_FAILED;
+/* Anything but 200 and 304: 403 and 410 by the key's state, 429 after Retry-After, and the rest
+ * (400 unsigned, 401 after its retry, 404, 5xx, no answer) a failure with a backoff. */
+static unsigned refused(pr_answer_kind kind, const answer *a) {
+    switch (kind) {
+    case PR_ANS_NOT_PAIRED: return pr_link_step(&s_link, PR_LEV_NOT_PAIRED, NULL);
+    case PR_ANS_REMOVED: return pr_link_step(&s_link, PR_LEV_REMOVED, NULL);
+    case PR_ANS_TOO_MANY: {
+        unsigned wait = 0;
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        int64_t service_now = pr_clock_now(&s_clock, now_ms());
+        xSemaphoreGive(s_lock);
+        if (pr_retry_after(a->retry_after, service_now, &wait) != 0) wait = 0;
+        return pr_link_too_many(&s_link, wait);
+    }
+    default: return pr_link_step(&s_link, PR_LEV_FAILED, NULL);
+    }
 }
 
 static unsigned pair(void) {
     static answer a;
-    ask("POST", "/radio/pair", "{\"alg\":\"Ed25519\",\"model\":\"" MODEL "\"}", NULL, &a);
+    pr_answer_kind kind = ask("POST", "/radio/pair", "{\"alg\":\"Ed25519\",\"model\":\"" MODEL "\"}", NULL, &a);
     pr_pair_answer got;
-    if (a.status != 200) return pr_link_step(&s_link, refused(a.status), NULL);
+    if (kind != PR_ANS_OK) return refused(kind, &a);
     if (pr_parse_pair(a.body, a.len, &got) != 0) {
         ESP_LOGW(TAG, "POST /radio/pair: an answer we can't read: %s", a.body);
         return pr_link_step(&s_link, PR_LEV_FAILED, NULL);
@@ -192,10 +214,10 @@ static unsigned pair(void) {
 
 static unsigned fetch_list(void) {
     static answer a;
-    ask("GET", "/radio/channels", NULL, s_link.list.etag, &a);
+    pr_answer_kind kind = ask("GET", "/radio/channels", NULL, s_link.list.etag, &a);
     s_listed_at = now_ms();
-    if (a.status == 304) return pr_link_step(&s_link, PR_LEV_LIST_SAME, NULL);
-    if (a.status != 200) return pr_link_step(&s_link, refused(a.status), NULL);
+    if (kind == PR_ANS_SAME) return pr_link_step(&s_link, PR_LEV_LIST_SAME, NULL);
+    if (kind != PR_ANS_OK) return refused(kind, &a);
     if (pr_parse_channels(a.body, a.len, &s_next) != 0) {
         ESP_LOGW(TAG, "GET /radio/channels: an answer we can't read: %s", a.body);
         return pr_link_step(&s_link, PR_LEV_FAILED, NULL);

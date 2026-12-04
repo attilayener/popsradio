@@ -21,6 +21,8 @@
 #define PR_RETRY_MIN_MS 5000   /* after a failed request: 5 s, doubling */
 #define PR_RETRY_MAX_MS 60000
 #define PR_LIST_EVERY_MS (60 * 60 * 1000) /* RFC 0004: fetch the list at least once an hour */
+#define PR_TOO_MANY_MIN_MS 1000   /* a 429 without Retry-After: the service allows one list a second */
+#define PR_TOO_MANY_MAX_MS (24u * 60 * 60 * 1000) /* the longest Retry-After the Radio heeds */
 
 /* True if code is six characters from the Pairing code's alphabet (2-9 and A-Z without I, L, O, U). */
 bool pr_code_valid(const char *code);
@@ -65,6 +67,27 @@ int pr_parse_channels(const char *json, size_t len, pr_channel_list *out);
 /* The words of an error answer, {"error":"removed"}, into out. Returns 0, or -1 if it isn't one. */
 int pr_parse_error(const char *json, size_t len, char *out, size_t cap);
 
+/* What an answer to a signed request means to the Radio, as the service answers on the final wire
+ * (RFC 0003 and 0004, #281). The words of an error may be in either case: the protocol writes
+ * `Clock`, the service's JSON says `clock`. */
+typedef enum {
+    PR_ANS_OK,         /* 200 */
+    PR_ANS_SAME,       /* 304: the list with the ETag sent still holds */
+    PR_ANS_CLOCK,      /* 401 Clock: take the time from this answer's Date and try once more */
+    PR_ANS_NOT_PAIRED, /* 403 */
+    PR_ANS_REMOVED,    /* 410 */
+    PR_ANS_GONE,       /* 404: no such Channel, or archived */
+    PR_ANS_TOO_MANY,   /* 429: wait for Retry-After */
+    PR_ANS_FAILED,     /* anything else: no answer, 400 unsigned or malformed, 401 Bad signature or Replayed, 5xx */
+} pr_answer_kind;
+
+/* status is -1 for no answer. body is the answer's body, JSON or a plain-text line, or NULL. */
+pr_answer_kind pr_answer(int status, const char *body, size_t len);
+
+/* A Retry-After header (RFC 9110 section 10.2.3), seconds or an HTTP date, into how long to wait
+ * from now_ms, the service's time. At most PR_TOO_MANY_MAX_MS. Returns 0, or -1 if it isn't one. */
+int pr_retry_after(const char *value, int64_t now_ms, unsigned *ms);
+
 /* ---- the state machine */
 
 typedef enum {
@@ -84,6 +107,7 @@ typedef enum {
     PR_LEV_REMOVED,      /* any signed request answered 410 removed */
     PR_LEV_CHANNELS,     /* the `channels` message */
     PR_LEV_JOIN_GONE,    /* the join by reference was refused 404 */
+    PR_LEV_REF_GONE,     /* POST /transcribe by reference was refused 404 */
     PR_LEV_CLOSED_GONE,  /* the service closed the connection with the reason archived or deleted */
     PR_LEV_HOURLY,       /* an hour since the last fetch of the list */
     PR_LEV_JOINED,       /* `joined` arrived on the Channel joined by reference */
@@ -113,5 +137,9 @@ void pr_link_init(pr_link *l);
 
 /* list is the new list for PR_LEV_LIST, and NULL otherwise. */
 unsigned pr_link_step(pr_link *l, pr_link_event ev, const pr_channel_list *list);
+
+/* The request just made was answered 429: ask the same again after retry_after_ms, at least
+ * PR_TOO_MANY_MIN_MS, and no faster than the poll while pairing. The backoff doesn't grow. */
+unsigned pr_link_too_many(pr_link *l, unsigned retry_after_ms);
 
 #endif

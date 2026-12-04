@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "json.h"
+#include "sign.h"
 
 static const char CODE_ALPHABET[] = "23456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -76,6 +77,63 @@ int pr_parse_channels(const char *json, size_t len, pr_channel_list *out) {
 int pr_parse_error(const char *json, size_t len, char *out, size_t cap) {
     pr_json root;
     return pr_json_parse(json, len, &root) && member_string(root, "error", out, cap) ? 0 : -1;
+}
+
+static bool same_word(const char *a, const char *b) {
+    for (; *a && *b; a++, b++) {
+        char x = *a >= 'A' && *a <= 'Z' ? (char)(*a + 32) : *a, y = *b >= 'A' && *b <= 'Z' ? (char)(*b + 32) : *b;
+        if (x != y) return false;
+    }
+    return *a == *b;
+}
+
+/* The words of a refusal: {"error":"…"} on HTTP, or a plain-text line on the WebSocket join. */
+static void refusal_words(const char *body, size_t len, char *out, size_t cap) {
+    out[0] = '\0';
+    if (!body || len == 0) return;
+    if (pr_parse_error(body, len, out, cap) == 0) return;
+    while (len > 0 && (body[len - 1] == '\n' || body[len - 1] == '\r' || body[len - 1] == ' ')) len--;
+    if (len >= cap) return;
+    memcpy(out, body, len);
+    out[len] = '\0';
+}
+
+pr_answer_kind pr_answer(int status, const char *body, size_t len) {
+    char words[32];
+    switch (status) {
+    case 200: return PR_ANS_OK;
+    case 304: return PR_ANS_SAME;
+    case 401:
+        refusal_words(body, len, words, sizeof words);
+        return same_word(words, "clock") ? PR_ANS_CLOCK : PR_ANS_FAILED;
+    case 403: return PR_ANS_NOT_PAIRED;
+    case 404: return PR_ANS_GONE;
+    case 410: return PR_ANS_REMOVED;
+    case 429: return PR_ANS_TOO_MANY;
+    default: return PR_ANS_FAILED;
+    }
+}
+
+int pr_retry_after(const char *value, int64_t now_ms, unsigned *ms) {
+    if (!value) return -1;
+    while (*value == ' ') value++;
+    int64_t wait;
+    if (*value >= '0' && *value <= '9') {
+        uint64_t seconds = 0;
+        const char *c = value;
+        for (; *c >= '0' && *c <= '9'; c++) {
+            if (seconds < PR_TOO_MANY_MAX_MS) seconds = seconds * 10 + (uint64_t)(*c - '0');
+        }
+        while (*c == ' ') c++;
+        if (*c) return -1;
+        wait = seconds >= PR_TOO_MANY_MAX_MS / 1000 ? (int64_t)PR_TOO_MANY_MAX_MS : (int64_t)seconds * 1000;
+    } else {
+        int64_t at;
+        if (pr_http_date(value, &at) != 0) return -1;
+        wait = at - now_ms;
+    }
+    *ms = wait <= 0 ? 0 : wait > (int64_t)PR_TOO_MANY_MAX_MS ? PR_TOO_MANY_MAX_MS : (unsigned)wait;
+    return 0;
 }
 
 /* ---- the state machine */
@@ -166,6 +224,7 @@ unsigned pr_link_step(pr_link *l, pr_link_event ev, const pr_channel_list *list)
         return PR_LACT_NEW_KEY | to_pairing(l);
 
     case PR_LEV_CHANNELS:
+    case PR_LEV_REF_GONE: /* the Channel stays joined until the service closes it or the new list leaves it out */
     case PR_LEV_CLOSED_GONE:
     case PR_LEV_HOURLY:
         return listed ? fetch(l, 0) : 0;
@@ -193,4 +252,14 @@ unsigned pr_link_step(pr_link *l, pr_link_event ev, const pr_channel_list *list)
         return fetch(l, backoff(l));
     }
     return 0;
+}
+
+unsigned pr_link_too_many(pr_link *l, unsigned retry_after_ms) {
+    unsigned wait = retry_after_ms < PR_TOO_MANY_MIN_MS ? PR_TOO_MANY_MIN_MS : retry_after_ms;
+    if (l->state == PR_LINK_PAIRING) {
+        l->wait_ms = wait > PR_POLL_MS ? wait : PR_POLL_MS;
+        return PR_LACT_PAIR;
+    }
+    if (l->state == PR_LINK_STARTING) l->state = PR_LINK_LISTING;
+    return fetch(l, wait);
 }

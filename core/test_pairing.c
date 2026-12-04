@@ -165,6 +165,77 @@ static void test_signing_more(void) {
     assert(pr_sign_url(&k, "GET", bare, sizeof bare, 5, nonce, NULL) == -1);
 }
 
+/* The final wire, as the service (#281) answers it: what each status and body means to the Radio. */
+static void test_answers(void) {
+    const char *list = "{\"radio\":\"Puck\",\"list\":[]}";
+    assert(pr_answer(200, list, strlen(list)) == PR_ANS_OK);
+    assert(pr_answer(304, "", 0) == PR_ANS_SAME);
+    /* 401 clock: in the service's words today, and in the protocol's sentence case. */
+    assert(pr_answer(401, "{\"error\":\"clock\"}", 17) == PR_ANS_CLOCK);
+    assert(pr_answer(401, "{\"error\":\"Clock\"}", 17) == PR_ANS_CLOCK);
+    assert(pr_answer(401, "Clock\n", 6) == PR_ANS_CLOCK); /* a plain-text line, as on the join */
+    assert(pr_answer(401, "{\"error\":\"bad signature\"}", 25) == PR_ANS_FAILED);
+    assert(pr_answer(401, "{\"error\":\"replayed\"}", 20) == PR_ANS_FAILED);
+    assert(pr_answer(401, "{\"error\":\"clockwork\"}", 21) == PR_ANS_FAILED);
+    assert(pr_answer(401, "", 0) == PR_ANS_FAILED);
+    /* 400: unsigned or malformed. Nothing the Radio's state can fix by itself. */
+    assert(pr_answer(400, "{\"error\":\"key, ts, nonce and sig are needed, well formed\"}", 57) == PR_ANS_FAILED);
+    /* By status alone: the words may be either case, or missing. */
+    assert(pr_answer(403, "{\"error\":\"not paired\"}", 22) == PR_ANS_NOT_PAIRED);
+    assert(pr_answer(403, "Not paired", 10) == PR_ANS_NOT_PAIRED);
+    assert(pr_answer(410, "{\"error\":\"removed\"}", 19) == PR_ANS_REMOVED);
+    assert(pr_answer(410, NULL, 0) == PR_ANS_REMOVED);
+    assert(pr_answer(404, "{\"error\":\"The Channel is archived\"}", 35) == PR_ANS_GONE);
+    assert(pr_answer(429, "{\"error\":\"too many\"}", 20) == PR_ANS_TOO_MANY);
+    assert(pr_answer(409, "{\"error\":\"The Channel is Private\"}", 34) == PR_ANS_FAILED);
+    assert(pr_answer(502, "", 0) == PR_ANS_FAILED);
+    assert(pr_answer(-1, NULL, 0) == PR_ANS_FAILED); /* no answer */
+}
+
+/* Retry-After (RFC 9110 section 10.2.3): seconds, or an HTTP date. */
+static void test_retry_after(void) {
+    unsigned ms;
+    assert(pr_retry_after("1", 0, &ms) == 0 && ms == 1000);
+    assert(pr_retry_after(" 30 ", 0, &ms) == 0 && ms == 30000);
+    assert(pr_retry_after("0", 0, &ms) == 0 && ms == 0);
+    /* An HTTP date: how long from the service's now. */
+    assert(pr_retry_after("Sun, 06 Nov 1994 08:49:40 GMT", 784111777000LL, &ms) == 0 && ms == 3000);
+    assert(pr_retry_after("Sun, 06 Nov 1994 08:49:30 GMT", 784111777000LL, &ms) == 0 && ms == 0); /* passed */
+    /* A day at most: a wild answer doesn't silence the Radio for good. */
+    assert(pr_retry_after("99999999999", 0, &ms) == 0 && ms == 24u * 60 * 60 * 1000);
+    const char *bad[] = {"", "-1", "1.5", "soon", "1 2", NULL};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) assert(pr_retry_after(bad[i], 0, &ms) == -1);
+}
+
+/* /transcribe by reference: the token, ref, who and spurt first, then the signature over the WAV. */
+static void test_signing_transcribe(void) {
+    pr_signer k = vector_signer();
+    uint8_t nonce[16] = {0};
+    const uint8_t wav[] = "RIFF....WAVEfmt ";
+    uint8_t hash[32];
+    pr_sha256(wav, sizeof wav - 1, hash);
+    char body_hash[PR_HASH_CHARS + 1];
+    pr_base64url(body_hash, sizeof body_hash, hash, 32);
+
+    char url[768] = "https://h/transcribe?token=t&ref=3f9c0a1e&who=3&spurt=7";
+    assert(pr_sign_url(&k, "POST", url, sizeof url, 1764792000000LL, nonce, hash) > 0);
+    const char *head = "https://h/transcribe?token=t&ref=3f9c0a1e&who=3&spurt=7&key=" VECTOR_KEY
+                       "&ts=1764792000000&nonce=AAAAAAAAAAAAAAAAAAAAAA&sig=";
+    assert(strncmp(url, head, strlen(head)) == 0);
+
+    /* The service's signed text: POST, the path, the query up to &sig=, and the WAV's hash. */
+    char text[PR_SIGNED_TEXT_MAX];
+    const char *q = strchr(url, '?') + 1, *sig = strstr(url, "&sig=");
+    size_t n = pr_signed_text(text, sizeof text, "POST", "/transcribe", 11, q, (size_t)(sig - q), body_hash);
+    assert(strstr(text, "\nPOST\n/transcribe\ntoken=t&ref=3f9c0a1e&who=3&spurt=7&key=") != NULL);
+    assert(strcmp(text + n - PR_HASH_CHARS, body_hash) == 0 && strcmp(body_hash, EMPTY_HASH) != 0);
+    uint8_t want[64];
+    tweetnacl_sign(s_sk, (const uint8_t *)text, n, want);
+    char want_text[PR_SIG_CHARS + 1];
+    pr_base64url(want_text, sizeof want_text, want, 64);
+    assert(strcmp(sig + 5, want_text) == 0);
+}
+
 static void test_clock(void) {
     int64_t ms;
     assert(pr_http_date("Sun, 06 Nov 1994 08:49:37 GMT", &ms) == 0 && ms == 784111777000LL);
@@ -396,19 +467,78 @@ static void test_link_refused(void) {
     assert(pr_link_step(&l, PR_LEV_LIST_SAME, NULL) == PR_LACT_JOIN && l.on == 0);
 }
 
+/* 429 with Retry-After: ask again once it has passed, without growing the backoff. */
+static void test_link_too_many(void) {
+    pr_link l;
+    pr_channel_list two;
+    on_first(&l, &two);
+    strcpy(l.list.etag, "\"6SOJgX2Hyq9dYnwgYfLGp5\"");
+    assert(pr_link_step(&l, PR_LEV_CHANNELS, NULL) == PR_LACT_FETCH_LIST && l.wait_ms == 0);
+    assert(pr_link_too_many(&l, 1000) == PR_LACT_FETCH_LIST && l.wait_ms == 1000);
+    assert(l.retry_ms == PR_RETRY_MIN_MS && l.on == 0 && l.state == PR_LINK_ON);
+    assert(strcmp(l.list.etag, "\"6SOJgX2Hyq9dYnwgYfLGp5\"") == 0); /* still sent, so the next answer can be 304 */
+    assert(pr_link_step(&l, PR_LEV_LIST_SAME, NULL) == 0 && l.on == 0);
+    /* No Retry-After, or 0: the least wait, not at once. */
+    assert(pr_link_too_many(&l, 0) == PR_LACT_FETCH_LIST && l.wait_ms == 1000);
+    /* While pairing, never faster than the poll. */
+    pr_link_step(&l, PR_LEV_NOT_PAIRED, NULL);
+    assert(pr_link_too_many(&l, 1000) == PR_LACT_PAIR && l.wait_ms == PR_POLL_MS);
+    assert(pr_link_too_many(&l, 30000) == PR_LACT_PAIR && l.wait_ms == 30000);
+}
+
+/* /transcribe by reference answered 404: the list is out of date, but the join is the WebSocket's
+ * business. Fetch the list, sending the ETag, and stay on. */
+static void test_link_transcribe_gone(void) {
+    pr_link l;
+    pr_channel_list two;
+    on_first(&l, &two);
+    strcpy(l.list.etag, "\"8\"");
+    assert(pr_link_step(&l, PR_LEV_REF_GONE, NULL) == PR_LACT_FETCH_LIST && l.wait_ms == 0);
+    assert(l.on == 0 && l.state == PR_LINK_ON && strcmp(l.list.etag, "\"8\"") == 0);
+    /* The new list leaves that Channel out: go to the first. */
+    const char *refs[] = {"f2"}, *names[] = {"family"};
+    pr_channel_list one = list_of("Puck", 1, refs, names);
+    assert(pr_link_step(&l, PR_LEV_LIST, &one) == PR_LACT_JOIN && l.on == 0);
+    /* While pairing it means nothing. */
+    pr_link_step(&l, PR_LEV_NOT_PAIRED, NULL);
+    assert(pr_link_step(&l, PR_LEV_REF_GONE, NULL) == 0);
+}
+
+/* The ETag: kept across a 304, dropped with the list when the Radio goes back to pairing. */
+static void test_link_etag(void) {
+    pr_link l;
+    pr_channel_list two;
+    on_first(&l, &two);
+    assert(l.list.etag[0] == '\0'); /* list_of gives none */
+    strcpy(two.etag, "\"a\"");
+    assert(pr_link_step(&l, PR_LEV_LIST, &two) == 0 && strcmp(l.list.etag, "\"a\"") == 0);
+    assert(pr_link_step(&l, PR_LEV_HOURLY, NULL) == PR_LACT_FETCH_LIST);
+    assert(pr_link_step(&l, PR_LEV_LIST_SAME, NULL) == 0 && strcmp(l.list.etag, "\"a\"") == 0);
+    pr_link_step(&l, PR_LEV_NOT_PAIRED, NULL);
+    assert(l.list.etag[0] == '\0');
+    pr_link_step(&l, PR_LEV_PAIR_PAIRED, NULL);
+    assert(l.list.etag[0] == '\0'); /* a new pairing fetches the whole list */
+}
+
 int main(void) {
     test_base64url();
     test_sha256();
     test_signing_vector();
     test_signing_more();
+    test_signing_transcribe();
     test_clock();
     test_json();
     test_codes();
     test_pair_answers();
+    test_answers();
+    test_retry_after();
     test_channel_list();
     test_link_pairing();
     test_link_list_changes();
     test_link_refused();
+    test_link_too_many();
+    test_link_transcribe_gone();
+    test_link_etag();
     puts("pairing: all passed");
     return 0;
 }

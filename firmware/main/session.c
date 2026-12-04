@@ -3,10 +3,12 @@
  * and every send to the Channel service comes from the same task, in order. */
 #include "session.h"
 
+#include <assert.h>
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
@@ -138,6 +140,7 @@ static struct {
     size_t pcm_bytes;
     bool skip;             /* this Turn began while the last one was still uploading */
     atomic_bool uploading; /* the upload task is reading wav */
+    atomic_bool begun;     /* a Turn has begun since the upload took wav: it can't be sent again */
     uint16_t who, spurt;   /* of the Turn being uploaded */
     target to;             /* the Channel it was on */
     TaskHandle_t task;
@@ -147,7 +150,10 @@ static size_t url_encode(char *out, size_t cap, const char *in);
 
 static void rec_begin(void) {
     /* ponytail: one recording. A Turn that starts while the last is still uploading (a second or
-     * two) gets no Transcript; give the upload its own copy if that shows up in use. */
+     * two) gets no Transcript; give the upload its own copy if that shows up in use.
+     * begun is set before uploading is read, and the upload task sets uploading before it reads
+     * begun, so they can't both go ahead with wav (rec_resend). */
+    atomic_store(&rec.begun, true);
     rec.skip = atomic_load(&rec.uploading);
     if (rec.skip) {
         /* pcm_bytes stays as it is: the upload task may not have read it yet. */
@@ -206,62 +212,125 @@ static void rec_send(uint16_t who, uint16_t spurt, bool private_on) {
     xTaskNotifyGive(rec.task);
 }
 
-static void rec_task(void *arg) {
+/* The upload's answer: its status, Date and the start of its body, for 401 Clock. */
+typedef struct {
+    int status; /* -1: no answer */
+    char date[48];
+    char body[64];
+    size_t len;
+} rec_answer;
+
+static esp_err_t rec_on_http(esp_http_client_event_t *e) {
+    rec_answer *a = e->user_data;
+    if (e->event_id == HTTP_EVENT_ON_HEADER && strcasecmp(e->header_key, "Date") == 0) {
+        strlcpy(a->date, e->header_value, sizeof a->date);
+    }
+    return ESP_OK;
+}
+
+/* One POST of the recording to /transcribe, signed afresh when by reference. Frees wav for the
+ * next Turn once it is written. */
+static void rec_post(unsigned who, unsigned spurt, size_t total, rec_answer *a) {
     static char url[URL_MAX];
+    memset(a, 0, sizeof *a);
+    a->status = -1;
+
+    /* wss://host becomes https://host, and ws://host becomes http://host.
+     * TEMPORARY(hack day): the shared test token goes in the URL, inside the signed query. */
+    size_t n = (size_t)snprintf(url, sizeof url, "http%s/transcribe?token=", CONFIG_PR_SERVER_URL + 2);
+    n += url_encode(url + n, sizeof url - n, CONFIG_PR_TOKEN);
+    if (rec.to.by_ref) {
+        /* By reference, signed over the WAV: the body's SHA-256 is the signed text's fifth line. */
+        snprintf(url + n, sizeof url - n, "&ref=%s&who=%u&spurt=%u", rec.to.ref, who, spurt);
+        uint8_t hash[32];
+        pr_sha256(rec.wav, total, hash);
+        if (radio_sign_url("POST", url, sizeof url, hash) < 0) {
+            ESP_LOGE(TAG, "Transcript of Turn %u: the signed URL doesn't fit", spurt);
+            atomic_store(&rec.uploading, false);
+            return;
+        }
+    } else {
+        n += (size_t)snprintf(url + n, sizeof url - n, "&channel=");
+        n += url_encode(url + n, sizeof url - n, rec.to.channel);
+        snprintf(url + n, sizeof url - n, "&who=%u&spurt=%u", who, spurt);
+    }
+    const esp_http_client_config_t cfg = {
+        .url = url,
+        .method = HTTP_METHOD_POST,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = REC_TIMEOUT_MS,
+        .event_handler = rec_on_http,
+        .user_data = a,
+    };
+    esp_http_client_handle_t http = esp_http_client_init(&cfg);
+    if (!http) {
+        ESP_LOGE(TAG, "Transcript of Turn %u: no HTTP client", spurt);
+        atomic_store(&rec.uploading, false);
+        return;
+    }
+    esp_http_client_set_header(http, "Content-Type", "audio/wav");
+    int64_t began = now_ms();
+    bool sent = esp_http_client_open(http, (int)total) == ESP_OK;
+    for (size_t done = 0; sent && done < total;) {
+        int wrote = esp_http_client_write(http, (const char *)rec.wav + done, (int)(total - done));
+        if (wrote <= 0) sent = false;
+        else done += (size_t)wrote;
+    }
+    atomic_store(&rec.uploading, false); /* the recording is free for the next Turn */
+
+    if (sent && esp_http_client_fetch_headers(http) >= 0) {
+        a->status = esp_http_client_get_status_code(http);
+        int got = esp_http_client_read(http, a->body, (int)sizeof a->body - 1);
+        a->len = got > 0 ? (size_t)got : 0;
+        a->body[a->len] = '\0';
+    }
+    esp_http_client_cleanup(http);
+    radio_saw_date(a->date);
+    if (a->status == 200) {
+        ESP_LOGI(TAG, "Transcript of Turn %u: sent %u bytes, answered in %d ms", spurt, (unsigned)total, (int)(now_ms() - began));
+    } else {
+        ESP_LOGW(TAG, "Transcript of Turn %u failed: %s %d %s (403 Not paired, 404 Channel gone, 409 Private, 410 Removed, "
+                 "413 too long, 502 transcription failed)", spurt, sent ? "HTTP" : "could not send, status", a->status, a->body);
+    }
+}
+
+/* Takes wav back to send it again, unless a Turn has begun since: see rec_begin. */
+static bool rec_resend(void) {
+    atomic_store(&rec.uploading, true);
+    if (!atomic_load(&rec.begun)) return true;
+    atomic_store(&rec.uploading, false);
+    return false;
+}
+
+static void rec_task(void *arg) {
+    static rec_answer a;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        atomic_store(&rec.begun, false);
         const unsigned who = rec.who, spurt = rec.spurt;
         const size_t total = WAV_HEADER_BYTES + rec.pcm_bytes;
+        const bool by_ref = rec.to.by_ref; /* read now: once wav is free, the next Turn may change rec.to */
+        rec_post(who, spurt, total, &a);
+        if (!by_ref) continue;
 
-        /* wss://host becomes https://host, and ws://host becomes http://host.
-         * TEMPORARY(hack day): the shared test token goes in the URL. */
-        size_t n = (size_t)snprintf(url, sizeof url, "http%s/transcribe?token=", CONFIG_PR_SERVER_URL + 2);
-        n += url_encode(url + n, sizeof url - n, CONFIG_PR_TOKEN);
-        if (rec.to.by_ref) {
-            /* By reference, signed over the WAV (RFC 0004, "Transcripts by reference"). */
-            snprintf(url + n, sizeof url - n, "&ref=%s&who=%u&spurt=%u", rec.to.ref, who, spurt);
-            uint8_t hash[32];
-            pr_sha256(rec.wav, total, hash);
-            if (radio_sign_url("POST", url, sizeof url, hash) < 0) {
-                ESP_LOGE(TAG, "Transcript of Turn %u: the signed URL doesn't fit", spurt);
-                atomic_store(&rec.uploading, false);
+        /* By reference, the answer is about this Radio's key and its list too (RFC 0004). */
+        pr_answer_kind kind = pr_answer(a.status, a.body, a.len);
+        if (kind == PR_ANS_CLOCK) {
+            /* RFC 0003, "Clocks": its Date set the clock; sign again and try once more. */
+            if (!rec_resend()) {
+                ESP_LOGW(TAG, "Transcript of Turn %u: 401 Clock, and the next Turn has the recording", spurt);
                 continue;
             }
-        } else {
-            n += (size_t)snprintf(url + n, sizeof url - n, "&channel=");
-            n += url_encode(url + n, sizeof url - n, rec.to.channel);
-            snprintf(url + n, sizeof url - n, "&who=%u&spurt=%u", who, spurt);
+            ESP_LOGW(TAG, "Transcript of Turn %u: 401 Clock, trying again by the service's clock", spurt);
+            rec_post(who, spurt, total, &a);
+            kind = pr_answer(a.status, a.body, a.len);
         }
-        const esp_http_client_config_t cfg = {
-            .url = url,
-            .method = HTTP_METHOD_POST,
-            .crt_bundle_attach = esp_crt_bundle_attach,
-            .timeout_ms = REC_TIMEOUT_MS,
-        };
-        esp_http_client_handle_t http = esp_http_client_init(&cfg);
-        if (!http) {
-            ESP_LOGE(TAG, "Transcript of Turn %u: no HTTP client", spurt);
-            atomic_store(&rec.uploading, false);
-            continue;
+        switch (kind) {
+        case PR_ANS_NOT_PAIRED: radio_nudge(PR_LEV_NOT_PAIRED); break;
+        case PR_ANS_REMOVED: radio_nudge(PR_LEV_REMOVED); break;
+        case PR_ANS_GONE: radio_nudge(PR_LEV_REF_GONE); break;
+        default: break; /* 409 Private, 413, 502: this Turn only */
         }
-        esp_http_client_set_header(http, "Content-Type", "audio/wav");
-        int64_t began = now_ms();
-        bool sent = esp_http_client_open(http, (int)total) == ESP_OK;
-        for (size_t done = 0; sent && done < total;) {
-            int wrote = esp_http_client_write(http, (const char *)rec.wav + done, (int)(total - done));
-            if (wrote <= 0) sent = false;
-            else done += (size_t)wrote;
-        }
-        atomic_store(&rec.uploading, false); /* the recording is free for the next Turn */
-
-        int status = sent && esp_http_client_fetch_headers(http) >= 0 ? esp_http_client_get_status_code(http) : -1;
-        if (status == 200) {
-            ESP_LOGI(TAG, "Transcript of Turn %u: sent %u bytes, answered in %d ms", spurt, (unsigned)total, (int)(now_ms() - began));
-        } else {
-            ESP_LOGW(TAG, "Transcript of Turn %u failed: %s %d (404 Channel gone, 409 Private, 413 too long, 502 transcription failed)", spurt,
-                     sent ? "HTTP" : "could not send, status", status);
-        }
-        esp_http_client_cleanup(http);
     }
 }
 
@@ -564,8 +633,8 @@ static void pong_missed(void) {
 
 /* The service refused the join before the upgrade (RFC 0004, "Joining by reference"). */
 static void refused(int status) {
-    ESP_LOGE(TAG, "the Channel service refused us: HTTP %d (401 token or signature, 403 not paired, 404 no such Channel "
-             "or archived, 409 Channel full, 410 this Radio was removed)", status);
+    ESP_LOGE(TAG, "the Channel service refused us: HTTP %d (400 bad reference or unsigned, 401 token, signature or "
+             "clock, 403 Not paired, 404 No such Channel or archived, 409 Channel full, 410 Removed)", status);
     if (!s.to.by_ref) return; /* by name, as before: keep trying */
     pr_link_event ev;
     switch (status) {
