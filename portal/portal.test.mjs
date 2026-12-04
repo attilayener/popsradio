@@ -4,6 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { portalApi, nameProblem, talkLink, inOrder, moved, deleteWarning, SIGNED_OUT } from "./portal.js";
+import { changeText, changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js";
 
 const ch = (ref, name, position, archived = false) => ({ ref, name, position, archived });
 
@@ -119,4 +120,62 @@ test("the delete confirm names the Channel and its Transcripts", () => {
   assert.match(w, /shed/);
   assert.match(w, /Transcripts/);
   assert.match(w, /can't be undone/i);
+});
+
+// The record of changes (#253), from GET /portal/api/changes (#252).
+const change = (action, name, more = {}) => ({ at: "2026-12-05T01:02:03.000Z", admin: "chris@example.com", action, ref: "a".repeat(32), name, ...more });
+
+test("changes asks for the newest `limit` changes and gives them back", async () => {
+  const list = [change("created", "kitchen")];
+  const f = fakeFetch({ body: { list } }, { body: { list: [] } });
+  const api = portalApi(f);
+  assert.deepEqual(await api.changes(20), list);
+  await api.changes(40);
+  assert.deepEqual(f.calls.map((c) => `${c.method} ${c.url}`), ["GET /portal/api/changes?limit=20", "GET /portal/api/changes?limit=40"]);
+});
+
+test("each change says what happened to which Channel, by name", () => {
+  assert.equal(changeText(change("created", "kitchen")), "created kitchen");
+  assert.equal(changeText(change("renamed", "hello-dave", { from: "dave" })), "renamed dave to hello-dave");
+  assert.equal(changeText(change("archived", "shed")), "archived shed");
+  assert.equal(changeText(change("brought back", "shed")), "brought back shed");
+  assert.equal(changeText(change("deleted", "shed")), "deleted shed");
+  assert.equal(changeText(change("reordered", null, { ref: null, order: ["garden", "family", "test"] })), "put the Channels in the order garden, family, test");
+  assert.equal(changeText(change("reordered", null, { ref: null })), "put the Channels in a new order");
+});
+
+test("the Channel names are marked out, so the page can set them as names", () => {
+  assert.deepEqual(changeParts(change("renamed", "hello-dave", { from: "dave" })), ["renamed ", { name: "dave" }, " to ", { name: "hello-dave" }]);
+  assert.deepEqual(changeParts(change("reordered", null, { ref: null, order: ["a", "b"] })), ["put the Channels in the order ", { name: "a" }, ", ", { name: "b" }]);
+});
+
+test("an action the page doesn't know yet is still shown, as the service words it", () => {
+  assert.equal(changeText(change("muted", "shed")), "muted shed");
+});
+
+test("who: the Admin's email; a script's service token; or a local test", () => {
+  assert.equal(adminText("chris@example.com"), "chris@example.com");
+  assert.equal(adminText("service:abc123.access"), "a script (abc123.access)");
+  assert.equal(adminText("local"), "a local test");
+});
+
+test("when: the local time, plainly, with Today and Yesterday", () => {
+  process.env.TZ = "Pacific/Auckland";
+  const now = new Date("2026-12-05T03:00:00Z"); // Sat 5 Dec, 4 pm in Auckland
+  assert.equal(whenText("2026-12-05T01:02:03Z", now), "Today, 2:02 pm");
+  assert.equal(whenText("2026-12-04T20:30:00Z", now), "Today, 9:30 am");
+  assert.equal(whenText("2026-12-04T10:00:00Z", now), "Yesterday, 11:00 pm");
+  assert.equal(whenText("2026-12-02T23:05:00Z", now), "Thu 3 Dec, 12:05 pm");
+  assert.equal(whenText("2025-12-31T11:00:00Z", now), "Thu 1 Jan, 12:00 am");
+  assert.equal(whenText("2025-06-01T00:00:00Z", now), "Sun 1 Jun 2025, 12:00 pm");
+  assert.equal(whenText("not a time", now), "not a time");
+});
+
+test("Show more: 20 more each time, up to 500, while a page came back full", () => {
+  assert.equal(CHANGES_FIRST, 20);
+  assert.equal(moreLimit(20, 20), 40);
+  assert.equal(moreLimit(40, 40), 60);
+  assert.equal(moreLimit(20, 13), null);
+  assert.equal(moreLimit(490, 490), 500);
+  assert.equal(moreLimit(500, 500), null);
 });
