@@ -1,16 +1,25 @@
-// The one Account's register of Channels (#203, spec #200, ADR 0001). Each Channel
-// has an opaque reference, which never changes; a Channel name, unique within the
-// Account, which an Admin can change; an order; and an archived flag.
+// An Account's register of Channels (#203, spec #200, ADR 0001). Each Channel has an
+// opaque reference, which never changes; a Channel name, unique within the Account,
+// which an Admin can change; an order; and an archived flag.
 //
-// It is one Durable Object, `Account` from the name "account", with a SQLite table.
-// Each row also names the Channel's Durable Object. For `family` and `test`, moved in
-// on first use, that is the object they have always had (made from their name), so
-// their kept Transcripts stay. A new Channel's object is made from its reference, so
-// a rename never moves its data.
+// Each Account has its own register (#334, ADR 0002): one Durable Object, keyed by the
+// Account's id, with SQLite tables. The directory (src/directory.ts) says which Account
+// a request is for; nothing here is shared between Accounts. The first Account's
+// register is the object today's one Account has always had, `Account` from the name
+// "account", so its Channels and record of changes stay where they are.
+//
+// Each Channel row also names the Channel's Durable Object. For today's `family`, `test`
+// and `puck-test`, moved into the first Account only, that is the object they have
+// always had (made from their name), so their kept Transcripts stay. A new Channel's
+// object is made from its reference, so a rename never moves its data, and no two
+// Accounts' Channels share one.
 //
 // It also keeps the record of Admins' changes (#252): one entry for each change an
 // Admin makes, written in the same call as the change, so a refused change writes
 // none. Deleting a Channel keeps its entries.
+//
+// It also holds the Account's region (spec #327, "Regions") and its Persons with their
+// roles; the directory only indexes them (#334).
 
 import { DurableObject } from "cloudflare:workers";
 
@@ -25,16 +34,28 @@ export interface ChannelEntry {
 export type Resolved = { object: string; ref: string } | "unknown" | "archived";
 
 /** What an Admin did to a Channel, as the record of changes says it. */
-export type Action = "created" | "renamed" | "reordered" | "archived" | "brought back" | "deleted";
+export type Action = "created" | "renamed" | "reordered" | "archived" | "brought back" | "deleted" | "moved in" | "added";
+
+/** A Person's role in the Account (CONTEXT.md): an Owner, an Admin, or none. */
+export type Role = "owner" | "admin" | "none";
+
+/** One of the Account's Persons: their email, or `service:<client id>` for an Access service token. */
+export interface PersonEntry {
+  who: string;
+  role: Role;
+}
 
 /**
  * One entry in the record of changes (#252). `ref` and `name` are the Channel's, its
  * name after the change; `from` is its name before a rename. A reorder is about every
  * Channel, so its `ref` and `name` are null and `order` gives their names in the new order.
+ * The Account's move into its own register (#334) is one `moved in` entry by `system`,
+ * with `ref` and `name` null. A Person added later from the service's config is one
+ * `added` entry by `system`, whose `name` is who was added.
  */
 export interface ChangeEntry {
   at: string; // ISO time
-  admin: string; // the Admin's email from Access, `service:<id>` for a service token, or `local`
+  admin: string; // the Admin's email from Access, `service:<id>` for a service token, `local`, or `system`
   action: Action;
   ref: string | null;
   name: string | null;
@@ -45,9 +66,9 @@ export interface ChangeEntry {
 /** Why an Admin's change was refused, or the Channel it made or changed. */
 export type Change = ChannelEntry | "taken" | "unknown" | "not archived" | "bad order" | "deleting";
 
-// Today's Channels, moved in with the objects that hold their Transcripts. A name
-// added here later is moved in when the register next starts, if it is still free.
-// `puck-test` is the Channel the puck joins (firmware's CONFIG_PR_CHANNEL).
+// Today's Channels, moved into the first Account only, with the objects that hold their
+// Transcripts (moveIn). `puck-test` is the Channel the puck joins (firmware's
+// CONFIG_PR_CHANNEL). Closed since #334: a Channel now is made by an Admin.
 const MOVED_IN = ["family", "test", "puck-test"];
 // The first version (#203) moved in these two and wrote one `moved-in` row for both.
 const FIRST_MOVE = ["family", "test"];
@@ -57,6 +78,12 @@ const FIRST_MOVE = ["family", "test"];
 const IN_USE = 0;
 const ARCHIVED = 1;
 const DELETING = 2;
+
+// The `moves` row that says the Account has moved into its own register (#334). A
+// Channel name can't hold a colon, so no Channel's row can be taken for it.
+const ACCOUNT_MOVED = "account:moved-in";
+// Who the record of changes names for what the service does by itself.
+const SYSTEM = "system";
 
 interface ChangeRow {
   at: number;
@@ -118,6 +145,36 @@ export class Account extends DurableObject<Env> {
       order_names TEXT)`);
     // Each name once only, so a deleted `family` stays deleted.
     this.sql.exec("CREATE TABLE IF NOT EXISTS moves (name TEXT PRIMARY KEY)");
+    // The Account's own settings (its region) and its Persons with their roles (#334).
+    this.sql.exec("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS people (who TEXT PRIMARY KEY, role TEXT NOT NULL)");
+  }
+
+  /**
+   * Moves today's one Account into its own register, as the first Account (#334): today's
+   * Channels if they aren't here yet, its region, its first Owners, and one `moved in`
+   * entry in the record of changes. The Channels it already has, their objects and its
+   * record so far stay as they are. Only the directory calls it, and only for the first
+   * Account: today's Channels' objects are its own, so no other Account may name them.
+   * Once only: true if this call moved it; false if it had moved already, and then it
+   * changes nothing.
+   */
+  moveIn(owners: string[], region: string): boolean {
+    if (this.sql.exec("SELECT 1 FROM moves WHERE name = ?", ACCOUNT_MOVED).toArray().length > 0) return false;
+    this.moveTodaysChannels();
+    this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('region', ?)", region);
+    for (const who of owners) this.sql.exec("INSERT OR IGNORE INTO people (who, role) VALUES (?, 'owner')", who.toLowerCase());
+    this.sql.exec("INSERT INTO moves (name) VALUES (?)", ACCOUNT_MOVED);
+    this.record(SYSTEM, "moved in", {});
+    return true;
+  }
+
+  /**
+   * Today's Channels, mapped to the objects they have always had (made from their names),
+   * each once only, so a deleted `family` stays deleted. Until #334 every register did
+   * this as it started, so on the deployed first Account they are all here already.
+   */
+  private moveTodaysChannels(): void {
     const moved = new Set(this.sql.exec<{ name: string }>("SELECT name FROM moves").toArray().map((r) => r.name));
     if (moved.has("moved-in")) FIRST_MOVE.forEach((name) => moved.add(name));
     for (const name of MOVED_IN.filter((n) => !moved.has(n))) {
@@ -128,6 +185,26 @@ export class Account extends DurableObject<Env> {
       }
       this.sql.exec("INSERT OR IGNORE INTO moves (name) VALUES (?)", name);
     }
+  }
+
+  /**
+   * Adds a Person with `role`, from the service's own config (#334): one `added` entry.
+   * A Person already in the Account keeps their role, and nothing is written.
+   */
+  addPerson(who: string, role: Role): boolean {
+    const added = this.sql.exec("INSERT OR IGNORE INTO people (who, role) VALUES (?, ?)", who.toLowerCase(), role).rowsWritten > 0;
+    if (added) this.record(SYSTEM, "added", { name: who.toLowerCase() });
+    return added;
+  }
+
+  /** The Account's region, one of Cloudflare's location hints; null before it moved in. */
+  region(): string | null {
+    return this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'region'").toArray()[0]?.value ?? null;
+  }
+
+  /** The Account's Persons and their roles. */
+  people(): PersonEntry[] {
+    return this.sql.exec<{ who: string; role: string }>("SELECT who, role FROM people ORDER BY who").toArray().map((r) => ({ who: r.who, role: r.role as Role }));
   }
 
   /** A Channel name, resolved within the Account. */
@@ -228,8 +305,8 @@ export class Account extends DurableObject<Env> {
       c.from ?? null,
       c.order ? JSON.stringify(c.order) : null,
     );
-    const what = c.order ? c.order.join(", ") : `${c.ref} ${c.from !== undefined ? `${c.from} -> ` : ""}${c.name}`;
-    console.log(`portal change: ${admin} ${action} ${what}`);
+    const what = c.order ? c.order.join(", ") : [c.ref, c.from !== undefined ? `${c.from} -> ${c.name}` : c.name].filter((x) => x !== undefined).join(" ");
+    console.log(`portal change: ${admin} ${action}${what ? ` ${what}` : ""}`);
   }
 
   private byName(name: string): Row | undefined {

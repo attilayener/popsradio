@@ -3,8 +3,10 @@
 //
 // The Portal reaches it at popsradio.chrisbarlow.nz/portal/api/channels, behind
 // Cloudflare Access, and the service checks Access's token on every request (#204),
-// through the identity seam (src/identity.ts): a Person or a Steward gets in. The
-// paths below are relative to that, or to /admin/channels.
+// through the identity seam (src/identity.ts): a Person or a Steward gets in, to the
+// Account the directory has them in (src/tenancy.ts, #334), and to no other. One in no
+// Account gets 404 `No such Account`, and the register isn't asked. The paths below are
+// relative to that, or to /admin/channels.
 //
 //   GET    /admin/channels              {"list": [Channel, …]} in order, archived ones included
 //   POST   /admin/channels              {"name"} → 201 Channel, last in the order; 409 if the name is taken
@@ -24,15 +26,19 @@
 // `service:<client id>` for an Access service token, or `local` for /admin/channels.
 //
 // TEMPORARY(hack day): /admin/channels, without Access, for local checks only. It's off
-// unless the ADMIN_PLACEHOLDER var is "on", and then it needs the test token, `?token=`. Turn
+// unless the ADMIN_PLACEHOLDER var is "on", and then it needs the test token, `?token=`,
+// and acts on the first Account, as the test token does everywhere (#334). Turn
 // it on only for `wrangler dev`: `--var ADMIN_PLACEHOLDER:on` (CI does), or a line in
 // .dev.vars. wrangler.jsonc never sets it, so the deployed service answers 404, as if
 // there were no admin API. (Under `wrangler dev` the request's host is the deployed
 // domain, so the host can't tell this laptop from production.)
 
-import type { Change } from "./account.ts";
-import { account, CHANNEL_RE } from "./params.ts";
+import type { Account, Change } from "./account.ts";
+import { CHANNEL_RE } from "./params.ts";
 import { hasTestToken, identify } from "./identity.ts";
+import { accountOf, registerOf } from "./tenancy.ts";
+
+type Register = DurableObjectStub<Account>;
 
 const json = (body: object | null, status = 200) =>
   new Response(body === null ? null : JSON.stringify(body), { status, headers: body === null ? {} : { "Content-Type": "application/json" } });
@@ -67,32 +73,37 @@ const goodName = (n: unknown): n is string => typeof n === "string" && CHANNEL_R
 /** /admin/channels and /admin/changes: the local-only way in, behind ADMIN_PLACEHOLDER and the test token. */
 export async function admin(request: Request, env: Env, url: URL): Promise<Response> {
   const on = (env as Env & { ADMIN_PLACEHOLDER?: string }).ADMIN_PLACEHOLDER === "on";
-  if (!on || !hasTestToken(await identify(request, env))) return new Response("Not found\n", { status: 404 });
-  if (url.pathname === "/admin/changes") return changes(request, env, url);
-  return channels(request, env, url.pathname.replace(/^\/admin\/channels/, ""), "local");
+  const who = on ? await identify(request, env) : null;
+  if (!who || !hasTestToken(who)) return new Response("Not found\n", { status: 404 });
+  const account = await accountOf(who, env);
+  if (account === null) return json({ error: "No such Account" }, 404);
+  const reg = registerOf(env, account);
+  if (url.pathname === "/admin/changes") return changes(request, reg, url);
+  return channels(request, env, reg, url.pathname.replace(/^\/admin\/channels/, ""), "local");
 }
 
 /** /portal/api/channels and /portal/api/changes: the Portal's way in, for Admins that Access let through. */
 export async function portalApi(request: Request, env: Env, url: URL): Promise<Response> {
   const who = await identify(request, env);
   if (who.kind !== "person" && who.kind !== "steward") return json({ error: "Sign in through the Portal" }, 401);
-  const by = who.who;
-  if (url.pathname === "/portal/api/changes") return changes(request, env, url);
-  return channels(request, env, url.pathname.replace(/^\/portal\/api\/channels/, ""), by);
+  const account = await accountOf(who, env);
+  if (account === null) return json({ error: "No such Account" }, 404);
+  const reg = registerOf(env, account);
+  if (url.pathname === "/portal/api/changes") return changes(request, reg, url);
+  return channels(request, env, reg, url.pathname.replace(/^\/portal\/api\/channels/, ""), who.who);
 }
 
 /** The record of changes, newest first: `limit` of them, 50 unless it says, 500 at most. */
-async function changes(request: Request, env: Env, url: URL): Promise<Response> {
+async function changes(request: Request, reg: Register, url: URL): Promise<Response> {
   if (request.method !== "GET") return json({ error: "Only GET" }, 405);
   const given = url.searchParams.get("limit");
   if (given !== null && !/^[1-9]\d{0,8}$/.test(given)) return json({ error: "limit is a whole number from 1" }, 400);
   const limit = given === null ? 50 : Math.min(Number(given), 500);
-  return json({ list: await account(env).changes(limit) });
+  return json({ list: await reg.changes(limit) });
 }
 
-/** The routes, given the path after .../channels, for the Admin `by`. */
-async function channels(request: Request, env: Env, path: string, by: string): Promise<Response> {
-  const reg = account(env);
+/** The routes on the Account `reg`, given the path after .../channels, for the Admin `by`. */
+async function channels(request: Request, env: Env, reg: Register, path: string, by: string): Promise<Response> {
   const method = request.method;
 
   if (path === "" && method === "GET") return json({ list: await reg.list() });

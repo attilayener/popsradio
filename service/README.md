@@ -143,9 +143,25 @@ What we learned on the first deploy:
   ```
   Check the line has an address before adding it. A command that comes back empty leaves a broken line behind.
 
+## Accounts and the directory (#334)
+
+Each Account has its own register, as spec #327 and ADR 0002 set out: one `Account` Durable Object, keyed by the Account's id, holding its Channels, its record of changes, its region and its Persons with their roles. A small service-wide **directory**, one `Directory` object (`src/directory.ts`), sits outside every Account: it says which Accounts a Person (by email, or `service:<client id>` for an Access service token) is in and with what role, and which Account a Radio key is in. It never holds Channels, Transcripts or a Radio's details. Invites, Stewards and Applications join it with their tickets; the Stewards stay the `STEWARDS` var for now.
+
+Every route asks the identity seam who is asking, then `accountOf` in `src/tenancy.ts` which Account that is, and uses only that Account's register:
+
+- a **Person** or **Steward**: the Account the directory has them in. In none: **404 `No such Account`**, and nothing is read or written. `TEMPORARY(#337)`: with several, the first they were added to, until the Portal can switch
+- a **Radio** by its key: the Account the directory has its key in; in none, 404. No key is in it until pairing (#206) writes it there
+- `TEMPORARY(hack day):` the **test token**: the first Account. So `/admin/*`, joining by name, `/transcribe` and `/transcripts` with the token work as before
+
+**Today's Account is the first Account.** Its id is the id of the object today's one Account has always had (`idFromName("account")`), so nothing is copied or moved: its Channels, their objects with their Transcripts, and its record of changes stay where they are. The first time the directory is asked anything after a deploy, it has that register move in, once only: `family`, `test` and `puck-test` if they aren't there yet (only the first Account gets them: they name today's objects), region `oc`, and its Owners from the `FIRST_ACCOUNT_OWNERS` var (Chris and Richard), with one `moved in` entry by `system` in its record of changes. A restart writes nothing more. An Owner added to `FIRST_ACCOUNT_OWNERS` later is added once, with one `added` entry; one removed from it later stays in the Account.
+
+**Scripts' Access service tokens** need to be in the Account too. Their client IDs stay out of the repo, so they go in an optional secret, `FIRST_ACCOUNT_SCRIPTS`, as `service:<client id>`s separated by spaces: `npx wrangler secret put FIRST_ACCOUNT_SCRIPTS`. Without it, a script's request is 404 `No such Account`. Set it any time: the next start adds each one once.
+
+`test/tenancy.test.mjs` runs the real Worker, directory and registers (on Node's SQLite) with Access tokens signed in the test: today's Account, built as the deployed service stores it, is reachable the same way before and after the move, and two Accounts' Persons and Radio keys reach only their own.
+
 ## The Account's Channels (#203)
 
-The service keeps a register of the one Account's Channels, as spec #200 and [ADR 0001](../docs/adr/0001-channel-identity-is-a-reference.md) set out. It is one Durable Object, `Account`, with a SQLite table. Each Channel has:
+The service keeps a register of each Account's Channels, as spec #200 and [ADR 0001](../docs/adr/0001-channel-identity-is-a-reference.md) set out. Each Channel has:
 
 - an opaque reference, 32 hex digits, which never changes
 - a Channel name, unique within the Account, archived Channels' names included
@@ -154,7 +170,7 @@ The service keeps a register of the one Account's Channels, as spec #200 and [AD
 
 **Joining by name.** `/channel/<name>/ws` looks the name up in the register. An unknown name is **400 `No such Channel`**, and an archived one is **400 `The Channel is archived`**. The spec already answers 400 for a bad channel, so this needs no wire change. The register checks the name after the token, name, WebSocket and subprotocol checks, so those answers are as before. `/transcribe` and `/transcripts` look the name up the same way, and answer 400 with the same errors. A Radio can no longer make a Channel by naming it: an Admin creates it.
 
-**`family` and `test` moved in.** The register adds them the first time it starts, in that order, mapped to the Durable Objects they always had (made from their names). So their kept Transcripts stay, and Radios join them as before. A Channel created later is held in an object made from its reference, so renaming it moves nothing.
+**`family`, `test` and `puck-test` moved in**, into the first Account only (see above), mapped to the Durable Objects they always had (made from their names). So their kept Transcripts stay, and Radios join them as before. A Channel created later is held in an object made from its reference, so renaming it moves nothing.
 
 **The admin API** is Pop's Radio's own, not Overline. Every answer is JSON:
 
@@ -178,7 +194,7 @@ A Channel is `{"ref", "name", "position", "archived"}`. A name follows the join 
 Every route asks one function, `identify` in `src/identity.ts`, who sent the request, and gets exactly one of:
 
 - a **Person**: Access's token checked out; their email, or `service:<client id>` for a service token
-- a **Steward**: a Person on the `STEWARDS` list, a plain var in `wrangler.jsonc` of emails or `service:<client id>`s, separated by commas or spaces. Empty by default; set by hand
+- a **Steward**: a Person on the `STEWARDS` list, a plain var in `wrangler.jsonc` of emails or `service:<client id>`s, separated by commas or spaces. Chris and Richard, the first Stewards (#334)
 - a **Radio**: by its key, from a request signed as RFC 0003 says, checked by the Account's pairing. Main has no pairing yet (`TEMPORARY(#206, #207)`), so every signed request is nobody, 403 `not paired`. `TEMPORARY(hack day):` the shared test token is a Radio with no key of its own
 - **nobody**
 
@@ -200,8 +216,8 @@ curl -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret:
 A Change is `{"at", "admin", "action", "ref", "name"}`, and sometimes `from` or `order`:
 
 - `at`: when, as an ISO time (`2026-12-05T01:02:03.456Z`)
-- `admin`: who. The email from Access's token; `service:<client id>` for an Access service token, which has no email; or `local` for `/admin/channels`
-- `action`: `created`, `renamed`, `reordered`, `archived`, `brought back` or `deleted`
+- `admin`: who. The email from Access's token; `service:<client id>` for an Access service token, which has no email; `local` for `/admin/channels`; or `system` for what the service does itself (#334)
+- `action`: `created`, `renamed`, `reordered`, `archived`, `brought back` or `deleted`; and, by `system`, `moved in` (once, when today's Account moved into its own register; `ref` and `name` null) or `added` (an Owner added from `FIRST_ACCOUNT_OWNERS` or `FIRST_ACCOUNT_SCRIPTS`; `name` is who)
 - `ref` and `name`: the Channel, by its reference and its name after the change (on `deleted`, its name when it was deleted)
 - `from`: on `renamed` only, its name before
 - `order`: on `reordered` only, every Channel's name in the new order. A reorder is one entry about every Channel, so its `ref` and `name` are `null`

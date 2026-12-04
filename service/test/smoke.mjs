@@ -74,6 +74,14 @@ async function logHas(text, ms = 3000) {
 
 console.log(`Channel service checks against ${BASE}\n`);
 
+// Today's Account moves into its own register as the first Account (#334) on the
+// service's first request after the deploy. On a fresh `wrangler dev` (as in CI) this
+// Radio's join is that request: it joins a moved-in Channel by name with the test token,
+// and stays on through the run, which checks near the end that it still works.
+console.log("A Radio on today's Channel, across the move (#334)");
+const mover = radio("puck-test", `Mover-${RUN}`);
+check((await mover.opened) && !!(await mover.waitFor((m) => m.t === "joined")), "a Radio joins puck-test by name with the test token");
+
 // The Account's register (#203): a Channel must exist before a Radio can join it by
 // name, so this run's fresh Channels are made first, through the admin API. That API
 // answers only on this laptop until #4, so these checks run against `wrangler dev`.
@@ -427,8 +435,14 @@ await adminApi(`/${anew.ref}`, "DELETE");
 console.log("\nThe record of Admins' changes (#252)");
 const changes = (q = "", token = TOKEN) => fetch(`${BASE}/admin/changes?token=${encodeURIComponent(token ?? "")}${q}`);
 const record = await changes("&limit=500").then((r) => (r.status === 200 ? r.json() : { status: r.status }));
-const entries = record.list ?? [];
+// The move (#334) is the service's own entry, by system; every other here is by local.
+const allEntries = record.list ?? [];
+const entries = allEntries.filter((e) => e.admin !== "system");
 check(entries.length > 0 && entries.every((e) => e.admin === "local"), `GET /admin/changes lists the changes, each by the Admin local (${entries.length})`);
+const movedIn = allEntries.filter((e) => e.action === "moved in");
+// A long-lived local service may have pushed it out of the newest 500; a fresh one can't have.
+const moveShown = movedIn.length === 1 ? movedIn[0].admin === "system" && movedIn[0].ref === null : movedIn.length === 0 && allEntries.length === 500;
+check(moveShown, `the move of today's Account is one entry, by system (${movedIn.length})`);
 check(entries.every((e, i) => typeof e.at === "string" && !isNaN(Date.parse(e.at)) && (i === 0 || Date.parse(e.at) <= Date.parse(entries[i - 1].at))), "newest first, each at an ISO time");
 const told = (e) => [e.action, e.name, e.from].filter((x) => x !== undefined).join(" ");
 const ofK = entries.filter((e) => e.ref === k.ref).reverse().map(told);
@@ -446,7 +460,7 @@ check(entries.filter((e) => e.action === "created" && e.name === kitchen).length
 const two = await changes("&limit=2").then((r) => r.json());
 check(two.list?.length === 2 && two.list.map(told).join(", ") === `deleted ${pantry}, archived ${pantry}`, "limit=2 gives the newest two");
 const byDefault = await changes().then((r) => r.json());
-check(byDefault.list?.length === Math.min(50, entries.length), `with no limit, the newest 50 at most (${byDefault.list?.length})`);
+check(byDefault.list?.length === Math.min(50, allEntries.length), `with no limit, the newest 50 at most (${byDefault.list?.length})`);
 const badLimit = await Promise.all(["&limit=0", "&limit=abc", "&limit=-1", "&limit=1.5"].map((q) => changes(q).then((r) => r.status)));
 check(badLimit.every((s) => s === 400), `a bad limit is 400 (${badLimit.join(", ")})`);
 check((await changes("&limit=501")).status === 200, "a limit over 500 gives 500 at most");
@@ -454,6 +468,16 @@ check((await changes("", "wrong")).status === 404, "/admin/changes with a wrong 
 check((await fetch(`${BASE}/portal/api/changes`)).status === 401, "GET /portal/api/changes without an Access token is 401");
 const loggedChange = await logHas(`portal change: local renamed ${k.ref} ${kitchen} -> ${pantry}`);
 if (loggedChange !== null) check(loggedChange, "the Worker logs each change");
+
+console.log("\nThe Radio that joined at the start, after the move (#334)");
+const moverJoined = mover.got.find((m) => m.t === "joined");
+check(mover.ws.readyState === 1, "it is still on puck-test");
+const moverSaid = await transcribe(`channel=puck-test&who=${moverJoined?.you}&spurt=1`);
+check(moverSaid.status === 200, `its Turn is transcribed (${moverSaid.status})`);
+check(!!(await mover.waitFor((m) => m.t === "transcript" && m.spurt === 1)), "and it gets the Transcript on puck-test");
+const moverKept = await older(`channel=puck-test&before=${Number.MAX_SAFE_INTEGER}`).then((r) => r.json());
+check(!!moverKept.list?.some((e) => e.name === `Mover-${RUN}` && e.spurt === 1), "puck-test keeps it, as it always has");
+await mover.close();
 
 console.log(`\nA Member that goes silent (no pings, no close; dropped after ${STALE_MS / 1000} s)`);
 check(ghostOpened && ghostJoined?.you === 2, "Ghost joins as 2, after Watcher");
