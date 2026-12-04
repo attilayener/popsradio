@@ -1,0 +1,175 @@
+{
+  "model": "@cf/openai/whisper-large-v3-turbo",
+  "asks": {
+    "plain": {},
+    "vad": {
+      "vad_filter": true
+    },
+    "en": {
+      "language": "en"
+    },
+    "vad_en": {
+      "vad_filter": true,
+      "language": "en"
+    }
+  },
+  "at": "2026-12-04T01:00:57.830Z",
+  "answers": {
+    "plain": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 0.99072265625,
+        "duration": 1.368,
+        "duration_after_vad": 1.368
+      },
+      "text": "Hello.",
+      "word_count": 1,
+      "segments": [
+        {
+          "start": 0,
+          "end": 0.82,
+          "text": " Hello.",
+          "temperature": 0,
+          "avg_logprob": -0.75,
+          "compression_ratio": 0.42857142857142855,
+          "no_speech_prob": 0,
+          "words": [
+            {
+              "word": " Hello.",
+              "start": 0,
+              "end": 0.82
+            }
+          ],
+          "word_count": 1
+        }
+      ],
+      "vtt": "WEBVTT\n\n00:00.000 --> 00:00.820\n Hello.\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 1.0631694196512
+      }
+    },
+    "vad": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 0.98974609375,
+        "duration": 1.368,
+        "duration_after_vad": 1.096
+      },
+      "text": "Hello.",
+      "word_count": 1,
+      "segments": [
+        {
+          "start": 0.27,
+          "end": 0.79,
+          "text": " Hello.",
+          "temperature": 0,
+          "avg_logprob": -0.740234375,
+          "compression_ratio": 0.42857142857142855,
+          "no_speech_prob": 0,
+          "words": [
+            {
+              "word": " Hello.",
+              "start": 0.27,
+              "end": 0.79
+            }
+          ],
+          "word_count": 1
+        }
+      ],
+      "vtt": "WEBVTT\n\n00:00.270 --> 00:00.790\n Hello.\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 1.0631694196512
+      }
+    },
+    "en": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 1,
+        "duration": 1.368,
+        "duration_after_vad": 1.368
+      },
+      "text": "Hello.",
+      "word_count": 1,
+      "segments": [
+        {
+          "start": 0,
+          "end": 0.82,
+          "text": " Hello.",
+          "temperature": 0,
+          "avg_logprob": -0.75,
+          "compression_ratio": 0.42857142857142855,
+          "no_speech_prob": 0,
+          "words": [
+            {
+              "word": " Hello.",
+              "start": 0,
+              "end": 0.82
+            }
+          ],
+          "word_count": 1
+        }
+      ],
+      "vtt": "WEBVTT\n\n00:00.000 --> 00:00.820\n Hello.\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 1.0631694196512
+      }
+    },
+    "vad_en": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 1,
+        "duration": 1.368,
+        "duration_after_vad": 1.096
+      },
+      "text": "Hello.",
+      "word_count": 1,
+      "segments": [
+        {
+          "start": 0.27,
+          "end": 0.79,
+          "text": " Hello.",
+          "temperature": 0,
+          "avg_logprob": -0.740234375,
+          "compression_ratio": 0.42857142857142855,
+          "no_speech_prob": 0,
+          "words": [
+            {
+              "word": " Hello.",
+              "start": 0.27,
+              "end": 0.79
+            }
+          ],
+          "word_count": 1
+        }
+      ],
+      "vtt": "WEBVTT\n\n00:00.270 --> 00:00.790\n Hello.\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 1.0631694196512
+      }
+    }
+  }
+}
