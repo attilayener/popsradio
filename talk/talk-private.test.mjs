@@ -1,8 +1,8 @@
 // The Channel's Transcribe / Private mode on the browser Radio (docs/protocol.md, "Private").
-//   node --test talk-private.test.mjs
+//   node --test talk/talk-private.test.mjs
 // With BASE set, it also checks two Radios against a local Channel service:
 //   cd service && npx wrangler dev --local --port 8790 --var "FAKE_TRANSCRIPT:Dinner's at six"
-//   BASE=http://127.0.0.1:8790 node --test talk-private.test.mjs
+//   BASE=http://127.0.0.1:8790 node --test talk/talk-private.test.mjs
 // The token comes from $TOKEN, or TEST_TOKEN in service/.dev.vars.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
@@ -11,7 +11,7 @@ import { Radio, silentSource } from "./talk-radio.js";
 import { sendTurn } from "./talk-transcript.js";
 import { PCM_BYTES } from "./talk-wire.js";
 import { privateChip } from "./talk-private.js";
-import { makeChannel } from "./service/test/radio.mjs";
+import { makeChannel } from "../service/test/radio.mjs";
 
 class FakeWS {
   static last = null;
@@ -162,7 +162,7 @@ const BASE = process.env.BASE;
 const skip = !BASE && "set BASE=<local Channel service> for the two-Radio checks";
 const token = () =>
   process.env.TOKEN ??
-  readFileSync(new URL("./service/.dev.vars", import.meta.url), "utf8").match(/^TEST_TOKEN=(.*)$/m)?.[1];
+  readFileSync(new URL("../service/.dev.vars", import.meta.url), "utf8").match(/^TEST_TOKEN=(.*)$/m)?.[1];
 const CH = `private-${Math.random().toString(36).slice(2, 8)}`;
 // #203: a Channel must exist before a Radio joins it. Made through the admin API (on under wrangler dev with ADMIN_PLACEHOLDER).
 // Throws, failing the file with the reason, if the admin API refuses.

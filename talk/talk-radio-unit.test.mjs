@@ -1,5 +1,5 @@
 // The browser Radio against a fake WebSocket: each answer to floor and end must reach
-// the Turn it answers. Run: node --test talk-radio-unit.test.mjs
+// the Turn it answers. Run: node --test talk/talk-radio-unit.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Radio, STATES } from "./talk-radio.js";

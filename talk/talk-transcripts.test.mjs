@@ -2,19 +2,19 @@
 // Radio comes back as a `transcript` to both, sent by the Talker as the page does.
 // Needs the Channel service running with its local stand-in for Whisper (see
 // service/README.md), as `wrangler dev --local` has no Workers AI:
-//   BASE=http://127.0.0.1:8793 TOKEN=… node --test talk-transcripts.test.mjs
+//   BASE=http://127.0.0.1:8793 TOKEN=… node --test talk/talk-transcripts.test.mjs
 // The token comes from $TOKEN, or TEST_TOKEN in service/.dev.vars.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Radio, STATES, silentSource } from "./talk-radio.js";
 import { sendTurn } from "./talk-transcript.js";
-import { makeChannel } from "./service/test/radio.mjs";
+import { makeChannel } from "../service/test/radio.mjs";
 
 const BASE = process.env.BASE ?? "http://127.0.0.1:8793";
 const TOKEN =
   process.env.TOKEN ??
-  (() => { try { return readFileSync(new URL("./service/.dev.vars", import.meta.url), "utf8").match(/^TEST_TOKEN=(.*)$/m)?.[1]; } catch {} })();
+  (() => { try { return readFileSync(new URL("../service/.dev.vars", import.meta.url), "utf8").match(/^TEST_TOKEN=(.*)$/m)?.[1]; } catch {} })();
 const CH = `words-${Math.random().toString(36).slice(2, 8)}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const reachable = await fetch(BASE).then(() => true, () => false);

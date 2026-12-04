@@ -1,6 +1,6 @@
 // Transcript history on the browser Radio (#121; docs/protocol.md, "Transcripts"):
 // the list a Radio gets coming on the Channel, the older ones it scrolls back for,
-// and the time each shows.   node --test talk-history.test.mjs
+// and the time each shows.   node --test talk/talk-history.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mergeLines, timeOf } from "./talk-log.js";

@@ -1,4 +1,4 @@
-// Tests for the browser Radio's capture framing (talk-framer.js). Run: node --test talk-framer.test.mjs
+// Tests for the browser Radio's capture framing (talk-framer.js). Run: node --test talk/talk-framer.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Framer } from "./talk-framer.js";

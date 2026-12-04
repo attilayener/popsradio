@@ -1,18 +1,18 @@
 // The browser Radio's connection, checked as a Member of a real Channel (seam 1).
 // Needs the Channel service running:
 //   cd service && npx wrangler dev --port 8788       (in another terminal)
-//   BASE=http://127.0.0.1:8788 node --test talk-radio.test.mjs
+//   BASE=http://127.0.0.1:8788 node --test talk/talk-radio.test.mjs
 // The token comes from $TOKEN, or TEST_TOKEN in service/.dev.vars.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Radio, STATES, silentSource } from "./talk-radio.js";
-import { makeChannel } from "./service/test/radio.mjs";
+import { makeChannel } from "../service/test/radio.mjs";
 
 const BASE = process.env.BASE ?? "http://127.0.0.1:8788";
 const TOKEN =
   process.env.TOKEN ??
-  readFileSync(new URL("./service/.dev.vars", import.meta.url), "utf8").match(/^TEST_TOKEN=(.*)$/m)?.[1];
+  readFileSync(new URL("../service/.dev.vars", import.meta.url), "utf8").match(/^TEST_TOKEN=(.*)$/m)?.[1];
 const CH = `talk-${Math.random().toString(36).slice(2, 8)}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const reachable = await fetch(BASE).then(() => true, () => false);

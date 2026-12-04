@@ -1,4 +1,4 @@
-// Tests for the browser Radio's Transcript log (talk-log.js). Run: node --test talk-log.test.mjs
+// Tests for the browser Radio's Transcript log (talk-log.js). Run: node --test talk/talk-log.test.mjs
 // The list itself and its times are checked in talk-history.test.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";

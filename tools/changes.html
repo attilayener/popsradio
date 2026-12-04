@@ -127,10 +127,10 @@ const imagesIn = body => [...(body || '').matchAll(/!\[[^\]]*\]\((https:\/\/[^)\
 /** The pages a change's files can alter the look of: an .html file itself, or the page a stylesheet or script belongs to. */
 function pagesFor(files) {
   const html = files.filter(f => /\.html$/.test(f));
-  const viaAsset = files.filter(f => /^[^/]+\.(css|js)$/.test(f)).map(f => f.startsWith('site.') ? 'index.html' : f.replace(/[-.].*$/, '') + '.html'); // talk-player.js belongs to talk.html
+  const viaAsset = files.filter(f => /^(talk\/)?[^/]+\.(css|js)$/.test(f)).map(f => f.startsWith('site.') ? 'index.html' : f.replace(/^talk\//, '').replace(/[-.].*$/, '') + '.html'); // talk-player.js, and talk/talk-player.js since #250, belong to talk.html
   return [...new Set([...html, ...viaAsset])];
 }
-console.assert(pagesFor(['talk-player.js', 'talk.css', 'service/src/x.ts']).join() === 'talk.html' && pagesFor(['site.css'])[0] === 'index.html' && pagesFor(['tools/soundboard.html'])[0] === 'tools/soundboard.html', 'pages a change touches');
+console.assert(pagesFor(['talk-player.js', 'talk.css', 'service/src/x.ts']).join() === 'talk.html' && pagesFor(['talk/talk-player.js', 'talk/talk.css']).join() === 'talk.html' && pagesFor(['site.css'])[0] === 'index.html' && pagesFor(['tools/soundboard.html'])[0] === 'tools/soundboard.html', 'pages a change touches');
 console.assert(areaOf({ title: 'Wheel changes Channel', body: 'Closes #57' }, new Map([[57, ['lane:r1']]])) === 'R1 app', 'area from the closed issue');
 console.assert(areaOf({ title: 'Playout buffer: play heard Frames', body: '' }, new Map()) === 'ESP32 and C core', 'area from the title');
 console.assert(imagesIn('x ![a](https://e.x/1.png) <img src="https://e.x/2.png">').length === 2, 'images in a body');

@@ -1,4 +1,4 @@
-// Tests for the browser Radio's playback timing (talk-playout.js). Run: node --test talk-playout.test.mjs
+// Tests for the browser Radio's playback timing (talk-playout.js). Run: node --test talk/talk-playout.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Playout, pcm16ToFloat } from "./talk-playout.js";
