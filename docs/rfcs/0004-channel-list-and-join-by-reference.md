@@ -1,6 +1,6 @@
 # RFC 0004: The Channel list and joining by reference
 
-Status: accepted
+Status: accepted; folded into the spec by #283
 Issue: #202
 Authors: Chris Barlow, Richard Fortune (drafted by Chris's agent)
 
