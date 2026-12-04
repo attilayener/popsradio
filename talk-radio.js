@@ -279,14 +279,14 @@ export class Radio {
             // The service ended the Turn we're holding (silence, limit).
             t.ended();
             this.#stopSource();
-            if (this.buttonDown) this.note = `Your turn ended (${m.reason}). Let go and press again`;
+            if (this.buttonDown) this.note = endNote(null, m.reason, { yours: true });
           } else {
             t?.ended(); // the end of a Turn we'd already let go of
           }
           if (t?.sent.length && !this.private && !t.wasPrivate) this.onSent?.({ who: this.you, spurt: t.spurt, frames: t.sent });
           this.#pump();
         } else {
-          this.note = `${this.members.get(m.who) ?? "Turn"} ended (${m.reason})`;
+          this.note = endNote(this.members.get(m.who), m.reason);
           this.sink?.end?.(m.who);
         }
         if (this.talker === m.who) this.talker = null;
@@ -382,6 +382,24 @@ export class Radio {
  * Turn stays alive (the service ends a Turn after 1.5 s without Frames). The
  * skeleton's source until the microphone arrives.
  */
+// Why the service ended a Turn (the end message's reason), in words for the note.
+const WHY = { silence: "1.5 s of quiet", limit: "60 s is the most" };
+
+/**
+ * The note when a Turn ends: "R1 B finished" for a let-go, "R1 B's Turn ended: 1.5 s of
+ * quiet" when the service ended it, "R1 B dropped off" when the Talker's connection
+ * closed. With { yours: true }, our own Turn the service ended while we still held it.
+ */
+export function endNote(name, reason, { yours = false } = {}) {
+  const why = WHY[reason];
+  if (yours) return `Your Turn ended${why ? `: ${why}` : ""}. Let go and press again`;
+  const who = name ?? "Turn";
+  if (name == null && reason === "end") return "Turn finished";
+  if (reason === "end") return `${who} finished`;
+  if (reason === "left") return `${who} dropped off`;
+  return `${who}'s Turn ended${why ? `: ${why}` : ""}`;
+}
+
 export function silentSource({ now = () => performance.now(), pcmBytes = 640 } = {}) {
   let timer = null;
   let next = 0;

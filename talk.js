@@ -124,12 +124,12 @@ function drawLog() {
 }
 setInterval(() => { if (log.length && !$("radio").hidden) drawLog(); }, 60_000); // "7:51" turns into "Yesterday 7:51"
 
-// Private (#125): the Channel's mode is on the Private control (#136) and the steady PRIVATE marker.
+// Private (#125): the Channel's mode is on the Private control (#136), filled when Private.
 // A flip, anyone's, shows who did it for 5 s and plays two notes.
 let flipTimer = 0;
 
 function showMode() {
-  $("mode").hidden = $("private-mark").hidden && !$("flip").textContent;
+  $("mode").hidden = !$("flip").textContent;
 }
 
 function flipped({ on, name }) {
@@ -226,7 +226,6 @@ function render(v) {
   $("private").title = chip.label; // a hint; the name is the words shown, as the R1 reads them
   $("private-text").textContent = chip.text;
   $("private").disabled = !v.you; // off the Channel, a flip would go nowhere
-  $("private-mark").hidden = !v.private;
   $("radio").classList.toggle("private", v.private);
   showMode();
   const ul = $("members");
