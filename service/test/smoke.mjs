@@ -653,6 +653,9 @@ check(removedJoin.status === 410, `joining again by reference: 410 (${removedJoi
 check((await changes("&limit=1").then((r) => r.json())).list[0]?.action === "removed Radio", "and one removed Radio entry");
 for (const r of [kitchenR1, byName]) await r.close();
 check((await fetch(`${BASE}/portal/api/radios`)).status === 401, "GET /portal/api/radios without an Access token is 401");
+// My Channels and signing a Radio out (#339) are a Person's own, behind Access.
+check((await fetch(`${BASE}/portal/api/me`)).status === 401, "GET /portal/api/me without an Access token is 401");
+check((await fetch(`${BASE}/portal/api/me/radios/${"0".repeat(32)}`, { method: "DELETE" })).status === 401, "DELETE /portal/api/me/radios/<ref> without an Access token is 401");
 
 console.log(`\nA Member that goes silent (no pings, no close; dropped after ${STALE_MS / 1000} s)`);
 check(ghostOpened && ghostJoined?.you === 2, "Ghost joins as 2, after Watcher");
