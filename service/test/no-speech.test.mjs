@@ -107,6 +107,14 @@ test("a loud click that the filter empties isn't asked again: too little of it i
   assert.deepEqual(r.asks.map((a) => !!a.vad_filter), [true]);
 });
 
+test("a WAV with a rate of 0 is still answered, not measured", async () => {
+  const zero = fixture("tts-ok");
+  new DataView(zero.buffer, zero.byteOffset).setUint32(24, 0, true);
+  const r = await post(zero, { answer: () => ({ text: "" }) });
+  assert.equal(r.status, 200);
+  assert.equal(r.text, "");
+});
+
 test("the model's answer is trimmed, and only white space counts as empty", async () => {
   const words = await post(fixture("tts-ok"), { answer: () => ({ text: "  Okay.  " }) });
   assert.equal(words.text, "Okay.");

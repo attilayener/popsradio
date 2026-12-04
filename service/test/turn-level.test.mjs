@@ -31,6 +31,12 @@ test("readWav finds the data chunk after other chunks, as some encoders write a 
   assert.deepEqual([...readWav(bytes).samples], [7, 8]);
 });
 
+test("readWav refuses a rate too low to measure, such as 0", () => {
+  const zero = wav(Int16Array.from([1, 2]));
+  new DataView(zero.buffer).setUint32(24, 0, true);
+  assert.throws(() => readWav(zero), /rate/);
+});
+
 test("readWav refuses what isn't a 16-bit mono PCM WAV", () => {
   assert.throws(() => readWav(new Uint8Array(44)), /not a WAV/i);
   const stereo = wav(Int16Array.from([1, 2]));
