@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 /**
- * One connection to one Channel, protocol v0.1 (docs/protocol.md).
+ * One connection to one Channel, Overline v1 (docs/protocol.md).
  *
  * It has no audio code. The Talker's audio comes from [source], and heard audio goes
  * to [sink] (the audio seam, AudioSeam.kt). [Events] callbacks run on the main thread;
