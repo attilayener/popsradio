@@ -10,6 +10,7 @@ import { chooseAccount, switcherOptions, roleText, canManage, noRoleNote } from 
 import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning, inviteFromUrl, withoutInvite, acceptedText, roleSetText } from "./portal.js";
 import { asCode, codeProblem, radioNameProblem, agoText, foundText, tickedInOrder, radioChannelsText, removeWarning, CODE_ALPHABET } from "./portal.js";
 import { hasChannel, notMembers, membersText, channelsEditorNote } from "./portal.js";
+import { mayRemove, removePersonWarning, signOutWarning, myAccounts, myChannelsNote, myRadiosNote } from "./portal.js";
 
 const ch = (ref, name, position, archived = false) => ({ ref, name, position, archived });
 
@@ -514,4 +515,70 @@ test("each change to a Radio says what happened to which Radio, with its Channel
   assert.deepEqual(changeParts(radio("changed Radio Channels", "Kitchen R1", { order: ["garage"] })), ["put Radio ", { radio: "Kitchen R1" }, " on ", { name: "garage" }]);
   // A Channel's rename is still a Channel's.
   assert.equal(changeText(change("renamed", "hello-dave", { from: "dave" })), "renamed dave to hello-dave");
+});
+
+// Removing a Person, and My Channels (#339).
+
+test("removing a Person, My Channels and signing a Radio out go to their routes", async () => {
+  const ref = "d".repeat(32);
+  const me = { who: "pat@x.nz", role: "none", channels: [], radios: [] };
+  const f = fakeFetch({ status: 204 }, { body: me }, { status: 204 });
+  const api = portalApi(f, () => "acct");
+  assert.equal(await api.removePerson("Nan+1@x.nz"), null);
+  assert.deepEqual(await api.me(), me);
+  assert.equal(await api.signOut(ref), null);
+  assert.deepEqual(f.calls, [
+    { url: "/portal/api/people/Nan%2B1%40x.nz", method: "DELETE", body: undefined, account: "acct" },
+    { url: "/portal/api/me", method: "GET", body: undefined, account: "acct" },
+    { url: `/portal/api/me/radios/${ref}`, method: "DELETE", body: undefined, account: "acct" },
+  ]);
+});
+
+test("who you may remove: an Owner anyone else, an Admin plain Persons only, a plain Person no one; never yourself here", () => {
+  const p = (who, role) => ({ who, role, channels: [] });
+  const me = "me@x.nz";
+  assert.equal(mayRemove("owner", p("o2@x.nz", "owner"), me), true);
+  assert.equal(mayRemove("owner", p("a@x.nz", "admin"), me), true);
+  assert.equal(mayRemove("owner", p("n@x.nz", "none"), me), true);
+  assert.equal(mayRemove("admin", p("a@x.nz", "admin"), me), false);
+  assert.equal(mayRemove("admin", p("o@x.nz", "owner"), me), false);
+  assert.equal(mayRemove("admin", p("n@x.nz", "none"), me), true);
+  assert.equal(mayRemove("none", p("n@x.nz", "none"), me), false);
+  assert.equal(mayRemove("owner", p(me, "owner"), me), false, "leaving isn't removing");
+});
+
+test("the remove and sign-out confirms say what goes, and what stays", () => {
+  assert.equal(
+    removePersonWarning("nan@x.nz"),
+    "Remove nan@x.nz from the Account? Their Radios in this Account are removed too and go back to their pairing screen. Their Radios in other Accounts carry on.",
+  );
+  assert.equal(
+    signOutWarning("Pat's R1"),
+    "Sign out Pat's R1? It comes off every Channel and goes back to its pairing screen. To use it again, pair it again with a new code.",
+  );
+});
+
+test("My Channels: your Accounts with your role in each, the one open marked", () => {
+  const list = [{ account: "a", name: "Family", role: "none" }, { account: "b", name: null, role: "admin" }];
+  assert.deepEqual(myAccounts(list, "b"), [
+    { account: "a", label: "Family", role: "No role", open: false },
+    { account: "b", label: "Account 2", role: "Admin", open: true },
+  ]);
+});
+
+test("My Channels says so when you have no Channels or no Radios in the Account", () => {
+  assert.equal(myChannelsNote([]), "You have no Channels in this Account yet. Its Owners and Admins can give you some.");
+  assert.equal(myChannelsNote([{ ref: "r", name: "kitchen" }]), "");
+  assert.equal(myRadiosNote([]), "No Radios of yours in this Account.");
+  assert.equal(myRadiosNote([{ name: "Pat's R1" }]), "");
+});
+
+test("removing a Person, their Radios going with them, and signing out are worded in Recent changes", () => {
+  const e = (action, name, more = {}) => ({ at: "2026-12-05T01:00:00.000Z", admin: "ada@x.nz", action, ref: null, name, ...more });
+  assert.equal(changeText(e("removed", "nan@x.nz", { role: "none" })), "removed nan@x.nz from the Account");
+  assert.equal(changeText(e("removed", "al@x.nz", { role: "admin" })), "removed al@x.nz, an Admin, from the Account");
+  assert.deepEqual(changeParts(e("removed", "nan@x.nz", { role: "none" })), ["removed ", { person: "nan@x.nz" }, " from the Account"]);
+  assert.equal(changeText(e("removed Radio", "Pat's R1", { person: "pat@x.nz" })), "removed Radio Pat's R1, pat@x.nz's");
+  assert.deepEqual(changeParts(e("removed Radio", "Pat's R1", { person: "pat@x.nz" })), ["removed Radio ", { radio: "Pat's R1" }, ", ", { person: "pat@x.nz" }, "'s"]);
+  assert.equal(changeText(e("signed out Radio", "Pat's R1", { person: "pat@x.nz" })), "signed out Radio Pat's R1");
 });

@@ -1,13 +1,14 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=people-radios";
-import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=people-radios";
-import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=people-radios";
-import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=people-radios";
-import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=people-radios";
-import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=people-radios";
-import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=people-radios";
-import { inviteFromUrl, withoutInvite, acceptedText, roleSetText } from "./portal.js?v=people-radios";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=339-mine";
+import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=339-mine";
+import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=339-mine";
+import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=339-mine";
+import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=339-mine";
+import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=339-mine";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=339-mine";
+import { inviteFromUrl, withoutInvite, acceptedText, roleSetText } from "./portal.js?v=339-mine";
+import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=339-mine";
 
 let accounts = []; // the Person's Accounts, with their role in each (#337)
 let current = null; // the chosen Account's id, which every call names
@@ -299,7 +300,13 @@ function personItem(p) {
   } else {
     head.append(roleBadge(p.role));
   }
-  return el("li", {}, head, el("div", { className: "small muted", textContent: channelsText(p.role, p.channels ?? [], channels) }));
+  const li = el("li", {}, head, el("div", { className: "small muted", textContent: channelsText(p.role, p.channels ?? [], channels) }));
+  // Removing someone (#339): an Owner anyone else, an Admin a Person with no role.
+  if (mayRemove(myRole(), p, who)) {
+    li.append(el("div", { className: "actions" },
+      button("Remove…", () => confirm(removePersonWarning(p.who), "Remove", () => actPeople(() => api.removePerson(p.who), `Removed ${p.who}, and their Radios in this Account.`)), "btn small danger", `Remove ${p.who}`)));
+  }
+  return li;
 }
 
 function inviteItem(i) {
@@ -584,13 +591,72 @@ const saved = {
   set: (id) => { try { localStorage.setItem(ACCOUNT_KEY, id); } catch { /* not kept: the first Account next time */ } },
 };
 
-/** Shows the chosen Account: its Channels for an Owner or Admin, or a note for a Person with no role. */
+// My Channels (#339): a Person with no role sees their Accounts, their Channels and their
+// Radios, and signs one of their Radios out.
+
+let mine = null; // GET /portal/api/me for the open Account
+
+async function loadMine() {
+  const asked = current;
+  try {
+    const got = await api.me();
+    if (asked !== current) return;
+    mine = got;
+  } catch (e) {
+    if (asked !== current) return;
+    say(`Couldn't load your Channels. ${e.message}`, true);
+  }
+  drawMine();
+}
+
+function drawMine() {
+  $("my-accounts").replaceChildren(...myAccounts(accounts, current).map((a) => {
+    const li = el("li", {}, el("span", { className: "account-name", textContent: a.label }), " ", roleBadge(accounts.find((x) => x.account === a.account).role));
+    if (a.open) li.append(el("span", { className: "small muted", textContent: " (open)" }));
+    else li.append(" ", button("Open", () => { current = a.account; $("account").value = a.account; say(""); openAccount(); }, "btn small", `Open ${a.label}`));
+    return li;
+  }));
+  const chans = mine?.channels ?? [];
+  $("my-channels").replaceChildren(...chans.map((c) => {
+    const link = talkLink(c.name);
+    return el("li", {}, el("div", { className: "head" }, el("span", { className: "name", textContent: c.name })), el("a", { className: "link", href: link, textContent: link }));
+  }));
+  $("my-channels-note").textContent = mine ? myChannelsNote(chans) : "";
+  $("my-channels-note").hidden = !$("my-channels-note").textContent;
+  const rads = mine?.radios ?? [];
+  $("my-radios").replaceChildren(...rads.map((r) => el("li", {},
+    el("div", { className: "head" }, el("span", { className: "radio-name", textContent: r.name }), el("span", { className: "model", textContent: r.model ?? "" })),
+    el("p", { className: "on" }, el("span", { className: "muted", textContent: "Channels: " }), radioChannelsText(r)),
+    el("div", { className: "actions" },
+      button("Sign out…", () => confirm(signOutWarning(r.name), "Sign out", () => actMine(() => api.signOut(r.ref), `Signed out ${r.name}. It's back on its pairing screen.`)), "btn small danger", `Sign out ${r.name}`)))));
+  $("my-radios-note").textContent = mine ? myRadiosNote(rads) : "";
+  $("my-radios-note").hidden = !$("my-radios-note").textContent;
+}
+
+async function actMine(change, done) {
+  if (busy) return;
+  busy = true;
+  drawMine();
+  try {
+    await change();
+    say(done ?? "");
+  } catch (e) {
+    say(e.message, true);
+  } finally {
+    busy = false;
+    await loadMine();
+  }
+}
+
+/** Shows the chosen Account: its Channels for an Owner or Admin, or My Channels for a Person with no role. */
 function openAccount() {
   const i = accounts.findIndex((a) => a.account === current);
   const a = accounts[i];
   $("account-bar").hidden = !a;
   $("manage").hidden = true;
   $("no-role").hidden = true;
+  $("mine").hidden = true;
+  mine = null;
   channels = [];
   people = [];
   invites = [];
@@ -611,7 +677,10 @@ function openAccount() {
   if (!canManage(a.role)) {
     $("no-role").textContent = noRoleNote(accountLabel(a, i));
     $("no-role").hidden = false;
-    return say("");
+    $("mine").hidden = false;
+    drawMine();
+    say("");
+    return loadMine();
   }
   $("manage").hidden = false;
   loadPeople();

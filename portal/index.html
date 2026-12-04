@@ -14,8 +14,8 @@
      /portal/api/channels, at this origin, behind the same sign-in.
      ?v=: bump when portal.css or the scripts change (GitHub Pages caches 10 min). -->
 <link rel="stylesheet" href="/site.css">
-<link rel="stylesheet" href="/portal/portal.css?v=people-radios">
-<script type="module" src="/portal/page.js?v=people-radios"></script>
+<link rel="stylesheet" href="/portal/portal.css?v=339-mine">
+<script type="module" src="/portal/page.js?v=339-mine"></script>
 </head>
 <body>
 <header class="top">
@@ -49,6 +49,21 @@
 
   <p id="status" class="status" role="status" aria-live="polite" hidden></p>
   <p id="no-role" class="note" hidden></p>
+
+  <!-- My Channels (#339): what a Person with no role sees: their Accounts, their Channels
+       and their Radios, and signing one of their Radios out. -->
+  <section id="mine" class="mine" hidden aria-labelledby="mine-title">
+    <h2 id="mine-title">My Channels</h2>
+    <h3>Your Accounts</h3>
+    <ul id="my-accounts" class="people" aria-label="Your Accounts"></ul>
+    <h3>Your Channels here</h3>
+    <ol id="my-channels" class="channels" aria-label="Your Channels"></ol>
+    <p id="my-channels-note" class="muted" hidden></p>
+    <h3>Your Radios here</h3>
+    <p class="small muted">Lost one? Sign it out: it stops being yours and goes back to its pairing screen.</p>
+    <ol id="my-radios" class="channels radios" aria-label="Your Radios"></ol>
+    <p id="my-radios-note" class="muted" hidden></p>
+  </section>
 
   <div id="manage" hidden>
   <!-- The menu (#253): one part at a time, the chosen one kept in the URL's hash. -->
