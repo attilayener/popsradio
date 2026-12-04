@@ -318,7 +318,7 @@ export class Channel extends DurableObject<Env> {
 
   /** When we last heard from a socket: an automatic ping, a message or a Frame, or its join. */
   private lastHeard(ws: WebSocket): number {
-    const seen = (ws.deserializeAttachment() as Attachment | null)?.seen ?? 0;
+    const seen = attachmentOf(ws)?.seen ?? 0;
     const pinged = this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? 0;
     return Math.max(seen, pinged, this.heard.get(ws) ?? 0);
   }
@@ -347,7 +347,7 @@ export class Channel extends DurableObject<Env> {
 
   private armSilence(): void {
     this.clearSilence();
-    this.silenceTimer = setTimeout(() => void this.endTurn("silence"), SILENCE_MS) as unknown as number;
+    this.silenceTimer = setTimeout(() => void this.endTurn("silence"), SILENCE_MS);
   }
 
   private clearSilence(): void {

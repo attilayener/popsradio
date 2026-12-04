@@ -84,7 +84,7 @@ async function channels(request: Request, env: Env, path: string): Promise<Respo
   if (path === "/order" && method === "PUT") {
     const b = await body(request);
     if (!Array.isArray(b?.refs) || !b.refs.every((r) => typeof r === "string")) return json({ error: "Give refs: a list" }, 400);
-    const list = await reg.reorder(b.refs as string[]);
+    const list = await reg.reorder(b.refs);
     return typeof list === "string" ? answer(list) : json({ list });
   }
 
