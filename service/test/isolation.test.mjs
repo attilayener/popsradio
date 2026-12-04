@@ -1,4 +1,4 @@
-// The tenant-isolation suite (#335, gate #289, spec #327 "Testing Decisions"). Two
+// The isolation suite between Accounts (#335, gate #289, spec #327 "Testing Decisions"). Two
 // Accounts, A (the first, which the test token reaches) and B. With each kind of
 // credential from A, every route aimed at B's Channels, Radios, Persons, Invites,
 // Transcripts and record of changes is refused, answers exactly as it does for one that
@@ -17,7 +17,7 @@ const { ROUTES } = await import("../src/index.ts");
 const B = "id(bea)";
 const MAX = Number.MAX_SAFE_INTEGER;
 /** Every method a route might answer. */
-const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 const UPGRADE = { Upgrade: "websocket", "Sec-WebSocket-Protocol": "overline.v1" };
 
 /** A WAV of a second of silence: a Turn's audio. */
@@ -136,6 +136,7 @@ const channelRoutes = (base, refused) => ({
 
 export const CASES = {
   "GET /": { implicit: () => [{ path: "/" }] },
+  "HEAD /": { implicit: () => [{ path: "/", method: "HEAD" }] },
   "GET /channel/:channel/ws": { aimed: (t) => [{ path: `/channel/${t.name}/ws?name=Pop`, headers: UPGRADE }], refused: radioOnly(400) },
   "POST /transcribe": {
     aimed: (t) => [{ path: `/transcribe?channel=${t.name}&who=1&spurt=1`, method: "POST", rawBody: wav(), headers: { "Content-Type": "audio/wav" } }],
@@ -233,7 +234,7 @@ for (const route of ROUTES) {
         as: credential.as,
         token: credential.token,
         headers: UPGRADE,
-        ...(method !== "GET" && { body: { name: "fresh", archived: true, refs: [ref] } }),
+        ...(!["GET", "HEAD"].includes(method) && { body: { name: "fresh", archived: true, refs: [ref] } }),
       });
       assert.ok([404, 405].includes(r.status), `${method} ${route.path} answered ${r.status}: list it in ROUTES, with an isolation case`);
       assert.deepEqual(state(ctx.w), before, `${method} ${route.path} changed something`);
@@ -251,4 +252,26 @@ test("a path in no route is 404 before anyone is asked who they are, and changes
     }
   }
   assert.deepEqual(state(ctx.w), before);
+});
+
+test("a Channel name both Accounts use means A's own Channel to A's Radio, and never B's", async () => {
+  const ctx = await twoAccounts();
+  const { w } = ctx;
+  const bKitchen = w.register(B).create("kitchen", "bea@example.com");
+  const [aObject, bObject] = [FIRST, B].map((id) => w.register(id).resolve("kitchen").object);
+  assert.notEqual(aObject, bObject);
+  w.transcripts.set(bObject, [{ who: 1, name: "Bea", spurt: 2, text: "secret in B's kitchen", at: 1000 }]);
+
+  assert.equal(await w.join("kitchen"), aObject);
+  const said = await send(w, CASES["POST /transcribe"].aimed({ name: "kitchen" })[0], CREDENTIALS["test token"]);
+  assert.equal(said.status, 200);
+  assert.deepEqual(w.channelCalls.filter((c) => c[0] === "transcript").map((c) => c[1]), [aObject]);
+  const list = await (await send(w, { path: `/transcripts?channel=kitchen&before=${MAX}` }, CREDENTIALS["test token"])).json();
+  assert.deepEqual(list.list.map((t) => t.text), ["Dinner's at six"]);
+  // And A's Persons, aiming at B's kitchen by its reference, reach nothing.
+  for (const kind of ["owner", "admin", "person", "service token"]) {
+    const r = await send(w, { path: `/portal/api/channels/${bKitchen.ref}`, method: "PATCH", body: { name: "mine" } }, CREDENTIALS[kind]);
+    assert.equal(r.status, 404, kind);
+  }
+  assert.equal(w.register(B).resolve("kitchen").ref, bKitchen.ref);
 });

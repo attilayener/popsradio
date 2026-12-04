@@ -23,13 +23,13 @@ export interface Route {
 
 /**
  * Every route the service has (#335). The Worker answers a path only if it is here, and
- * test/isolation.test.mjs has a tenant-isolation case for each method of each route: a
+ * test/isolation.test.mjs has an isolation case (one Account's credentials against another's things) for each method of each route: a
  * route added here without one fails the build, and one added anywhere else isn't
  * reachable. A method not listed is still handed to the route, which refuses it (404 or
  * 405); the isolation suite checks that each one does.
  */
 export const ROUTES: Route[] = [
-  { path: "/", methods: ["GET"], handle: home },
+  { path: "/", methods: ["GET", "HEAD"], handle: home },
   { path: "/channel/:channel/ws", methods: ["GET"], handle: join },
   { path: "/transcribe", methods: ["POST", "OPTIONS"], handle: transcribe },
   { path: "/transcripts", methods: ["GET", "OPTIONS"], handle: transcripts },
@@ -43,7 +43,9 @@ export const ROUTES: Route[] = [
   { path: "/portal/api/changes", methods: ["GET"], handle: portalApi },
 ];
 
+/** What each `:part` of a route's path matches. */
 const PART: Record<string, string> = { ":ref": "[0-9a-f]{32}", ":channel": "[^/]+" };
+/** Each route, with the pattern its path matches. */
 const MATCHES = ROUTES.map((r) => ({ route: r, re: new RegExp(`^${r.path.split("/").map((p) => PART[p] ?? p).join("/")}$`) }));
 
 export default {
@@ -60,14 +62,12 @@ function home(request: Request): Response {
   return new Response("Pop's Radio channel service, protocol v0.1\n");
 }
 
-const PATH_RE = /^\/channel\/([^/]+)\/ws$/;
-
 /** GET /channel/<channel>/ws: a Radio joins the Channel, and its socket goes to the Channel's object. */
 async function join(request: Request, env: Env, url: URL): Promise<Response> {
   if (request.method !== "GET") return new Response("Only GET\n", { status: 405 });
   const who = await identify(request, env);
   if (who.kind !== "radio") return new Response("Unauthorised\n", { status: 401 });
-  const channel = PATH_RE.exec(url.pathname)![1];
+  const channel = url.pathname.split("/")[2]; // the route is /channel/:channel/ws
   const name = url.searchParams.get("name") ?? "";
   if (!CHANNEL_RE.test(channel) || !validName(name)) return new Response("Bad channel or name\n", { status: 400 });
   if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response("Expected a WebSocket\n", { status: 426 });
