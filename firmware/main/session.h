@@ -10,8 +10,17 @@
 
 #include "ptt.h"
 
-/* Connects to the Channel service and reconnects forever. Call once, after Wi-Fi is up. */
+/* Sets the session up, joined to nothing. Call once, after Wi-Fi is up. */
 void session_start(void);
+
+/* Joins a Channel and stays on it, reconnecting, until the next join or a leave. With a ref, by
+ * reference (RFC 0004), signed with this Radio's key, as the Member name the service has for it;
+ * channel and name are for the log and the Transcripts. With ref NULL, by name, as an unpaired
+ * Radio does: the development fallback. Safe from any task. */
+void session_join(const char *ref, const char *channel, const char *name);
+
+/* Leaves the Channel, if on one, and stops reconnecting. Safe from any task. */
+void session_leave(void);
 
 /* The talk button changed. Safe from any task. */
 void session_button(bool down);

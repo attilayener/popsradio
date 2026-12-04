@@ -1,4 +1,5 @@
-/* Pop's Radio on the Waveshare ESP32-S3-Touch-AMOLED-1.75C: Wi-Fi, the talk button, then the session. */
+/* Pop's Radio on the Waveshare ESP32-S3-Touch-AMOLED-1.75C: Wi-Fi, the talk button, the session, then
+ * pairing and the Channel list (radio.c). */
 #include <string.h>
 
 #include "driver/gpio.h"
@@ -13,6 +14,7 @@
 
 #include "audio.h"
 #include "pr_version.h"
+#include "radio.h"
 #include "session.h"
 #include "ui.h"
 
@@ -125,6 +127,11 @@ void app_main(void) {
 
     session_set_view_cb(ui_show);
     session_start();
+#if CONFIG_PR_JOIN_BY_NAME
+    session_join(NULL, CONFIG_PR_CHANNEL, CONFIG_PR_NAME);
+#else
+    radio_start(); /* pairs if it must, then joins its first Channel by reference */
+#endif
     xTaskCreate(button_task, "button", 3072, NULL, 5, NULL);
 
     /* An idle puck logs nothing else, so this is how a serial port opened at any time learns which

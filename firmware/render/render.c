@@ -12,7 +12,7 @@
 #include "audio.h"
 #include "ui.h"
 
-enum { W = BSP_LCD_H_RES, H = BSP_LCD_V_RES, GAP = 24, COLS = 5, ROWS = 2 };
+enum { W = BSP_LCD_H_RES, H = BSP_LCD_V_RES, GAP = 24, COLS = 5, ROWS = 3 };
 enum { SHEET_W = COLS * (W + GAP) + GAP, SHEET_H = ROWS * (H + GAP) + GAP };
 #define SHEET_GREY 0x16
 
@@ -94,14 +94,9 @@ static int tap(int x, int y, bool talks, const char *where) {
 
 /* ---- the pictures */
 
-/* Shows a view, lets `ms` pass, and copies the screen into the next place on the sheet. */
-static void shot(pr_state state, bool held, const char *talker, const char *detail, bool wifi_up, int ms) {
+/* Lets `ms` pass, and copies the screen into the next place on the sheet. */
+static void snap(int ms) {
     static int taken;
-    session_view view = {.state = state, .held = held, .private_on = detail[0] == 'P'};
-    strlcpy(view.talker, talker, sizeof view.talker);
-    strlcpy(view.detail, detail, sizeof view.detail);
-    ui_show(&view);
-    ui_set_wifi(wifi_up);
     pass(ms);
     lv_refr_now(NULL);
     if (taken >= COLS * ROWS) return;
@@ -114,6 +109,16 @@ static void shot(pr_state state, bool held, const char *talker, const char *deta
             memcpy(&s_sheet[((top + y) * SHEET_W + left + x) * 3], &s_screen[(y * W + x) * 4], 3);
         }
     }
+}
+
+/* Shows a view and snaps it. */
+static void shot(pr_state state, bool held, const char *talker, const char *detail, bool wifi_up, int ms) {
+    session_view view = {.state = state, .held = held, .private_on = detail[0] == 'P'};
+    strlcpy(view.talker, talker, sizeof view.talker);
+    strlcpy(view.detail, detail, sizeof view.detail);
+    ui_show(&view);
+    ui_set_wifi(wifi_up);
+    snap(ms);
 }
 
 int main(int argc, char **argv) {
@@ -141,6 +146,19 @@ int main(int argc, char **argv) {
     ui_show(&(session_view){.state = PR_READY});
     shot(PR_NO_LINK, false, "", "connection lost", true, 2400);
     shot(PR_NO_LINK, true, "", "connection lost", true, 100);
+
+    /* Pairing (RFC 0003): asking for a code, then the code and its QR code; then added, on the
+     * first Channel of its list. A touch on the pairing screen is not the talk button. */
+    ui_show(&(session_view){.state = PR_NO_LINK, .detail = "not on a Channel"});
+    ui_show_pairing("", "");
+    snap(100);
+    ui_show_pairing("K7P 2XM", "https://popsradio.chrisbarlow.nz/portal/add?code=K7P2XM");
+    snap(100);
+    if (!tap(W / 2, H / 2, false, "the pairing screen's QR code") || !tap(W / 2, 84, false, "the pairing screen's top")) return 1;
+    ui_show_pairing(NULL, NULL);
+    ui_set_channel("kitchen", "Hall puck");
+    shot(PR_READY, false, "", "", true, 100);
+    ui_set_channel("family", "Puck");
 
     /* The talk button is the glass between the two control bands, rim included; the bands and
      * their buttons are not. */
