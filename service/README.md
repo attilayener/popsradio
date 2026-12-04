@@ -15,7 +15,7 @@ The shared test token isn't in the repo. Ask Chris for it.
 | `src/turn-level.ts` | Reads a Turn's WAV and measures its length, peak and RMS level, and roughly how much of it is speech (#169). `words.ts` uses it, and `test/turn-level.mjs` hands it to the laptop tools |
 | `src/params.ts` | The rules for a Channel's name and a Member's name, `/transcribe`'s `channel`, `who` and `spurt`, and `/transcripts`' `channel` and `before`. Also `account()`, the one Account's Durable Object |
 | `src/account.ts` | The Account's register of Channels: each one's reference, Channel name, order and archived flag, and the Durable Object that holds it. See [The Account's Channels](#the-accounts-channels-203) |
-| `src/admin.ts` | The admin API for the register: list, create, rename, reorder, archive and delete. Deployed only behind Cloudflare Access, at `/portal/api/channels` |
+| `src/admin.ts` | The admin API for an Account: its Channels (list, create, rename, reorder, archive and delete), its record of changes and its Persons' roles, each route with its role rule, and the Accounts a Person is in. Deployed only behind Cloudflare Access, under `/portal/api` |
 | `src/identity.ts` | The identity seam (#330): turns any request into a Person, a Steward, a Radio or nobody. Every route asks it; nothing else reads a token or signature. See [Who is asking](#who-is-asking-330) |
 | `src/access.ts` | The check on Cloudflare Access's token, which the identity seam uses (#204) |
 | `src/subprotocol.ts` | Picks the connection's Overline version from the Radio's `Sec-WebSocket-Protocol` offer, as [RFC 0001](../docs/rfcs/0001-overline-subprotocol.md) agrees: the highest `overline.v<N>` it speaks (only `overline.v1`), version 1 with nothing sent back if nothing was offered, or a refusal (400 `No supported Overline version`) if none it speaks was offered. The Durable Object puts the choice on its 101 itself, since the runtime doesn't, and `joined`'s `v` follows it. `test/subprotocol.test.mjs` tests it |
@@ -33,7 +33,7 @@ The shared test token isn't in the repo. Ask Chris for it.
 | `test/turn-level.mjs` | `src/turn-level.ts` for the laptop tools and tests |
 | `test/no-speech.test.mjs` | POSTs every Turn in `test/fixtures/turns/` to `/transcribe`, with the model's saved answers standing in for Workers AI: noise gives no Transcript, speech does (#164) |
 | `test/turn-fixtures.mjs` | Makes the synthetic noise Turns, and with `--tts` the spoken ones (needs ffmpeg) |
-| `test/*.test.mjs` | Unit tests for the test Radio and the laptop tools, and `private.test.mjs` and `transcripts.test.mjs`, which run the Channel's Durable Object against a fake of its state (`fake-channel.mjs`) to check the mode and the kept Transcripts survive a fresh instance; and `access.test.mjs` and `admin.test.mjs`, for the Access check and which Admin a change through the Portal is recorded as (`npm run test:unit`) |
+| `test/*.test.mjs` | Unit tests for the test Radio and the laptop tools, and `private.test.mjs` and `transcripts.test.mjs`, which run the Channel's Durable Object against a fake of its state (`fake-channel.mjs`) to check the mode and the kept Transcripts survive a fresh instance; and `access.test.mjs` and `admin.test.mjs`, for the Access check and which Admin a change through the Portal is recorded as; `which-account.test.mjs` and `roles.test.mjs`, for Accounts and roles (`npm run test:unit`) |
 
 
 ## Setup (task 5, done 29 November 2026)
@@ -149,7 +149,7 @@ Each Account has its own register, as spec #327 and ADR 0002 set out: one `Accou
 
 Every route asks the identity seam who is asking, then `accountOf` in `src/which-account.ts` which Account that is, and uses only that Account's register:
 
-- a **Person** or **Steward**: the Account the directory has them in. In none: **404 `No such Account`**, and nothing is read or written. `TEMPORARY(#337)`: with several, the first they were added to, until the Portal can switch
+- a **Person** or **Steward**: the Account the request names in its `Pops-Account` header, if the directory has them in it; with none named, the one Account they're in. In none, or not in the one named: **404 `No such Account`**, and nothing is read or written. In several with none named: **400** (see Roles below)
 - a **Radio** by its key: the Account the directory has its key in; in none, 404. No key is in it until pairing (#206) writes it there
 - `TEMPORARY(hack day):` the **test token**: the first Account. So `/admin/*`, joining by name, `/transcribe` and `/transcripts` with the token work as before
 
@@ -158,6 +158,25 @@ Every route asks the identity seam who is asking, then `accountOf` in `src/which
 **Scripts' Access service tokens** need to be in the Account too. Their client IDs stay out of the repo, so they go in an optional secret, `FIRST_ACCOUNT_SCRIPTS`, as `service:<client id>`s separated by spaces: `npx wrangler secret put FIRST_ACCOUNT_SCRIPTS`. Without it, a script's request is 404 `No such Account`. Set it any time: the next start adds each one once.
 
 `test/which-account.test.mjs` runs the real Worker, directory and registers (on Node's SQLite) with Access tokens signed in the test: today's Account, built as the deployed service stores it, is reachable the same way before and after the move, and two Accounts' Persons and Radio keys reach only their own.
+
+### Roles (#337)
+
+Each Person has a role in each Account they're in, kept in the Account's own register (the truth; the directory indexes it): **Owner**, **Admin**, or none (a plain Person). Every Portal route checks it, deny by default: a route with no role rule is refused to everyone, **403**, as is a role its rule doesn't name, and nothing is written.
+
+| Route (under `/portal/api`) | Owner | Admin | Plain Person |
+|---|---|---|---|
+| `GET /accounts` | yes | yes | yes |
+| Every `/channels` route, `GET /changes`, `GET /people` | yes | yes | 403 |
+| `PATCH /people/<who>` `{"role": "owner"\|"admin"\|"none"}` | yes | 403 | 403 |
+| `DELETE /people/<who>`: leaving, your own only for now (removing someone else is #339) | yes | yes | yes |
+
+- **`GET /portal/api/accounts`** answers `{"who", "list": [{"account", "name", "role"}, …]}`: every Account the Person is in, oldest first, with their role in each. `name` is null until naming an Account arrives with its Invite. It acts in no Account, so a Person in none gets an empty list.
+- **Every other route acts in one Account**: the one named in the **`Pops-Account`** header (its `account` id from the list), or, with none named, the one Account the Person is in. In several and naming none: **400**. Naming one they aren't in, or one that doesn't exist: **404 `No such Account`**, the same as an Account that isn't there.
+- **`PATCH /people/<who>`**: `<who>` is the Person's email (or `service:<client id>`), URL-encoded. 200 `{"who", "role"}`; 404 if they aren't in the Account; 400 for a bad role. The same role again changes nothing and writes nothing.
+- **An Account always has an Owner.** Making the last Owner an Admin or plain, or the last Owner leaving, is **409**, and writes nothing.
+- A role change writes one `role changed` entry (`name` is the Person, `from` their role before, `role` after); leaving writes one `left` entry, by the Person. The register changes first and the directory's index after, so a retry after a failed index puts it right.
+
+`test/roles.test.mjs` runs every route as each role, makes and removes Admins and Owners, refuses the last Owner, and lists and names a Person's two Accounts.
 
 ## The Account's Channels (#203)
 
@@ -213,13 +232,14 @@ curl -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret:
 | `GET /portal/api/changes?limit=N` | `{"list": [Change, …]}`, newest first. `limit` is 50 if left out, and 500 at most; one that isn't a whole number from 1 is 400. Behind the same Access check: 401 otherwise |
 | `GET /admin/changes?limit=N` | The same, under the local-only rule below |
 
-A Change is `{"at", "admin", "action", "ref", "name"}`, and sometimes `from` or `order`:
+A Change is `{"at", "admin", "action", "ref", "name"}`, and sometimes `from`, `order` or `role`:
 
 - `at`: when, as an ISO time (`2026-12-05T01:02:03.456Z`)
 - `admin`: who. The email from Access's token; `service:<client id>` for an Access service token, which has no email; `local` for `/admin/channels`; or `system` for what the service does itself (#334)
-- `action`: `created`, `renamed`, `reordered`, `archived`, `brought back` or `deleted`; and, by `system`, `moved in` (once, when today's Account moved into its own register; `ref` and `name` null) or `added` (an Owner added from `FIRST_ACCOUNT_OWNERS` or `FIRST_ACCOUNT_SCRIPTS`; `name` is who)
-- `ref` and `name`: the Channel, by its reference and its name after the change (on `deleted`, its name when it was deleted)
-- `from`: on `renamed` only, its name before
+- `action`: `created`, `renamed`, `reordered`, `archived`, `brought back` or `deleted`; `role changed` or `left` (#337, see Roles); and, by `system`, `moved in` (once, when today's Account moved into its own register; `ref` and `name` null) or `added` (an Owner added from `FIRST_ACCOUNT_OWNERS` or `FIRST_ACCOUNT_SCRIPTS`; `name` is who)
+- `ref` and `name`: the Channel, by its reference and its name after the change (on `deleted`, its name when it was deleted). On `role changed` and `left`, `ref` is null and `name` is the Person
+- `from`: on `renamed`, its name before; on `role changed`, the Person's role before
+- `role`: on `role changed` only, the Person's role after
 - `order`: on `reordered` only, every Channel's name in the new order. A reorder is one entry about every Channel, so its `ref` and `name` are `null`
 
 **`/admin/channels` is for local checks.** It answers only when the `ADMIN_PLACEHOLDER` var is `on`, and then only with the test token as `?token=`. Otherwise it answers 404 for everything, as if it weren't there. `wrangler.jsonc` never sets the var, so a deploy has it off. Set it for `wrangler dev` only, with `--var ADMIN_PLACEHOLDER:on` (CI does) or a line in `.dev.vars`. Under `wrangler dev`, the request's host is the deployed domain, so the service can't use the host to tell this laptop from production.
