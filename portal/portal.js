@@ -54,9 +54,19 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis)) {
   };
 }
 
+/** What the Admin typed, as a Channel name: names are lower case, so a capital never fails one. */
+export function asName(typed) {
+  return typed.trim().toLowerCase();
+}
+
 /** Why a Channel name won't do, or null if it will. The service has the same rule. */
 export function nameProblem(name) {
-  return NAME_RE.test(name) ? null : "A Channel name is 1 to 32 of a-z, 0-9 and -";
+  if (NAME_RE.test(name)) return null;
+  if (!name) return "Type a name for the Channel.";
+  if (name.length > 32) return `That's ${name.length} characters. A Channel name is up to 32.`;
+  if (/\s/.test(name)) return "A Channel name can't have a space. Use - instead.";
+  const bad = [...new Set(name.replace(/[a-z0-9-]/g, ""))].map((c) => `"${c}"`).join(" ");
+  return `A Channel name can't have ${bad}. Use a-z, 0-9 and -.`;
 }
 
 /** The Channel's talk.html link. It grants nothing: it only fills in the Channel name. */

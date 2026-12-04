@@ -3,7 +3,7 @@
 // No service needed: fetch is faked.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { portalApi, nameProblem, talkLink, inOrder, moved, deleteWarning, SIGNED_OUT } from "./portal.js";
+import { portalApi, nameProblem, asName, talkLink, inOrder, moved, deleteWarning, SIGNED_OUT } from "./portal.js";
 
 const ch = (ref, name, position, archived = false) => ({ ref, name, position, archived });
 
@@ -88,6 +88,19 @@ test("Channel names: 1 to 32 of a-z, 0-9 and -", () => {
   assert.ok(nameProblem("x".repeat(33)));
   assert.ok(nameProblem("Kitchen"));
   assert.ok(nameProblem("the shed"));
+});
+
+test("asName lower-cases what the Admin typed, so a capital letter never stops a Channel", () => {
+  assert.equal(asName("Kitchen"), "kitchen");
+  assert.equal(asName("  Back-Room "), "back-room");
+  assert.equal(nameProblem(asName("Kitchen")), null);
+});
+
+test("a Channel name's problem says what's wrong with it", () => {
+  assert.match(nameProblem(""), /Type a name/);
+  assert.match(nameProblem("x".repeat(33)), /32/);
+  assert.match(nameProblem("the shed"), /space/);
+  assert.match(nameProblem("the_shed"), /"_"/);
 });
 
 test("the talk.html link names the Channel and nothing else", () => {

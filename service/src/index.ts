@@ -16,9 +16,7 @@ const PATH_RE = /^\/channel\/([^/]+)\/ws$/;
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname === "/") {
-      return new Response("Pop's Radio channel service, protocol v0.1\n");
-    }
+    if (url.pathname === "/") return new Response("Pop's Radio channel service, protocol v0.1\n");
     if (url.pathname === "/transcribe") return transcribe(request, env, url);
     if (url.pathname === "/transcripts") return transcripts(request, env, url);
     if (url.pathname === "/admin/channels" || url.pathname.startsWith("/admin/channels/") || url.pathname === "/admin/changes") return admin(request, env, url);
@@ -28,17 +26,11 @@ export default {
     const m = PATH_RE.exec(url.pathname);
     if (!m) return new Response("Not found\n", { status: 404 });
 
-    if (!(await tokenOk(url.searchParams.get("token"), env))) {
-      return new Response("Unauthorised\n", { status: 401 });
-    }
+    if (!(await tokenOk(url.searchParams.get("token"), env))) return new Response("Unauthorised\n", { status: 401 });
     const channel = m[1];
     const name = url.searchParams.get("name") ?? "";
-    if (!CHANNEL_RE.test(channel) || !validName(name)) {
-      return new Response("Bad channel or name\n", { status: 400 });
-    }
-    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
-      return new Response("Expected a WebSocket\n", { status: 426 });
-    }
+    if (!CHANNEL_RE.test(channel) || !validName(name)) return new Response("Bad channel or name\n", { status: 400 });
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response("Expected a WebSocket\n", { status: 426 });
     // RFC 0001: refuse an offer of no Overline version we speak before the upgrade.
     const agreed = agree(request.headers.get("Sec-WebSocket-Protocol"));
     if (!agreed) return new Response(`${NO_VERSION}\n`, { status: 400 });

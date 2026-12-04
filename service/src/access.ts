@@ -101,11 +101,9 @@ async function teamKeys(issuer: string, fresh: boolean): Promise<JsonWebKey[]> {
   return keys;
 }
 
-type AccessEnv = Env & { ACCESS_AUD?: string; ACCESS_TEAM_DOMAIN?: string };
-
 /** The Admin (email, or service:<client id>) if the request came through Access for the Portal app, else null. */
 export async function accessAdmin(request: Request, env: Env): Promise<string | null> {
-  const { ACCESS_AUD: aud = "", ACCESS_TEAM_DOMAIN: team = "" } = env as AccessEnv;
+  const { ACCESS_AUD: aud = "", ACCESS_TEAM_DOMAIN: team = "" } = env;
   const issuer = team ? `https://${team}` : "";
   const jwt = request.headers.get("Cf-Access-Jwt-Assertion");
   const now = Math.floor(Date.now() / 1000);

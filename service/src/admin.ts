@@ -104,7 +104,7 @@ async function channels(request: Request, env: Env, path: string, by: string): P
   if (path === "/order" && method === "PUT") {
     const b = await body(request);
     if (!Array.isArray(b?.refs) || !b.refs.every((r) => typeof r === "string")) return json({ error: "Give refs: a list" }, 400);
-    const list = await reg.reorder(b.refs as string[], by);
+    const list = await reg.reorder(b.refs, by);
     return typeof list === "string" ? answer(list) : json({ list });
   }
 
@@ -114,17 +114,14 @@ async function channels(request: Request, env: Env, path: string, by: string): P
     if (!b || (b.name === undefined) === (b.archived === undefined)) return json({ error: "Give one of name or archived" }, 400);
     if (b.name !== undefined) return goodName(b.name) ? answer(await reg.rename(ref, b.name, by)) : json({ error: "Give a name: 1 to 32 of a-z, 0-9 and -" }, 400);
     if (typeof b.archived !== "boolean") return json({ error: "archived is true or false" }, 400);
-    const found = await reg.objectOf(ref);
-    if (found === "unknown") return answer(found);
-    if (found.deleting) return answer("deleting");
-    const channel = env.CHANNEL.get(env.CHANNEL.idFromName(found.object));
-    // The Channel's object refuses joins and Transcripts while it's archived, so a
-    // join that was looked up just before the register changed can't get in after.
-    if (!b.archived) await channel.reopen(); // before the register lets joins through again
     const done = await reg.setArchived(ref, b.archived, by);
-    // An archived Channel leaves every Radio: whoever is on it now is closed.
-    if (b.archived && typeof done !== "string") await channel.closeAll("archived");
-    return answer(done);
+    if (typeof done === "string") return answer(done);
+    // The object closes every Member and refuses joins and Transcripts while archived, so
+    // a join looked up just before the register changed can't get in after. It applies
+    // only the newest change, so two requests that cross leave it as the register is
+    // (#256). Brought back, joins are refused until this call lands: a Radio tries again.
+    await env.CHANNEL.get(env.CHANNEL.idFromName(done.object)).setArchived(b.archived, done.change);
+    return json(done.entry);
   }
   if (ref && method === "DELETE") {
     // From here the Channel can't be brought back, so the delete can't half happen.
