@@ -2,7 +2,7 @@
 // The Worker checks the request and hands the WebSocket to the channel's
 // Durable Object, one per channel.
 
-import { admin } from "./admin";
+import { admin, portalApi } from "./admin";
 import { account, CHANNEL_RE, validName } from "./params";
 import { agree, NO_VERSION } from "./subprotocol";
 import { tokenOk } from "./token";
@@ -22,6 +22,7 @@ export default {
     if (url.pathname === "/transcribe") return transcribe(request, env, url);
     if (url.pathname === "/transcripts") return transcripts(request, env, url);
     if (url.pathname === "/admin/channels" || url.pathname.startsWith("/admin/channels/")) return admin(request, env, url);
+    if (url.pathname === "/portal/api/channels" || url.pathname.startsWith("/portal/api/channels/")) return portalApi(request, env, url);
     const m = PATH_RE.exec(url.pathname);
     if (!m) return new Response("Not found\n", { status: 404 });
 
