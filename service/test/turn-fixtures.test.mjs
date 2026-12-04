@@ -3,8 +3,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SYNTHETIC, pad } from "./turn-fixtures.mjs";
 import { measure } from "./turn-level.mjs";
+import { SAMPLE_RATE } from "./radio.mjs";
 
-const RATE = 16000;
+const RATE = SAMPLE_RATE;
 const byName = Object.fromEntries(SYNTHETIC.map((f) => [f.name, f]));
 
 test("each synthetic noise Turn is 0.3 to 2 s of 16 kHz samples", () => {

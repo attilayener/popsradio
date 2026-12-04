@@ -3,8 +3,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readWav, measure, WINDOW_MS } from "./turn-level.mjs";
 import { wav } from "./recorder.mjs";
+import { SAMPLE_RATE } from "./radio.mjs";
 
-const RATE = 16000;
+const RATE = SAMPLE_RATE;
 const silence = (s) => new Int16Array(Math.round(s * RATE));
 const tone = (s, amp, freq = 300) => Int16Array.from({ length: Math.round(s * RATE) }, (_, i) => Math.round(amp * Math.sin((2 * Math.PI * freq * i) / RATE)));
 const join = (...parts) => {
@@ -57,7 +58,14 @@ test("speech length counts the windows well above the Turn's quiet floor", () =>
   assert.ok(Math.abs(m.speechSeconds - 0.5) <= (2 * WINDOW_MS) / 1000, `speech ${m.speechSeconds}`);
 });
 
-test("a steady sound with no louder part, such as hum, has no speech in it", () => {
+test("digital zero, as an R1 sends early in a Turn, doesn't set the floor", () => {
+  const room = tone(1, 60); // about -55 dBFS: under the -50 minimum, but not 12 dB above a zero floor
+  const louder = tone(0.5, 200); // about -47 dBFS: over -50 dBFS, but under 12 dB above the room
+  const m = measure(join(silence(0.3), room, louder), RATE);
+  assert.equal(m.speechSeconds, 0);
+});
+
+test("a quiet steady sound with no louder part, such as faint hum, has no speech in it", () => {
   assert.equal(measure(tone(2, 300, 50), RATE).speechSeconds, 0);
 });
 

@@ -1,11 +1,12 @@
 // Measures a Turn's WAV: its length, its level, and roughly how much of it is
 // speech (#169, the measuring step of #164). Level only: it can't tell a voice
-// from any other sound as loud, so a loud steady hum counts as "speech" here.
+// from any other sound as loud, so a loud burst of noise counts as "speech" here.
 //
 // Speech length: the Turn is cut into 20 ms windows. A window counts as speech
 // when its RMS is at least 12 dB above the Turn's quiet floor and above -50 dBFS.
-// The floor is the 10th-percentile window, but never above -45 dBFS, so a Turn
-// that is loud all through (no quiet part at all) still counts as speech.
+// The floor is the 10th-percentile window, leaving out digital zero (an R1 sends
+// about 0.3 s of it early in each Turn), but never above -45 dBFS, so a Turn that
+// is loud all through (no quiet part at all) still counts as speech.
 
 export const WINDOW_MS = 20;
 export const ABOVE_FLOOR_DB = 12;
@@ -53,7 +54,7 @@ export function measure(samples, rate) {
     for (const s of w) ws += s * s;
     windows.push(db(Math.sqrt(ws / w.length)));
   }
-  const sorted = [...windows].sort((a, b) => a - b);
+  const sorted = windows.filter((w) => w > -Infinity).sort((a, b) => a - b); // digital zero is no floor
   const floor = Math.min(sorted[Math.floor(sorted.length * 0.1)] ?? -Infinity, FLOOR_CAP_DB);
   const speech = windows.filter((w) => w > MIN_SPEECH_DB && w >= floor + ABOVE_FLOOR_DB).length;
   return {

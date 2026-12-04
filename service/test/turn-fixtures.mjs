@@ -13,9 +13,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { wav } from "./recorder.mjs";
+import { SAMPLE_RATE } from "./radio.mjs";
 import { readWav } from "./turn-level.mjs";
 
-const RATE = 16000;
+const RATE = SAMPLE_RATE;
 export const DIR = fileURLToPath(new URL("./fixtures/turns/", import.meta.url));
 
 /** A fixed pseudo-random sequence (mulberry32) from -1 to 1, so every run makes the same files. */
@@ -45,7 +46,7 @@ function toInt16(x) {
   return Int16Array.from(x, clip);
 }
 
-/** The samples with `seconds` of faint hiss either side, as a Turn's lead-in and tail. */
+/** The samples with `seconds` of faint hiss either side, at the start and end of a Turn. */
 export function pad(samples, seconds) {
   const out = hiss(samples.length / RATE + 2 * seconds, 7);
   const at = n(seconds);

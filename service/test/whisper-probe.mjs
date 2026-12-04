@@ -14,6 +14,7 @@ import { readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { join, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readWav, measure } from "./turn-level.mjs";
+import { DIR } from "./turn-fixtures.mjs";
 
 export const MODEL = "@cf/openai/whisper-large-v3-turbo";
 export const ASKS = {
@@ -56,9 +57,8 @@ async function ask(wavBytes) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   const tableOnly = args.includes("--table");
-  const dir = fileURLToPath(new URL("./fixtures/turns/", import.meta.url));
   const files = args.filter((a) => !a.startsWith("--"));
-  const wavs = files.length ? files : readdirSync(dir).filter((n) => n.endsWith(".wav")).sort().map((n) => join(dir, n));
+  const wavs = files.length ? files : readdirSync(DIR).filter((n) => n.endsWith(".wav")).sort().map((n) => join(DIR, n));
   const rows = [];
   for (const path of wavs) {
     const bytes = readFileSync(path);

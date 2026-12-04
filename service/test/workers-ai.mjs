@@ -25,8 +25,7 @@ function token() {
 let account = process.env.CLOUDFLARE_ACCOUNT_ID;
 
 async function call(path, init = {}) {
-  const res = await fetch(`${API}${path}`, { ...init, headers: { Authorization: `Bearer ${token()}`, "Content-Type": "application/json", ...init.headers } });
-  return res;
+  return fetch(`${API}${path}`, { ...init, headers: { Authorization: `Bearer ${token()}`, "Content-Type": "application/json", ...init.headers } });
 }
 
 async function accountId() {
