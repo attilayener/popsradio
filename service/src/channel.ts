@@ -197,6 +197,27 @@ export class Channel extends DurableObject<Env> {
     return (await this.ctx.storage.get<boolean>("private")) ?? false;
   }
 
+  /** Closes every Member, as when its Channel is archived (#203). */
+  async closeAll(reason: string): Promise<void> {
+    for (const ws of this.openSockets()) {
+      await this.onLeave(ws);
+      try {
+        ws.close(1000, reason);
+      } catch {
+        // already closed
+      }
+    }
+  }
+
+  /** Closes every Member and removes everything kept: its Transcripts and mode (#203). */
+  async erase(): Promise<void> {
+    await this.closeAll("deleted");
+    this.floor = null;
+    this.clearSilence();
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+  }
+
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
     await this.onLeave(ws);
     try {
