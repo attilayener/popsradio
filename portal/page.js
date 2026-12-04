@@ -1,7 +1,8 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=253";
-import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=253";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=253-menu";
+import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=253-menu";
+import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=253-menu";
 
 const api = portalApi();
 const $ = (id) => document.getElementById(id);
@@ -168,7 +169,8 @@ function draw() {
   $("live").replaceChildren(...live.map((c, i) => liveItem(c, i, live.length)));
   $("archived").replaceChildren(...archived.map(archivedItem));
   $("none").hidden = !loaded || live.length > 0;
-  $("archived-part").hidden = archived.length === 0;
+  $("none-archived").hidden = !loaded || archived.length > 0;
+  $("tab-archived").textContent = archivedLabel(archived.length);
   for (const b of $("add").querySelectorAll("button")) b.disabled = busy;
 }
 
@@ -184,6 +186,32 @@ $("add").onsubmit = (e) => {
     input.value = "";
   }, `Added ${name}.`);
 };
+
+/** Shows one tab's part (#253) and keeps it in the hash, so a reload or a link opens it. */
+function showTab(tab, focus = false) {
+  for (const t of TABS) {
+    const on = t === tab;
+    const b = $(`tab-${t}`);
+    b.setAttribute("aria-selected", String(on));
+    b.tabIndex = on ? 0 : -1;
+    $(`panel-${t}`).hidden = !on;
+    if (on && focus) b.focus();
+  }
+  if (location.hash !== `#${tab}`) history.replaceState(null, "", `#${tab}`);
+}
+
+for (const t of TABS) {
+  const b = $(`tab-${t}`);
+  b.onclick = () => showTab(t);
+  b.onkeydown = (e) => {
+    const next = tabAfterKey(t, e.key);
+    if (!next) return;
+    e.preventDefault();
+    showTab(next, true);
+  };
+}
+addEventListener("hashchange", () => showTab(tabFromHash(location.hash)));
+showTab(tabFromHash(location.hash));
 
 nameField($("new-name"), $("new-name-problem"));
 act(() => api.list());

@@ -143,6 +143,36 @@ export function adminText(admin = "") {
   return admin;
 }
 
+// The menu (#253): the page's three parts, one shown at a time, the chosen one kept in
+// the URL's hash so a reload or a link opens it.
+
+/** The menu's tabs, in order; each is also its hash (#channels, #archived, #changes). */
+export const TABS = ["channels", "archived", "changes"];
+
+/** The tab a URL's hash names, or Channels when it names none. */
+export function tabFromHash(hash = "") {
+  const tab = String(hash).replace(/^#/, "");
+  return TABS.includes(tab) ? tab : TABS[0];
+}
+
+/** The tab a key moves to from this one (arrows wrap; Home and End go to the ends), or null. */
+export function tabAfterKey(tab, key) {
+  const i = TABS.indexOf(tab);
+  const n = TABS.length;
+  switch (key) {
+    case "ArrowRight": return TABS[(i + 1) % n];
+    case "ArrowLeft": return TABS[(i - 1 + n) % n];
+    case "Home": return TABS[0];
+    case "End": return TABS[n - 1];
+    default: return null;
+  }
+}
+
+/** The Archived tab's words: with a count when there are any. */
+export function archivedLabel(count) {
+  return count > 0 ? `Archived (${count})` : "Archived";
+}
+
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 

@@ -1,7 +1,27 @@
 /* The Portal (#205): site.css's colours, fonts and buttons, laid out for managing Channels. */
 .portal { max-width: 46rem; padding-top: 36px; padding-bottom: 72px; }
 .portal h1 { font-size: clamp(2rem, 5vw, 3rem); }
-.portal h2 { font-size: 1.5rem; margin-top: 40px; }
+
+/* The menu (#253): plain tabs on a rule, the chosen one underlined in the accent. */
+.menu { margin: 24px 0 20px; border-bottom: 1.5px solid var(--line); }
+.menu [role="tablist"] { display: flex; flex-wrap: wrap; gap: 0 4px; }
+.menu [role="tab"] {
+  font: 700 1rem "Atkinson Hyperlegible", sans-serif; color: var(--muted); background: transparent;
+  border: 0; border-bottom: 3px solid transparent; margin-bottom: -1.5px;
+  min-height: 44px; padding: 8px 12px; cursor: pointer; border-radius: 10px 10px 0 0;
+}
+.menu [role="tab"]:hover { color: var(--ink); background: var(--bg2); }
+.menu [role="tab"][aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+.menu [role="tab"]:focus-visible { outline-offset: -3px; }
+.portal [role="tabpanel"] { padding: 0; } /* not site.css's section padding */
+[role="tabpanel"]:focus-visible { outline-offset: 6px; border-radius: 4px; }
+[role="tabpanel"] > .muted:first-child { margin-top: 0; }
+/* A phone: the three tabs share one row. */
+@media (max-width: 480px) {
+  .menu [role="tablist"] { flex-wrap: nowrap; gap: 0; }
+  .menu [role="tab"] { flex: 1 1 auto; padding: 8px 6px; font-size: 0.9rem; white-space: nowrap; }
+}
+
 .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 
 .add { margin: 24px 0 8px; }

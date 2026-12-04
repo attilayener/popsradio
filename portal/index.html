@@ -14,8 +14,8 @@
      /portal/api/channels, at this origin, behind the same sign-in.
      ?v=: bump when portal.css or the scripts change (GitHub Pages caches 10 min). -->
 <link rel="stylesheet" href="/site.css">
-<link rel="stylesheet" href="/portal/portal.css?v=253">
-<script type="module" src="/portal/page.js?v=253"></script>
+<link rel="stylesheet" href="/portal/portal.css?v=253-menu">
+<script type="module" src="/portal/page.js?v=253-menu"></script>
 </head>
 <body>
 <header class="top">
@@ -26,37 +26,49 @@
 </header>
 
 <main class="wrap portal">
-  <h1>Channels</h1>
-  <p class="muted">The Account's Channels, in order. Each one's link opens talk.html on that Channel; it grants nothing.</p>
+  <h1>Portal</h1>
+  <p class="muted">Manage the Account's Channels.</p>
 
-  <form id="add" class="add" novalidate>
-    <label for="new-name">New Channel name</label>
-    <div class="row">
-      <input id="new-name" name="name" maxlength="32" autocomplete="off" spellcheck="false" pattern="[a-z0-9\-]{1,32}" required aria-describedby="new-name-hint new-name-problem">
-      <button class="btn primary" type="submit">Add Channel</button>
+  <!-- The menu (#253): one part at a time, the chosen one kept in the URL's hash. -->
+  <nav class="menu" aria-label="Portal">
+    <div role="tablist" aria-label="Portal">
+      <button type="button" role="tab" id="tab-channels" aria-controls="panel-channels" aria-selected="true">Channels</button>
+      <button type="button" role="tab" id="tab-archived" aria-controls="panel-archived" aria-selected="false" tabindex="-1">Archived</button>
+      <button type="button" role="tab" id="tab-changes" aria-controls="panel-changes" aria-selected="false" tabindex="-1">Recent changes</button>
     </div>
-    <p id="new-name-problem" class="problem" hidden></p>
-    <p id="new-name-hint" class="small muted">Lower case a-z, 0-9 and -, up to 32.</p>
-  </form>
+  </nav>
 
   <p id="status" class="status" role="status" aria-live="polite" hidden></p>
 
-  <ol id="live" class="channels" aria-label="Channels"></ol>
-  <p id="none" class="muted" hidden>No Channels yet. Add one above.</p>
+  <section id="panel-channels" role="tabpanel" aria-labelledby="tab-channels" tabindex="0">
+    <p class="muted">The Account's Channels, in order. Each one's link opens talk.html on that Channel; it grants nothing.</p>
 
-  <div id="archived-part" hidden>
-    <h2>Archived</h2>
+    <form id="add" class="add" novalidate>
+      <label for="new-name">New Channel name</label>
+      <div class="row">
+        <input id="new-name" name="name" maxlength="32" autocomplete="off" spellcheck="false" pattern="[a-z0-9\-]{1,32}" required aria-describedby="new-name-hint new-name-problem">
+        <button class="btn primary" type="submit">Add Channel</button>
+      </div>
+      <p id="new-name-problem" class="problem" hidden></p>
+      <p id="new-name-hint" class="small muted">Lower case a-z, 0-9 and -, up to 32.</p>
+    </form>
+
+    <ol id="live" class="channels" aria-label="Channels"></ol>
+    <p id="none" class="muted" hidden>No Channels yet. Add one above.</p>
+  </section>
+
+  <section id="panel-archived" role="tabpanel" aria-labelledby="tab-archived" tabindex="0" hidden>
     <p class="muted">An archived Channel is off every Radio and keeps its Transcripts. Bring it back, or delete it for good.</p>
     <ol id="archived" class="channels" aria-label="Archived Channels"></ol>
-  </div>
+    <p id="none-archived" class="muted" hidden>No archived Channels.</p>
+  </section>
 
-  <div id="changes-part" role="region" aria-labelledby="changes-title">
-    <h2 id="changes-title">Recent changes</h2>
+  <section id="panel-changes" role="tabpanel" aria-labelledby="tab-changes" tabindex="0" hidden>
     <p class="muted">Who changed which Channel, and when, newest first.</p>
     <ol id="changes" class="changes" aria-label="Recent changes"></ol>
     <p id="changes-note" class="muted" hidden></p>
     <button id="more-changes" class="btn small" type="button" hidden>Show more</button>
-  </div>
+  </section>
 </main>
 
 <dialog id="confirm" aria-labelledby="confirm-text">
