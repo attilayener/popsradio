@@ -1,0 +1,60 @@
+# Pop's Radio on the puck
+
+The firmware for the puck: a Waveshare ESP32-S3-Touch-AMOLED-1.75C, a round 466 × 466 touch screen with a microphone and a speaker behind it. It is a Radio like the R1 and [talk.html](../talk.html): it joins one Channel on the [Channel service](../service), and you hold the screen to talk.
+
+It speaks [Overline](../docs/protocol.md) through the plain C in [`core/`](../core), the same files any other C build of a Radio would use.
+
+![The puck's screens: CONNECTING, READY, the wait for the Floor, TALKING, LISTENING, WAIT, Private, and NOT CONNECTED](render/puck-screens.png)
+
+*Drawn on a computer by [`render/`](render), from the same code the puck runs. Not a photo.*
+
+## Using it
+
+- **Hold the screen to talk,** anywhere between the two rows of buttons, or hold the BOOT button on the edge. Let go to listen.
+- **The buttons at the top** set the speaker's volume, and the ones at the bottom the microphone's gain. The puck keeps both across restarts. Touching a row never starts a Turn.
+- **The screen** shows one word in one colour, as [client behaviour](../docs/client-behaviour.md) sets out for every Radio. While you talk, a row of bars moves with your voice, so you can see the microphone hears you.
+
+## Build and flash
+
+You need [ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/get-started/) 5.5 or later (we use 5.5.6), and the puck on a USB-C cable.
+
+```sh
+. ~/esp/esp-idf/export.sh     # wherever ESP-IDF is installed
+cd firmware
+idf.py build                  # the first build fetches the board's components and makes sdkconfig
+python3 set-wifi.py           # asks for the Wi-Fi name and password; the network must be 2.4 GHz
+idf.py menuconfig             # "Pop's Radio": the Channel, this Radio's name, and the token
+idf.py flash monitor          # Ctrl-] leaves the monitor
+```
+
+- **Everything you set lands in `sdkconfig`,** which git ignores. Nothing secret goes in the repo.
+- **The token** is the shared test token, for now. Ask Chris or Richard for it. `TEMPORARY(hack day):` the Portal's pairing will replace it (#200).
+- **To use your own service,** set "Channel service URL" to `wss://your-host`, or to `ws://<this computer's LAN address>:8787` for `wrangler dev`, as [`service/README.md`](../service/README.md) describes.
+- **Each build stamps itself** with its commit and the time. The stamp shows on the CONNECTING screen and in the log every 10 seconds, so you can tell which build a puck is running.
+- **"Check the microphone and speaker at boot"** in menuconfig logs the microphone's level and plays one chirp. Use it when a puck is silent.
+
+## Where things are
+
+| File | What it does |
+| --- | --- |
+| `main/main.c` | Wi-Fi, the BOOT button, and starting the rest |
+| `main/session.c` | The connection to the Channel: joining, the Floor, Frames in and out, and sending each Turn for its Transcript |
+| `main/audio.c` | The microphone and speaker, the playout buffer and the Radio sounds |
+| `main/ui.c` | The screen and touch |
+| `render/` | Draws every screen on a computer, with no puck |
+
+## Checking a change without a puck
+
+```sh
+make -C core test          # the protocol, turn-taking, playout and sounds
+make -C firmware/render    # writes render/puck-screens.png, and checks which touches reach the talk button
+```
+
+`render/` builds the real `main/ui.c` against LVGL, so the picture is what the puck would draw. It needs `idf.py build` to have run once, to fetch LVGL, and it uses `sips`, so it runs on macOS. When a change alters a screen, run it and put the new picture in the pull request.
+
+## Not done yet
+
+- **Opus.** The puck sends and plays raw audio (codec 0) only (#187).
+- **The `overline.v1` subprotocol.** The puck doesn't offer it yet. The service still accepts a Radio that offers none.
+- **Transcripts on the screen.** The puck sends its Turns for Transcripts and follows Private, but shows no Transcripts itself.
+- **Sign-in.** One shared token, as above.
