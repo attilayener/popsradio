@@ -239,7 +239,6 @@ async function setRole(c: Ctx, [, encoded]: RegExpExecArray): Promise<Response> 
   const b = await body(c.request);
   if (who === null || !isRole(b?.role)) return json({ error: "Give a role: owner, admin or none" }, 400);
   const done = await c.reg.setRole(who, b.role, c.by);
-  if (done === "no person") await directory(c.env).forget(who, c.account);
   if (typeof done === "string") return refused(done);
   await directory(c.env).index(who, c.account, done.role);
   return json(done);
@@ -251,9 +250,9 @@ async function setRole(c: Ctx, [, encoded]: RegExpExecArray): Promise<Response> 
  */
 async function leave(c: Ctx, [, encoded]: RegExpExecArray): Promise<Response> {
   const who = person(encoded);
-  if (who === null) return refused("no person");
+  if (who === null) return json({ error: "Give the Person as their URL-encoded email" }, 400);
   if (who !== c.by.toLowerCase()) return json({ error: "Only leaving the Account yourself, for now" }, 403);
   const gone = await c.reg.leave(who);
-  if (gone !== "last owner") await directory(c.env).forget(who, c.account);
+  if (gone === true) await directory(c.env).forget(who, c.account);
   return gone === true ? json(null, 204) : refused(gone);
 }
