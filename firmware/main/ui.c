@@ -9,6 +9,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+#include "pr_version.h"
+
 static const char *TAG = "ui";
 
 typedef enum { DETAIL_NONE, DETAIL_LINK, DETAIL_CHANNEL, DETAIL_TALKER, DETAIL_TALKER_IS_TALKING } detail_kind;
@@ -174,6 +176,20 @@ void ui_start(void (*on_touch)(bool down)) {
         lv_obj_set_style_text_align(labels[i], LV_TEXT_ALIGN_CENTER, 0);
         lv_label_set_long_mode(labels[i], LV_LABEL_LONG_MODE_WRAP);
     }
+
+    /* Which build this is, small and dim at the foot of the circle. It floats, so the two lines
+     * above stay centred. */
+    lv_obj_t *version = lv_label_create(screen);
+    lv_obj_add_flag(version, LV_OBJ_FLAG_FLOATING);
+    lv_obj_set_width(version, 240);
+    lv_obj_set_style_text_font(version, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(version, lv_color_white(), 0);
+    lv_obj_set_style_text_opa(version, LV_OPA_60, 0);
+    lv_obj_set_style_text_align(version, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(version, LV_LABEL_LONG_MODE_WRAP);
+    lv_label_set_text_static(version, PR_VERSION);
+    lv_obj_align(version, LV_ALIGN_BOTTOM_MID, 0, -30);
+
     render(NULL);
     lv_timer_create(render, 20, NULL);
     bsp_display_unlock();

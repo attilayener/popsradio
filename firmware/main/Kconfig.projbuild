@@ -29,4 +29,26 @@ menu "Pop's Radio"
         help
             TEMPORARY(hack day): the shared test token. It lands in sdkconfig, which is gitignored.
 
+    config PR_SPEAKER_VOLUME
+        int "Speaker volume, 0 to 100"
+        range 0 100
+        default 40
+        help
+            The codec maps 0 to 100 onto -50 dB to 0 dB, so 40 is -30 dB. A quiet first guess, to
+            be tuned by ear on the real speaker.
+
+    config PR_MIC_GAIN_DB
+        int "Microphone gain in dB, 0 to 37"
+        range 0 37
+        default 30
+        help
+            The ES7210's analogue gain, which it sets in 3 dB steps.
+
+    config PR_AUDIO_SELFTEST
+        bool "Check the microphone and speaker at boot"
+        default n
+        help
+            Logs the microphone's level for 2 seconds, then plays one chirp. Levels only: nothing
+            captured is kept or sent.
+
 endmenu

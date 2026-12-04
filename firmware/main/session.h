@@ -1,5 +1,6 @@
 /* One Radio's connection to one Channel, protocol v0.1 (docs/protocol.md). No audio hardware here:
- * capture hands Frames in through session_send_pcm, playback takes them from the sink. */
+ * capture (audio.c) hands Frames in through session_send_pcm, and the session hands heard Frames
+ * and sounds to audio.h. */
 #ifndef SESSION_H
 #define SESSION_H
 
@@ -18,10 +19,6 @@ void session_button(bool down);
 /* One Frame of captured audio: n must be 320 (16 kHz mono, 20 ms). Safe from any task; never
  * blocks. Dropped unless the button is held and the Floor is asked for or ours. */
 void session_send_pcm(const int16_t *samples, size_t n);
-
-/* Heard Frames, in wire order, on the session task. samples is only good during the call. */
-typedef void (*session_pcm_sink)(const int16_t *samples, size_t n, uint16_t spurt);
-void session_set_sink(session_pcm_sink sink);
 
 /* What a screen needs to show. Called on the session task each time any of it changes, and once
  * at start. Set it before session_start. */

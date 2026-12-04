@@ -11,12 +11,15 @@
 #include "freertos/task.h"
 #include "nvs_flash.h"
 
+#include "audio.h"
+#include "pr_version.h"
 #include "session.h"
 #include "ui.h"
 
 #define BUTTON_GPIO GPIO_NUM_0 /* BOOT, active low */
 #define BUTTON_POLL_MS 10
 #define BUTTON_STABLE_POLLS 2
+#define VERSION_LOG_MS 10000
 
 static const char *TAG = "radio";
 static SemaphoreHandle_t s_got_ip;
@@ -107,6 +110,7 @@ void app_main(void) {
         err = nvs_flash_init();
     }
     ESP_ERROR_CHECK(err);
+    ESP_LOGI(TAG, "firmware %s", PR_VERSION);
 
     if (CONFIG_PR_WIFI_SSID[0] == '\0') {
         ESP_LOGE(TAG, "no Wi-Fi name set: run idf.py menuconfig, \"Pop's Radio\"");
@@ -114,6 +118,7 @@ void app_main(void) {
     s_got_ip = xSemaphoreCreateBinary();
     s_talk_lock = xSemaphoreCreateMutex();
     ui_start(on_touch);
+    audio_start();
     wifi_start();
     ESP_LOGI(TAG, "joining Wi-Fi \"%s\"", CONFIG_PR_WIFI_SSID);
     xSemaphoreTake(s_got_ip, portMAX_DELAY);
@@ -121,4 +126,11 @@ void app_main(void) {
     session_set_view_cb(ui_show);
     session_start();
     xTaskCreate(button_task, "button", 3072, NULL, 5, NULL);
+
+    /* An idle puck logs nothing else, so this is how a serial port opened at any time learns which
+     * build is running. */
+    for (;;) {
+        ESP_LOGI(TAG, "firmware %s", PR_VERSION);
+        vTaskDelay(pdMS_TO_TICKS(VERSION_LOG_MS));
+    }
 }
