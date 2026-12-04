@@ -3,7 +3,8 @@
 //
 // The Portal reaches it at popsradio.chrisbarlow.nz/portal/api/channels, behind
 // Cloudflare Access, and the service checks Access's token on every request (#204),
-// through the identity seam (src/identity.ts): a Person or a Steward gets in. The paths below are relative to that, or to /admin/channels.
+// through the identity seam (src/identity.ts): a Person or a Steward gets in. The
+// paths below are relative to that, or to /admin/channels.
 //
 //   GET    /admin/channels              {"list": [Channel, …]} in order, archived ones included
 //   POST   /admin/channels              {"name"} → 201 Channel, last in the order; 409 if the name is taken

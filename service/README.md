@@ -182,7 +182,7 @@ Every route asks one function, `identify` in `src/identity.ts`, who sent the req
 - a **Radio**: by its key, from a request signed as RFC 0003 says, checked by the Account's pairing. Main has no pairing yet (`TEMPORARY(#206, #207)`), so every signed request is nobody, 403 `not paired`. `TEMPORARY(hack day):` the shared test token is a Radio with no key of its own
 - **nobody**
 
-The first credential the request carries decides: the `Cf-Access-Jwt-Assertion` header, then a `sig` parameter, then `token`. One that doesn't check out is nobody, whatever else the request carries. The Portal API lets in a Person or a Steward; the Channel route, `/transcribe` and `/transcripts` a Radio; `/admin/*` only the test token. Replacing Access with the service's own sign-in changes only this seam. `test/identity.test.mjs` checks it with tokens signed in the test, and fails if any other file in `src/` reads a token or signature.
+The first credential that checks out decides, in this order: the `Cf-Access-Jwt-Assertion` header, then a `sig` parameter, then `token`. So the test token still works beside a refused signature or a junk Access header, as it did before the seam; a route that needs a Radio's own key will ask for one (`key !== null`). The Portal API lets in a Person or a Steward; the Channel route, `/transcribe` and `/transcripts` a Radio; `/admin/*` only the test token. Replacing Access with the service's own sign-in changes only this seam. `test/identity.test.mjs` checks it with tokens signed in the test, and fails if any other file in `src/` reads a token or signature.
 
 ```
 set -a; . service/.portal-service-token; set +a

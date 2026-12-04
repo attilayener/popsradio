@@ -4,6 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
+import { register } from "node:module";
 import { identify } from "../src/identity.ts";
 
 const TEAM = "team.cloudflareaccess.com";
@@ -123,16 +124,39 @@ test("no credential at all: nobody", async () => {
   assert.deepEqual(await identify(req(), env()), { kind: "nobody" });
 });
 
-test("one credential decides: a bad one isn't rescued by another the request also carries", async () => {
+test("the first credential that checks out decides: a refused one beside the test token leaves the token's Radio, as before the seam", async () => {
   const badAccess = { "Cf-Access-Jwt-Assertion": "not.a.token" };
-  assert.equal((await identify(req(`?token=${TOKEN}`, badAccess), env())).kind, "nobody");
-  assert.equal((await identify(req(`?key=${KEY}&ts=1&nonce=n&sig=forged&token=${TOKEN}`), env(), { pairing })).kind, "nobody");
+  assert.deepEqual(await identify(req(`?token=${TOKEN}`, badAccess), env()), { kind: "radio", key: null });
+  assert.deepEqual(await identify(req(`?key=${KEY}&ts=1&nonce=n&sig=forged&token=${TOKEN}`), env(), { pairing }), { kind: "radio", key: null });
+  assert.deepEqual(await identify(req(`?key=${KEY}&ts=1&nonce=n&sig=good&token=${TOKEN}`), env()), { kind: "radio", key: null });
+  // A good Access token comes first, as the Portal API has always taken it.
+  assert.equal((await identify(await withAccess({ email: "pop@example.com" }).then((r) => req(`?token=${TOKEN}`, Object.fromEntries(r.headers))), env())).kind, "person");
+});
+
+test("a Radio route answers the test token as before, whatever else the request carries", async () => {
+  // Lets Node load transcribe.ts's imports, which leave off ".ts" (as no-speech.test.mjs does).
+  register("data:text/javascript," + encodeURIComponent(`export function resolve(spec, ctx, next) { return next(/^\\.\\/[\\w-]+$/.test(spec) ? spec + ".ts" : spec, ctx); }`));
+  const { transcripts } = await import("../src/transcribe.ts");
+  const ask = async (query, headers = {}) => {
+    const url = new URL(`https://pops-api.chrisbarlow.nz/transcripts?channel=Bad_Name&before=5${query}`);
+    return (await transcripts(new Request(url, { headers }), env(), url)).status;
+  };
+  // Past the check, the bad channel is 400; refused at it, 401.
+  assert.equal(await ask(`&token=${TOKEN}`), 400);
+  assert.equal(await ask(`&token=${TOKEN}&key=${KEY}&ts=1&nonce=n&sig=x`), 400);
+  assert.equal(await ask(`&token=${TOKEN}`, { "Cf-Access-Jwt-Assertion": "not.a.token" }), 400);
+  assert.equal(await ask("&token=wrong"), 401);
+  assert.equal(await ask(""), 401);
+});
+
+test("a refused signature and a wrong token: nobody, with the pairing's refusal", async () => {
+  assert.deepEqual(await identify(req(`?key=${KEY}&ts=1&nonce=n&sig=forged&token=wrong`), env(), { pairing }), { kind: "nobody", refused: { status: 401, error: "bad signature" } });
 });
 
 // Nothing but the seam reads a credential (#330). The seam's own files may; any other
 // file in src/ that does fails here, and so fails CI.
 const SEAM = new Set(["identity.ts", "access.ts", "token.ts"]);
-const READS = [/Cf-Access-Jwt-Assertion/i, /\.get\(\s*["'](token|sig|key)["']\s*\)/, /\btokenOk\b/, /\bverifyAccess\b/, /\baccessWho\b/, /\bheaders\.get\(\s*["']Authorization["']/i];
+const READS = [/Cf-Access-Jwt-Assertion/i, /\.get\(\s*["'](token|sig|key)["']\s*\)/, /\btokenOk\b/, /\bverifyAccess\b/, /\baccessPerson\b/, /\bheaders\.get\(\s*["']Authorization["']/i];
 
 test("no route reads a token or signature except through the seam", async () => {
   const dir = new URL("../src/", import.meta.url);

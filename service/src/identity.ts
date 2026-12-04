@@ -3,24 +3,26 @@
 // else reads a token, a header that carries one, or a signature. Replacing Cloudflare
 // Access with the service's own sign-in later changes only this file and access.ts.
 //
-// The request's credential decides, the first it carries of:
+// The first of these the request carries that checks out decides:
 //
 //   1. a Cf-Access-Jwt-Assertion header: Cloudflare Access's token (src/access.ts). A
 //      Person, by their email (or `service:<client id>` for an Access service token);
 //      a Steward if that is on the STEWARDS list.
 //   2. a `sig` query parameter: a request signed with a Radio's key (RFC 0003), which
 //      the Account's pairing checks. A Radio, by its key.
-//   3. a `token` query parameter: TEMPORARY(hack day) the shared test token
+//   3. a `token` query parameter. TEMPORARY(hack day): the shared test token
 //      (src/token.ts). A Radio with no key of its own.
 //
-// A credential that doesn't check out is nobody: another one on the same request
-// doesn't rescue it. A request with none is nobody.
+// None that checks out is nobody, with the pairing's refusal if a signature was
+// refused. The routes answer as they did before the seam, when each read only its own
+// credential: a route that needs a Radio's own key asks for `key !== null`, so the
+// test token beside a refused signature doesn't pass for one.
 //
 // STEWARDS is a plain var: emails, or `service:<client id>` for an Access service
 // token, separated by commas or spaces, matched without regard to case. Empty by
 // default; set by hand.
 
-import { accessWho } from "./access.ts";
+import { accessPerson } from "./access.ts";
 import { tokenOk } from "./token.ts";
 
 /** What the Account's pairing knows of a Radio. #207's PairedRadio (src/paired.ts) is one. */
@@ -70,23 +72,21 @@ const NO_PAIRING: RadioCheck = {
 /** Who is asking: a Person, a Steward, a Radio, or nobody. */
 export async function identify(request: Request, env: Env, opts: IdentifyOpts = {}): Promise<Identity> {
   const jwt = request.headers.get("Cf-Access-Jwt-Assertion");
-  if (jwt !== null) {
-    const who = await accessWho(jwt, env);
-    if (who === null) return { kind: "nobody" };
-    return { kind: stewards(env).has(who.toLowerCase()) ? "steward" : "person", who };
-  }
+  const who = jwt === null ? null : await accessPerson(jwt, env);
+  if (who !== null) return { kind: stewards(env).has(who.toLowerCase()) ? "steward" : "person", who };
 
   const url = new URL(request.url);
+  let refused: { status: number; error: string } | undefined;
   if (url.searchParams.has("sig")) {
     const got = await (opts.pairing ?? NO_PAIRING).verify(request, url, opts.body ?? null);
     if ("radio" in got) return { kind: "radio", key: got.radio.key, radio: got.radio };
     console.log(`radio signature refused: ${got.status} ${got.error}`);
-    return { kind: "nobody", refused: { status: got.status, error: got.error } };
+    refused = { status: got.status, error: got.error };
   }
 
   const token = url.searchParams.get("token");
   if (token !== null && (await tokenOk(token, env))) return { kind: "radio", key: null };
-  return { kind: "nobody" };
+  return refused ? { kind: "nobody", refused } : { kind: "nobody" };
 }
 
 /** TEMPORARY(hack day): true for the holder of the shared test token. */

@@ -106,7 +106,7 @@ async function teamKeys(issuer: string, fresh: boolean): Promise<JsonWebKey[]> {
  * is a good Access token for the Portal app, else null. Only the identity seam
  * (src/identity.ts) asks: it reads the header.
  */
-export async function accessWho(jwt: string, env: Env): Promise<string | null> {
+export async function accessPerson(jwt: string, env: Env): Promise<string | null> {
   const { ACCESS_AUD: aud = "", ACCESS_TEAM_DOMAIN: team = "" } = env;
   const issuer = team ? `https://${team}` : "";
   const now = Math.floor(Date.now() / 1000);
