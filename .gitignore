@@ -1,0 +1,2 @@
+# Blender writes a .blend1 backup each time it saves over a .blend
+*.blend1
