@@ -8,8 +8,13 @@
 <meta name="robots" content="noindex">
 <link rel="icon" type="image/svg+xml" href="images/favicon.svg">
 <!-- ?v=: bump when talk.css or talk.js changes, so a browser holding the old copy (GitHub Pages caches 10 min) fetches the new one with the new page. -->
-<link rel="stylesheet" href="talk.css?v=196">
-<script type="module" src="talk.js?v=196"></script>
+<link rel="stylesheet" href="talk.css?v=197">
+<script type="module" src="talk.js?v=197"></script>
+<!-- Which codec this browser sends (#56): codec 0 (raw PCM) unless switched on. Open
+     talk.html?codec=1 to send Opus (codec 1), talk.html?codec=0 to go back; either is
+     remembered in this browser (localStorage talk-codec) and holds from the next Turn.
+     Every Radio plays both codecs whatever it sends. The strip shows "· Opus" while
+     sending Opus, and the console says which codec at each join. -->
 </head>
 <body>
 <main>
@@ -42,6 +47,7 @@
       <div id="who"></div>
       <div id="detail"></div>
     </div>
+    <p id="codec-note" class="small" role="status" hidden></p>
     <ul id="members" aria-label="Members"></ul>
     <ol id="transcripts" aria-label="Transcripts" aria-live="polite"></ol>
     <button id="talk" type="button">HOLD TO TALK</button>

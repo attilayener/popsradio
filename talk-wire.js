@@ -13,7 +13,7 @@ export const SUBPROTOCOL = `overline.v${VERSION}`;
 export function agreedVersion(answered) {
   return answered === SUBPROTOCOL ? VERSION : null;
 }
-export const CODEC_PCM = 0; // TEMPORARY(hack day): raw 16 kHz PCM until Opus (codec 1) is agreed
+export const CODEC_PCM = 0; // codec 0, raw 16 kHz PCM: every Radio decodes it, and may send it
 export const HEADER_BYTES = 8;
 export const SAMPLE_RATE = 16000;
 export const FRAME_SAMPLES = 320; // 20 ms
