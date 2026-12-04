@@ -27,8 +27,11 @@ cd firmware
 idf.py build                  # the first build fetches the board's components and makes sdkconfig
 python3 set-wifi.py           # asks for the Wi-Fi name and password; the network must be 2.4 GHz
 idf.py menuconfig             # "Pop's Radio": the Channel, this Radio's name, and the token
-idf.py flash monitor          # Ctrl-] leaves the monitor
+./puck.sh idf.py flash        # or plain `idf.py flash monitor`; Ctrl-] leaves the monitor
+./puck.sh log 20              # the puck's log for 20 s, without resetting it
 ```
+
+- **Use `./puck.sh` when more than one shell or agent might reach the puck.** It runs one command on the puck's serial port at a time, and the others wait. Without it, a log read can land in the middle of someone else's flash and leave the puck unbootable ("Factory app partition is not bootable"). Flashing again fixes that.
 
 - **Everything you set lands in `sdkconfig`,** which git ignores. Nothing secret goes in the repo.
 - **The token** is the shared test token, for now. Ask Chris or Richard for it. `TEMPORARY(hack day):` the Portal's pairing will replace it (#200).
