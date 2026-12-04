@@ -7,8 +7,10 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.log10
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
@@ -29,9 +31,20 @@ import kotlin.math.sqrt
  * The RECORD_AUDIO permission is granted at install (`adb install -g`), so nobody taps
  * a dialog on the R1.
  */
-class MicSource(private val audioSource: Int, private val sourceName: String) : FrameSource {
-    // TEMPORARY(hack day): raw 16 kHz PCM (codec 0); Opus (codec 1) comes in protocol v0.2.
-    private val buffer = PreRollBuffer(maxFrames = PRE_ROLL_FRAMES)
+class MicSource(
+    private val audioSource: Int,
+    private val sourceName: String,
+    /** The send-codec switch (#55, [SendCodec]), read at each press. */
+    sendCodec: () -> Int = { SendCodec.DEFAULT },
+    /**
+     * A test aid (#55): each kept Frame is a 440 Hz tone in place of what the microphone
+     * heard, so a Turn can be sent from the laptop (`tools/r1/hold-talk.sh`) without
+     * recording the room. `--es mic tone`; `--es mic voice` puts the microphone back.
+     */
+    private val testTone: Boolean = false,
+) : FrameSource {
+    /** The press's Frames, in the codec the switch said at button down, waiting as Pre-roll (#55). */
+    private val capture = TurnCapture(sendCodec, MediaCodecOpusEncoder::create, maxFrames = PRE_ROLL_FRAMES)
     /** The open microphone, if any. Its thread sets this back to null if the microphone fails. */
     private val reader = AtomicReference<Reader?>(null)
     private var openedForPress = false
@@ -48,27 +61,38 @@ class MicSource(private val audioSource: Int, private val sourceName: String) : 
     override fun open() {
         val r = Reader()
         if (reader.compareAndSet(null, r)) r.start()
+        prepareEncoder()
     }
+
+    /** If the switch says codec 1, make the next press's Opus encoder now, on its own thread (#55). */
+    fun prepareEncoder() = Thread({ capture.prepare() }, "opus-prepare").start()
 
     override fun close() {
         endPress()
+        capture.release()
         reader.getAndSet(null)?.running = false
     }
 
     override fun start() {
-        buffer.discard()
+        val t0 = SystemClock.elapsedRealtime()
+        val codec = capture.start()
+        if (codec == FrameHeader.CODEC_OPUS) {
+            Log.i(TAG, "Sending codec 1 (Opus): encoder ready in ${SystemClock.elapsedRealtime() - t0} ms")
+            prepareEncoder() // for the press after this one
+        }
         if (reader.get() == null) { open(); openedForPress = true }
-        press = Press(SystemClock.elapsedRealtime())
+        press = Press(t0)
     }
 
-    override fun drain(): List<ByteArray> = buffer.drain()
+    override fun drain(): List<SourceFrame> = capture.drain()
 
     override fun stop() {
         endPress()
+        capture.stop()
         if (openedForPress) { openedForPress = false; reader.getAndSet(null)?.running = false }
     }
 
-    override fun discard() = buffer.discard()
+    override fun discard() = capture.discard()
 
     private val mute = CaptureMute()
 
@@ -80,7 +104,7 @@ class MicSource(private val audioSource: Int, private val sourceName: String) : 
         press = null
         val rms = if (p.frames > 0) sqrt(p.sumSquares / (p.frames * SAMPLES)) else 0.0
         Log.i(TAG, "Kept ${p.frames} Frames ($sourceName), RMS ${dbfs(rms)} dBFS, peak ${dbfs(p.peak.toDouble())} dBFS, " +
-            "${buffer.dropped} dropped from a full Pre-roll so far")
+            "${capture.dropped} dropped from a full Pre-roll so far, ${capture.encodeFailures} Opus encode failures")
     }
 
     /** Reads the microphone 20 ms at a time, on its own thread, while the source is open. */
@@ -124,11 +148,12 @@ class MicSource(private val audioSource: Int, private val sourceName: String) : 
                     if (got < SAMPLES) break // closing mid-Frame: drop the part
                     if (first) { first = false; Log.i(TAG, "Microphone open ($sourceName): first 20 ms read ${SystemClock.elapsedRealtime() - openedAt} ms after opening") }
                     val p = press ?: continue // the button is up: throw it away
+                    if (testTone) toneInto(samples, p.frames) // `--es mic tone`: the room is never kept
                     mute.apply(samples, SystemClock.elapsedRealtime()) // the chirp plays: send silence
                     if (p.frames == 0) Log.i(TAG, "First kept Frame ${SystemClock.elapsedRealtime() - p.downAt} ms after button down")
                     for (s in samples) { p.sumSquares += s * s.toDouble(); if (abs(s.toInt()) > p.peak) p.peak = abs(s.toInt()) }
                     p.frames++
-                    buffer.add(PreRollBuffer.toLittleEndian(samples, SAMPLES))
+                    capture.add(samples)
                 }
             } finally {
                 try { rec.stop() } catch (_: IllegalStateException) {}
@@ -136,6 +161,11 @@ class MicSource(private val audioSource: Int, private val sourceName: String) : 
                 Log.i(TAG, "Microphone closed")
             }
         }
+    }
+
+    /** Frame [n] of a continuous 440 Hz tone at about a third of full scale. */
+    private fun toneInto(samples: ShortArray, n: Int) {
+        for (i in samples.indices) samples[i] = (10_000 * sin(2 * PI * 440 * (n * SAMPLES + i) / RATE)).toInt().toShort()
     }
 
     private fun dbfs(x: Double) = if (x <= 0) "-inf" else "%.1f".format(20 * log10(x / 32768.0))

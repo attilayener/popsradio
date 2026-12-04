@@ -24,14 +24,26 @@ interface FrameSource {
     /** The button went down: start capturing now. */
     fun start()
 
-    /** The payloads ready to send, oldest first, each one Frame's audio. May be empty. */
-    fun drain(): List<ByteArray>
+    /** The Frames ready to send, oldest first. May be empty. One Turn's Frames all have the same codec. */
+    fun drain(): List<SourceFrame>
 
     /** The button came up: stop capturing. What's already captured still drains. */
     fun stop()
 
     /** Throw away anything held: the Turn won't happen. */
     fun discard()
+}
+
+/**
+ * One Frame's audio from a [FrameSource]: [payload] in [codec], as it goes on the wire,
+ * and the 20 ms of 16 kHz little-endian [pcm] it was made from, for the recording
+ * POSTed for transcribing (protocol.md "Transcripts"). For codec 0 they are the same bytes.
+ */
+class SourceFrame(val codec: Int, val payload: ByteArray, val pcm: ByteArray) {
+    companion object {
+        /** A codec 0 Frame: the PCM is the payload. */
+        fun pcm(bytes: ByteArray) = SourceFrame(FrameHeader.CODEC_PCM, bytes, bytes)
+    }
 }
 
 /**
@@ -62,7 +74,7 @@ interface FrameSink {
 class SilentSource : FrameSource {
     private var on = false
     override fun start() { on = true }
-    override fun drain(): List<ByteArray> = if (on) listOf(ByteArray(FrameHeader.PCM_BYTES)) else emptyList()
+    override fun drain(): List<SourceFrame> = if (on) listOf(SourceFrame.pcm(ByteArray(FrameHeader.PCM_BYTES))) else emptyList()
     override fun stop() { on = false }
     override fun discard() { on = false }
 }

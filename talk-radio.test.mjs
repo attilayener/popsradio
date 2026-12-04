@@ -40,6 +40,8 @@ test("two Radios join, hold the Floor, and hear each other", { skip: !reachable 
   const b = make("Tab B");
   assert.ok(await until(() => a.view().members.length === 2 && b.view().members.length === 2), "each sees the other join");
   assert.equal(a.view().state, STATES.READY);
+  assert.equal(a.ws.protocol, "overline.v1", "overline.v1 offered and answered (#152)");
+  assert.equal(a.version, 1);
 
   a.press();
   assert.ok(await until(() => a.view().state === STATES.TALKING), "A shows TALKING once granted");

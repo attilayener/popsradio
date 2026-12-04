@@ -7,6 +7,8 @@
 // {"t":"transcript","who","spurt","text"} to every Member, the Talker included.
 // Without channel it only answers, as before. While the Channel is Private
 // (protocol, "Private", #123) it answers 409 and makes, sends and keeps nothing.
+// A Turn with no real speech in it (#164, see words.ts) is answered {"text": ""},
+// and nothing is sent or kept.
 //
 //   curl -X POST --data-binary @turn.wav -H 'Content-Type: audio/wav' \
 //        'http://127.0.0.1:8787/transcribe?token=<token>&channel=family&who=1&spurt=12'
@@ -27,8 +29,8 @@
 
 import { transcriptTarget, transcriptsQuery } from "./params";
 import { tokenOk } from "./token";
+import { MODEL, turnWords } from "./words";
 
-const MODEL = "@cf/openai/whisper-large-v3-turbo";
 // The longest Turn: 60 s from the grant (the service's limit), up to 1 s of Pre-roll
 // from before it, and a second spare, at 16 kHz mono 16-bit.
 const MAX_SECONDS = 62;
@@ -78,7 +80,7 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
     console.error("transcribe failed", e);
     return json({ error: "Transcription failed" }, 502, request);
   }
-  if (channel) {
+  if (channel && text) {
     try {
       // Private here means the mode flipped while Whisper was working.
       if ((await channel.transcript(target.who, target.spurt, text)) === "private") return isPrivate();
@@ -99,16 +101,12 @@ export async function transcripts(request: Request, env: Env, url: URL): Promise
   return json({ list: await channel.transcripts(query.before) }, 200, request);
 }
 
-/** The Turn's words: Whisper's, or FAKE_TRANSCRIPT's under `wrangler dev --local`. */
-async function words(wav: Uint8Array, env: Env): Promise<string> {
+/**
+ * The Turn's words (see words.ts), or FAKE_TRANSCRIPT's under `wrangler dev --local`:
+ * every Turn's, silence included, since the smoke and web checks send silent Turns.
+ */
+function words(wav: Uint8Array, env: Env): Promise<string> {
   const fake = (env as Env & { FAKE_TRANSCRIPT?: string }).FAKE_TRANSCRIPT;
-  if (fake !== undefined) return fake;
-  const result = await env.AI.run(MODEL, { audio: toBase64(wav) });
-  return (result.text ?? "").trim();
-}
-
-function toBase64(bytes: Uint8Array): string {
-  let s = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(s);
+  if (fake !== undefined) return Promise.resolve(fake);
+  return turnWords(wav, (ask) => env.AI.run(MODEL, ask));
 }

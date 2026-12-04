@@ -2,7 +2,18 @@
 // the Channel URL and the reconnect delay. No DOM, so node --test can check it.
 
 export const VERSION = 1;
-export const CODEC_PCM = 0; // TEMPORARY(hack day): raw 16 kHz PCM until Opus (codec 1) is agreed
+/** The WebSocket subprotocol offered for VERSION (docs/protocol.md "Subprotocol"). */
+export const SUBPROTOCOL = `overline.v${VERSION}`;
+
+/**
+ * The version a connection agreed, from the subprotocol the service answered:
+ * VERSION for ours, or null for anything else, including none, which fails the
+ * connection (a browser does this itself; this catches any other WebSocket).
+ */
+export function agreedVersion(answered) {
+  return answered === SUBPROTOCOL ? VERSION : null;
+}
+export const CODEC_PCM = 0; // codec 0, raw 16 kHz PCM: every Radio decodes it, and may send it
 export const HEADER_BYTES = 8;
 export const SAMPLE_RATE = 16000;
 export const FRAME_SAMPLES = 320; // 20 ms

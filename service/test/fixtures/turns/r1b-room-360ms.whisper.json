@@ -1,0 +1,169 @@
+{
+  "model": "@cf/openai/whisper-large-v3-turbo",
+  "asks": {
+    "plain": {},
+    "vad": {
+      "vad_filter": true
+    },
+    "en": {
+      "language": "en"
+    },
+    "vad_en": {
+      "vad_filter": true,
+      "language": "en"
+    }
+  },
+  "at": "2026-12-04T00:53:31.615Z",
+  "answers": {
+    "plain": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 0.472900390625,
+        "duration": 0.36,
+        "duration_after_vad": 0.36
+      },
+      "text": "We'll be right back.",
+      "word_count": 4,
+      "segments": [
+        {
+          "start": 0,
+          "end": 0.16,
+          "text": " We'll be right back.",
+          "temperature": 0,
+          "avg_logprob": -0.5269097222222222,
+          "compression_ratio": 0.7142857142857143,
+          "no_speech_prob": 0,
+          "words": [
+            {
+              "word": " We'll",
+              "start": 0,
+              "end": 0.14
+            },
+            {
+              "word": " be",
+              "start": 0.14,
+              "end": 0.14
+            },
+            {
+              "word": " right",
+              "start": 0.14,
+              "end": 0.16
+            },
+            {
+              "word": " back.",
+              "start": 0.16,
+              "end": 0.16
+            }
+          ],
+          "word_count": 4
+        }
+      ],
+      "vtt": "WEBVTT\n\n00:00.000 --> 00:00.140\n We'll\n\n00:00.140 --> 00:00.140\n be\n\n00:00.140 --> 00:00.160\n right\n\n00:00.160 --> 00:00.160\n back.\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 0.279781426224
+      }
+    },
+    "vad": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 0.51708984375,
+        "duration": 0.36,
+        "duration_after_vad": 0
+      },
+      "text": "",
+      "word_count": 0,
+      "segments": [],
+      "vtt": "WEBVTT\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 0.279781426224
+      }
+    },
+    "en": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 1,
+        "duration": 0.36,
+        "duration_after_vad": 0.36
+      },
+      "text": "We'll be right back.",
+      "word_count": 4,
+      "segments": [
+        {
+          "start": 0,
+          "end": 0.16,
+          "text": " We'll be right back.",
+          "temperature": 0,
+          "avg_logprob": -0.5269097222222222,
+          "compression_ratio": 0.7142857142857143,
+          "no_speech_prob": 0,
+          "words": [
+            {
+              "word": " We'll",
+              "start": 0,
+              "end": 0.14
+            },
+            {
+              "word": " be",
+              "start": 0.14,
+              "end": 0.14
+            },
+            {
+              "word": " right",
+              "start": 0.14,
+              "end": 0.16
+            },
+            {
+              "word": " back.",
+              "start": 0.16,
+              "end": 0.16
+            }
+          ],
+          "word_count": 4
+        }
+      ],
+      "vtt": "WEBVTT\n\n00:00.000 --> 00:00.140\n We'll\n\n00:00.140 --> 00:00.140\n be\n\n00:00.140 --> 00:00.160\n right\n\n00:00.160 --> 00:00.160\n back.\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 0.279781426224
+      }
+    },
+    "vad_en": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 1,
+        "duration": 0.36,
+        "duration_after_vad": 0
+      },
+      "text": "",
+      "word_count": 0,
+      "segments": [],
+      "vtt": "WEBVTT\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 0.279781426224
+      }
+    }
+  }
+}

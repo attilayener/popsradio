@@ -21,6 +21,19 @@ The app for the flashed Rabbit R1s. It talks to the [channel service](../service
   - **The microphone source** is VOICE_COMMUNICATION, with the platform's noise suppression and gain control. It came out about 4 dB louder than MIC, with an SNR of 23 to 34 dB against MIC's 14 to 20 dB on the R1. Change it with `--es mic mic` or `--es mic voice`.
   - **The microphone permission** is granted at install (`adb install -g`, in `tools/r1/install-app.sh`), so nobody taps a dialog on the R1.
   - `adb logcat -s PopsCapture PopsChannel` shows each press: when the first Frame was kept, the Frames and level, and what went out (`→ end, after 254 Frames`, or `denied: 0 Frames sent`).
+  - **A test tone in place of the microphone:** `--es mic tone` sends a 440 Hz tone for as long as the button is held, so a Turn can be sent from the laptop with `tools/r1/hold-talk.sh` without recording the room. `--es mic voice` puts the microphone back. It is remembered, so put it back.
+- **Opus, codec 1** (`TurnCapture`, `FrameDecoder`, `MediaCodecOpus.kt`, #55, RFC 0002). The R1 **plays both codecs whatever it sends**, and **sends codec 0 unless switched**, so nothing sends Opus until every Radio decodes it.
+  - **The send-codec switch** is a remembered setting, changed over adb with no rebuild, and takes effect from the next press:
+
+    ```
+    adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es codec 1   # send Opus (codec 1)
+    adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es codec 0   # back to raw PCM (codec 0), the default
+    ```
+
+    `adb logcat -s PopsChannel` says which at every join (`Sending codec 1 (Opus); playing codec 0 and codec 1`) and when it changes (`Send codec: codec 0 (raw PCM), from the next press`).
+  - **Sending** uses the platform encoder (`c2.android.opus.encoder` on the R1): 16 kHz mono, 20 ms, 24 kbit/s CBR, so every Frame is 68 bytes. FEC and DTX are libopus's default, off. Each press gets a fresh encoder, made ahead on its own thread because making one takes about 100 ms. Pre-roll is kept as encoded Frames and thrown away with its encoder on `denied`. The WAV POSTed for transcribing is still the 16 kHz PCM that was fed to the encoder. If no encoder can be made, that Turn goes as codec 0.
+  - **Playing** uses `c2.android.opus.decoder`, a fresh one for each Turn (new `sender` or `spurt`). It decodes at 48 kHz, which a low-pass filter brings down to 16 kHz for playback. A Frame it rejects is dropped, and a lost or dropped Frame plays as silence, since MediaCodec has no packet loss concealment. `adb logcat -s PopsPlayback PopsOpus` shows each heard Turn: `Turn heard from 2: codec 1: 136 Frames decoded (43520 samples, RMS -24.2 dBFS), 0 rejected`.
+  - **To test playback without a person talking,** `node test/opus-talker.mjs` in `service/` sends a WAV or a tone as codec 1 Frames (`--drop 10,11` leaves Frames out). It needs ffmpeg with libopus.
 - **Sounds** (`Sounds`, `CuePlayer`, #46), made in code and played on the media stream, as protocol v0.1's "What clients show and play" table sets out:
   - a squelch chirp on `granted`, but none if the button came up first
   - a low double buzz when the button goes down with no connection
@@ -33,7 +46,8 @@ The app for the flashed Rabbit R1s. It talks to the [channel service](../service
 - **Wi-Fi** is kept out of power save with a low-latency Wi-Fi lock while the radio screen is in front.
 
 To press the side button from the laptop, at the kernel so it goes through the Magisk remap: `tools/r1/hold-talk.sh <adb serial> <seconds>`.
-- **Connection:** follows the protocol. It pings every 30 s exactly as `{"t":"ping"}`, so the service's automatic reply answers. It treats the link as down if no pong arrives within 10 s, and reconnects after 1 s, doubling up to 30 s, with up to 1 s of jitter.
+- **Connection:** follows the protocol. It pings every 30 s exactly as `{"t":"ping"}`, so the service's automatic reply answers. It treats the link as down if no pong arrives within 10 s, and reconnects after 1 s, doubling up to 30 s, with up to 1 s of jitter. The backoff goes back to 1 s only on a good `joined`.
+- **The subprotocol** (`Subprotocol`, #151, RFC 0001). The R1 offers `Sec-WebSocket-Protocol: overline.v1`. OkHttp doesn't check the 101's answer, so the app does: a subprotocol it didn't offer fails the connection (not connected, reconnect with backoff), and a `joined` whose `v` isn't the agreed version is closed with 1002 and reconnected. If the 101 carries no subprotocol, `joined`'s `v` must be 1. `adb logcat -s PopsChannel` shows `Subprotocol: offered overline.v1, the service answered overline.v1` and `Joined #test as id 1, Overline v1`.
 - **The same sound levels on every R1.** The home screen sets them each time it starts, including at boot: media 19/25, ring 5/7, notifications 5/7, alarm 5/7 and calls 3/5. It also puts the ringer back to normal if it has been left on vibrate or silent. On the R1, the system volume is linked to ring, so it isn't set separately: setting it to 3 had pulled ring down to 3.
 - **The home screen** (`HomeActivity`) has two big buttons: **Pop's Radio** (orange) and **Zello** (grey, the hack-day fallback). It replaces Olauncher as the R1's home app. Settings and the power menu stay in Quick Settings: swipe down twice.
 

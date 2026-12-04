@@ -1,0 +1,175 @@
+{
+  "model": "@cf/openai/whisper-large-v3-turbo",
+  "asks": {
+    "plain": {},
+    "vad": {
+      "vad_filter": true
+    },
+    "en": {
+      "language": "en"
+    },
+    "vad_en": {
+      "vad_filter": true,
+      "language": "en"
+    }
+  },
+  "at": "2026-12-04T00:59:17.566Z",
+  "answers": {
+    "plain": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 0.9794921875,
+        "duration": 2.04,
+        "duration_after_vad": 2.04
+      },
+      "text": "Yes.",
+      "word_count": 1,
+      "segments": [
+        {
+          "start": 0,
+          "end": 1.42,
+          "text": " Yes.",
+          "temperature": 0,
+          "avg_logprob": -0.61484375,
+          "compression_ratio": 0.3333333333333333,
+          "no_speech_prob": 0,
+          "words": [
+            {
+              "word": " Yes.",
+              "start": 0,
+              "end": 1.42
+            }
+          ],
+          "word_count": 1
+        }
+      ],
+      "vtt": "WEBVTT\n\n00:00.000 --> 00:01.420\n Yes.\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 1.5854280819359998
+      }
+    },
+    "vad": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 0.994140625,
+        "duration": 2.04,
+        "duration_after_vad": 1.224
+      },
+      "text": "Yes.",
+      "word_count": 1,
+      "segments": [
+        {
+          "start": 0.82,
+          "end": 1.4,
+          "text": " Yes.",
+          "temperature": 0,
+          "avg_logprob": -0.61640625,
+          "compression_ratio": 0.3333333333333333,
+          "no_speech_prob": 0,
+          "words": [
+            {
+              "word": " Yes.",
+              "start": 0.82,
+              "end": 1.4
+            }
+          ],
+          "word_count": 1
+        }
+      ],
+      "vtt": "WEBVTT\n\n00:00.820 --> 00:01.400\n Yes.\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 1.5854280819359998
+      }
+    },
+    "en": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 1,
+        "duration": 2.04,
+        "duration_after_vad": 2.04
+      },
+      "text": "Yes.",
+      "word_count": 1,
+      "segments": [
+        {
+          "start": 0,
+          "end": 1.42,
+          "text": " Yes.",
+          "temperature": 0,
+          "avg_logprob": -0.61484375,
+          "compression_ratio": 0.3333333333333333,
+          "no_speech_prob": 0,
+          "words": [
+            {
+              "word": " Yes.",
+              "start": 0,
+              "end": 1.42
+            }
+          ],
+          "word_count": 1
+        }
+      ],
+      "vtt": "WEBVTT\n\n00:00.000 --> 00:01.420\n Yes.\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 1.5854280819359998
+      }
+    },
+    "vad_en": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 1,
+        "duration": 2.04,
+        "duration_after_vad": 1.224
+      },
+      "text": "Yes.",
+      "word_count": 1,
+      "segments": [
+        {
+          "start": 0.82,
+          "end": 1.4,
+          "text": " Yes.",
+          "temperature": 0,
+          "avg_logprob": -0.61640625,
+          "compression_ratio": 0.3333333333333333,
+          "no_speech_prob": 0,
+          "words": [
+            {
+              "word": " Yes.",
+              "start": 0.82,
+              "end": 1.4
+            }
+          ],
+          "word_count": 1
+        }
+      ],
+      "vtt": "WEBVTT\n\n00:00.820 --> 00:01.400\n Yes.\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 1.5854280819359998
+      }
+    }
+  }
+}
