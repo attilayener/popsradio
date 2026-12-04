@@ -44,6 +44,8 @@ export function readWav(bytes: Uint8Array | ArrayBuffer): Pcm {
     if (id === "fmt ") fmt = { format: v.getUint16(at + 8, true), channels: v.getUint16(at + 10, true), rate: v.getUint32(at + 12, true), bits: v.getUint16(at + 22, true) };
     if (id === "data") {
       if (!fmt || fmt.format !== 1 || fmt.bits !== 16 || fmt.channels !== 1) throw new Error("Not a 16-bit mono PCM WAV");
+      // A rate this low makes a 20 ms window empty, and measure() would never end.
+      if (fmt.rate < 1000) throw new Error(`Not a usable rate: ${fmt.rate} Hz`);
       const n = Math.floor(Math.min(size, b.byteLength - at - 8) / 2);
       const samples = new Int16Array(n);
       for (let i = 0; i < n; i++) samples[i] = v.getInt16(at + 8 + i * 2, true);

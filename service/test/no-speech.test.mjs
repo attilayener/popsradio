@@ -140,6 +140,20 @@ test("a WAV that can't be measured (not 16-bit mono) still goes to the model", a
   assert.equal(r.text, "Hello.");
 });
 
+test("loud but under 0.3 s of speech: past the gate, but not asked again when the filter empties it", async () => {
+  const r = await post(toneTurn(0.28, -6), { answer: (input) => ({ text: input.vad_filter ? "" : "Thank you." }) });
+  assert.deepEqual(r.asks.map((a) => !!a.vad_filter), [true]);
+  assert.equal(r.text, "");
+});
+
+test("a WAV with a rate of 0 is still answered, not measured", async () => {
+  const zero = fixture("tts-ok");
+  new DataView(zero.buffer, zero.byteOffset).setUint32(24, 0, true);
+  const r = await post(zero, { answer: () => ({ text: "" }) });
+  assert.equal(r.status, 200);
+  assert.equal(r.text, "");
+});
+
 test("the model's answer is trimmed, and only white space counts as empty", async () => {
   const words = await post(fixture("tts-ok"), { answer: () => ({ text: "  Okay.  " }) });
   assert.equal(words.text, "Okay.");
