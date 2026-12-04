@@ -29,7 +29,7 @@
 
 import { transcriptTarget, transcriptsQuery } from "./params";
 import { tokenOk } from "./token";
-import { MODEL, turnWords, type Whisper } from "./words";
+import { MODEL, turnWords } from "./words";
 
 // The longest Turn: 60 s from the grant (the service's limit), up to 1 s of Pre-roll
 // from before it, and a second spare, at 16 kHz mono 16-bit.
@@ -75,7 +75,7 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
 
   let text: string;
   try {
-    text = await turnWords(body, whisperFor(env));
+    text = await words(body, env);
   } catch (e) {
     console.error("transcribe failed", e);
     return json({ error: "Transcription failed" }, 502, request);
@@ -101,8 +101,12 @@ export async function transcripts(request: Request, env: Env, url: URL): Promise
   return json({ list: await channel.transcripts(query.before) }, 200, request);
 }
 
-/** The model: Workers AI Whisper, or FAKE_TRANSCRIPT's words for every ask under `wrangler dev --local`. */
-function whisperFor(env: Env): Whisper {
+/**
+ * The Turn's words (see words.ts), or FAKE_TRANSCRIPT's under `wrangler dev --local`:
+ * every Turn's, silence included, since the smoke and web checks send silent Turns.
+ */
+function words(wav: Uint8Array, env: Env): Promise<string> {
   const fake = (env as Env & { FAKE_TRANSCRIPT?: string }).FAKE_TRANSCRIPT;
-  return fake !== undefined ? async () => ({ text: fake }) : (ask) => env.AI.run(MODEL, ask);
+  if (fake !== undefined) return Promise.resolve(fake);
+  return turnWords(wav, (ask) => env.AI.run(MODEL, ask));
 }

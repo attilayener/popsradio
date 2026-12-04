@@ -159,12 +159,13 @@ curl -X POST --data-binary @turn.wav -H 'Content-Type: audio/wav' "http://127.0.
 
 Given a Turn with no speech in it (a click, a breath, room hum, silence), Whisper makes up a stock phrase such as "Thank you." or "You". `src/words.ts` keeps those out, using what #169 measured on the Turns in `test/fixtures/turns/`:
 
+- **A very short or near-silent Turn isn't sent to the model** (#171): under 0.25 s of speech by level, or a peak under -30 dBFS, as `src/turn-level.ts` measures it. That skips 13 of the 14 noise Turns measured, and no speech Turn. A WAV that can't be measured (not 16-bit mono PCM) still goes to the model.
 - **The model is asked with `vad_filter: true`,** its voice-activity filter. It empties every noise Turn measured.
 - **If the filter empties a loud Turn with enough speech in it** (peak at least -10 dBFS and at least 0.3 s of speech by level, as `src/turn-level.ts` measures it), the model is asked again without the filter. The filter dropped one loud, clear "Chris?" through an R1's mic. No noise Turn measured was that loud for that long.
 - **The model's `no_speech_prob` isn't used:** Workers AI gives 0 for every segment, speech or noise.
 - **A Turn with no words left** is answered `{"text": ""}`. Nothing is sent to the Channel and nothing is kept.
 
-`FAKE_TRANSCRIPT` stands in for the model's answer, so under `wrangler dev --local` every Turn still gets its words.
+`FAKE_TRANSCRIPT` stands in for all of this, as before: under `wrangler dev --local` every Turn gets its words, silence included, since the smoke checks and the web tests send silent Turns. So the gate and the filter are tested by `test/no-speech.test.mjs`, not by the smoke checks.
 
 ## Kept Transcripts (#119)
 
