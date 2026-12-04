@@ -38,3 +38,29 @@ test("names that aren't exactly overline.v<N> don't count", () => {
 test("the refusal's body is the RFC's text", () => {
   assert.equal(NO_VERSION, "No supported Overline version");
 });
+
+// The Channel's Durable Object, under Node (fake-channel.mjs): what its 101 carries.
+const { channel } = await import("./fake-channel.mjs");
+
+test("the Channel's 101 carries overline.v1 when offered, and joined says v 1", async () => {
+  const { connect, ch } = await channel(new Map());
+  const res = await connect("Pop", { "Sec-WebSocket-Protocol": "overline.v9, overline.v1" });
+  assert.equal(res.status, 101);
+  assert.equal(res.headers?.["Sec-WebSocket-Protocol"], "overline.v1");
+  assert.equal(ch.ctx.getWebSockets()[0].sent[0].v, 1);
+});
+
+test("the Channel's 101 has no subprotocol when none was offered, and joined still says v 1", async () => {
+  const { connect, ch } = await channel(new Map());
+  const res = await connect("Pop");
+  assert.equal(res.status, 101);
+  assert.equal(res.headers, undefined);
+  assert.equal(ch.ctx.getWebSockets()[0].sent[0].v, 1);
+});
+
+test("the Channel refuses an offer it can't speak and adds no Member", async () => {
+  const { connect, ch } = await channel(new Map());
+  const res = await connect("Pop", { "Sec-WebSocket-Protocol": "overline.v9" });
+  assert.equal(res.status, 400);
+  assert.equal(ch.ctx.getWebSockets().length, 0);
+});

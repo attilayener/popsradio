@@ -3,6 +3,7 @@
 // Durable Object, one per channel.
 
 import { CHANNEL_RE, validName } from "./params";
+import { agree, NO_VERSION } from "./subprotocol";
 import { tokenOk } from "./token";
 import { transcribe, transcripts } from "./transcribe";
 
@@ -32,6 +33,11 @@ export default {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("Expected a WebSocket\n", { status: 426 });
     }
+    // RFC 0001: refuse an offer of no Overline version we speak before the upgrade.
+    const agreed = agree(request.headers.get("Sec-WebSocket-Protocol"));
+    if (!agreed) return new Response(`${NO_VERSION}\n`, { status: 400 });
+    // Accepted as overline.v1 until every Radio offers it; the log says who doesn't yet.
+    if (!agreed.protocol) console.log(`no subprotocol: name=${JSON.stringify(name)} channel=${channel}`);
 
     const stub = env.CHANNEL.get(env.CHANNEL.idFromName(channel));
     return stub.fetch(request);

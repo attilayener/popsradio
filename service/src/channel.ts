@@ -23,8 +23,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { readHeader } from "./frame";
-
-const PROTOCOL_VERSION = 1;
+import { agree, NO_VERSION } from "./subprotocol";
 const MAX_MEMBERS = 10;
 export const SILENCE_MS = 1500;
 export const LIMIT_MS = 60_000;
@@ -94,9 +93,11 @@ export class Channel extends DurableObject<Env> {
     });
   }
 
-  // A new client. The Worker has already checked the token, channel and name.
+  // A new client. The Worker has already checked the token, channel, name and subprotocol.
   async fetch(request: Request): Promise<Response> {
     const name = new URL(request.url).searchParams.get("name") ?? "";
+    const agreed = agree(request.headers.get("Sec-WebSocket-Protocol"));
+    if (!agreed) return new Response(`${NO_VERSION}\n`, { status: 400 });
     await this.dropSilent(); // so joined never lists a Member that's gone
     const isPrivate = await this.isPrivate();
     const kept = await this.transcripts();
@@ -114,7 +115,7 @@ export class Channel extends DurableObject<Env> {
 
     send(server, {
       t: "joined",
-      v: PROTOCOL_VERSION,
+      v: agreed.version,
       you: id,
       members: [...members, me],
       talking: this.floor?.who ?? null,
@@ -123,7 +124,9 @@ export class Channel extends DurableObject<Env> {
     send(server, { t: "transcripts", list: kept });
     this.broadcast({ t: "member", id, name, present: true }, server);
     await this.schedule();
-    return new Response(null, { status: 101, webSocket: client });
+    // RFC 0001: the runtime doesn't add the selected subprotocol for us, so the 101 carries it.
+    const headers = agreed.protocol ? { "Sec-WebSocket-Protocol": agreed.protocol } : undefined;
+    return new Response(null, { status: 101, webSocket: client, headers });
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {

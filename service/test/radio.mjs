@@ -90,11 +90,13 @@ export function readFrame(bytes) {
  * `onFrame` add listeners for tools that handle each message as it comes.
  * Pass `keep: false` for a long-running tool that doesn't want them kept.
  * It sends `{"t":"ping"}` every `ping` ms (30 s, as the protocol asks); `ping: false` never pings.
+ * `protocols` is the Sec-WebSocket-Protocol offer, such as ["overline.v1"] (RFC 0001);
+ * left out, it offers none, as today's Radios do. `ws.protocol` is what the service chose.
  */
-export function radio(channel, name, { base = BASE, token = TOKEN, keep = true, ping = PING_MS } = {}) {
+export function radio(channel, name, { base = BASE, token = TOKEN, keep = true, ping = PING_MS, protocols } = {}) {
   const wsBase = base.replace(/\/$/, "").replace(/^http/, "ws");
   const url = `${wsBase}/channel/${channel}/ws?token=${encodeURIComponent(token ?? "")}&name=${encodeURIComponent(name)}`;
-  const ws = new WebSocket(url);
+  const ws = new WebSocket(url, protocols);
   ws.binaryType = "arraybuffer";
   const controlListeners = [];
   const frameListeners = [];
