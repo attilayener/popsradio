@@ -64,7 +64,7 @@ Afterwards the R1s can stay on the same channels as the ESP32 radios. The detail
 - **Opens up.** Take the back off and there are sockets for plug-in cards and sensors, with no soldering. It is the radio Pop's younger self would have opened. For licensed hams, a planned card makes it a 2 m radio, radio to radio. See the [tinkerer's page](https://popsradio.chrisbarlow.nz/tinker.html).
 - **A mesh that is always on.** Every built radio carries a small Meshtastic radio that needs no internet. Radios in range pass short text messages along, so a message can cross a suburb in a power cut. It is connectivity, not a mode: there is nothing for Pop to do. Text only, and best efforts.
 - **Up and about.** If Pop agrees, his radio tells the family when it has first been used each day, and theirs tell him. It never listens, and it is not an alarm.
-- **Private.** Messages are encrypted on the radio. The server passes them on but can't open them, and nobody can switch the microphone on from somewhere else.
+- **Who can hear.** The design encrypts each message on the radio, so the Channel service passes it on without being able to open it. That isn't built yet: for now the service can hear the audio, and it keeps a Transcript of each Turn unless the Channel is Private. Nobody can switch the microphone on from somewhere else.
 - **Looks after itself.** It keeps the last message for 24 hours, tells the family if it goes offline or the battery runs low, and updates itself overnight.
 - **No subscription, ever.** Each set comes with its channels, and their running costs are prepaid for life. More channels can be added later, for life or monthly.
 
