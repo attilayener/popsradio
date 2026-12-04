@@ -41,6 +41,6 @@ Playback starts 80 ms after the first Frame of a Turn arrives, to absorb uneven 
 ## Private
 
 - **The Private control** is a small chip that reads "Private: off" (an open padlock, quiet) or "Private: on" (a closed padlock, filled), the same width both ways. One tap flips it, with no confirm.
-- **A steady Private marker** shows while the Channel is Private.
+- **The filled chip is the steady marker** while the Channel is Private; there is no separate label.
 - **When the mode changes,** every Radio shows a line like "Bob turned Private on" or "Bob turned transcripts back on" for 5 s, and plays a short two-note chime: falling for Private, rising for Transcribe.
 - **A dimmed screen brightens** for the change; a sleeping R1 is not woken for it.

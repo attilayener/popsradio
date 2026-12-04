@@ -79,8 +79,7 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 .chip:disabled { opacity: 0.5; cursor: default; }
 .chip:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 #mode { flex-basis: 100%; margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; min-height: 1.6rem; }
-#mode[hidden], #private-mark[hidden] { display: none; }
-#private-mark { background: var(--private); border-radius: 0.3rem; padding: 0.1rem 0.5rem; letter-spacing: 0.05em; }
+#mode[hidden] { display: none; }
 /* The Transcript log: newest first and large, older ones smaller. */
 #transcripts { grid-area: log; list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
 #transcripts:empty::before { content: "Transcripts show here"; opacity: 0.5; font-size: 0.9rem; }
