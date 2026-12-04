@@ -2,6 +2,18 @@
 // the Channel URL and the reconnect delay. No DOM, so node --test can check it.
 
 export const VERSION = 1;
+/** The WebSocket subprotocol offered for VERSION (docs/protocol.md "Subprotocol"). */
+export const SUBPROTOCOL = `overline.v${VERSION}`;
+
+/**
+ * The version a connection agreed, from the subprotocol the service answered:
+ * VERSION for ours, null for none (then joined's v says), or undefined for one we
+ * didn't offer, which fails the connection.
+ */
+export function agreedVersion(answered) {
+  if (!answered) return null;
+  return answered === SUBPROTOCOL ? VERSION : undefined;
+}
 export const CODEC_PCM = 0; // TEMPORARY(hack day): raw 16 kHz PCM until Opus (codec 1) is agreed
 export const HEADER_BYTES = 8;
 export const SAMPLE_RATE = 16000;

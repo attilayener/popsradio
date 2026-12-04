@@ -9,10 +9,15 @@ const pcm = (n) => new Uint8Array(PCM_BYTES).fill(n);
 
 class FakeWS {
   static last = null;
-  constructor(url) { this.url = url; this.readyState = 0; this.sent = []; FakeWS.last = this; }
+  constructor(url, protocols) { this.url = url; this.protocols = protocols; this.protocol = ""; this.readyState = 0; this.sent = []; FakeWS.last = this; }
   send(d) { this.sent.push(typeof d === "string" ? JSON.parse(d) : readFrame(d.buffer)); }
-  close() { this.readyState = 3; }
-  open() { this.readyState = 1; this.onopen?.(); }
+  // Like a browser's: only 1000 and 3000 to 4999 may be sent.
+  close(code) {
+    if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) throw new Error("InvalidAccessError");
+    this.closedWith = code ?? null;
+    this.readyState = 3;
+  }
+  open(protocol = "overline.v1") { this.protocol = protocol; this.readyState = 1; this.onopen?.(); }
   from(m) { this.onmessage?.({ data: JSON.stringify(m) }); }
   floors() { return this.sent.filter((m) => m.t === "floor").length; }
   ends() { return this.sent.filter((m) => m.t === "end").length; }
@@ -310,5 +315,55 @@ test("the talking note and the LISTENING name use the last-seen name after a Mem
   r.press();
   ws.from({ t: "denied", who: 7 });
   assert.equal(r.view().note, "Someone is talking");
+  r.stop();
+});
+
+// The overline.v1 subprotocol (#152, docs/protocol.md "Subprotocol").
+
+function bareRadio() {
+  const r = new Radio({ base: "http://x", token: "t", channel: "c", name: "Me", source: null, WebSocketImpl: FakeWS });
+  r.start();
+  return { r, ws: FakeWS.last };
+}
+
+test("the Radio offers overline.v1 when it connects", () => {
+  const { r, ws } = fakeRadio();
+  assert.deepEqual(ws.protocols, ["overline.v1"]);
+  assert.equal(r.view().state, STATES.READY);
+  r.stop();
+});
+
+test("a subprotocol the Radio didn't offer fails the connection, and it tries again", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(console, "warn", () => {});
+  const { r, ws } = bareRadio();
+  ws.open("overline.v2");
+  assert.equal(ws.readyState, 3, "closed");
+  assert.match(r.view().note, /overline\.v2/);
+  t.mock.timers.tick(2000);
+  assert.notEqual(FakeWS.last, ws, "reconnects with the usual backoff");
+  assert.deepEqual(FakeWS.last.protocols, ["overline.v1"]);
+  r.stop();
+});
+
+test("joined's v not matching the agreed version closes as a protocol error and reconnects", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const warn = t.mock.method(console, "warn", () => {});
+  const { r, ws } = bareRadio();
+  ws.open("overline.v1");
+  ws.from({ t: "joined", v: 2, you: 1, members: [{ id: 1, name: "Me" }], talking: null });
+  assert.equal(ws.readyState, 3, "closed");
+  assert.equal(r.you, 0, "not a Member");
+  assert.ok(warn.mock.calls.some((c) => /joined/.test(c.arguments.join(" "))), "logged");
+  t.mock.timers.tick(2000);
+  assert.notEqual(FakeWS.last, ws, "reconnects");
+  r.stop();
+});
+
+test("a service that answers no subprotocol: joined's v is the version", () => {
+  const { r, ws } = bareRadio();
+  ws.open("");
+  ws.from({ t: "joined", v: 1, you: 1, members: [{ id: 1, name: "Me" }], talking: null });
+  assert.equal(r.view().state, STATES.READY);
   r.stop();
 });
