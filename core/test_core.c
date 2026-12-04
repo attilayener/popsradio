@@ -7,7 +7,7 @@
 #include "preroll.h"
 #include "ptt.h"
 
-static uint8_t payload[640];
+static uint8_t payload[PR_PCM16_BYTES];
 static uint8_t out[PR_MAX_FRAME_BYTES + 1];
 
 static void test_frame_vectors(void) {

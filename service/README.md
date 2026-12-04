@@ -32,7 +32,7 @@ The shared test token isn't in the repo. Ask Chris for it.
 | `test/turn-level.mjs` | `src/turn-level.ts` for the laptop tools and tests |
 | `test/no-speech.test.mjs` | POSTs every Turn in `test/fixtures/turns/` to `/transcribe`, with the model's saved answers standing in for Workers AI: noise gives no Transcript, speech does (#164) |
 | `test/turn-fixtures.mjs` | Makes the synthetic noise Turns, and with `--tts` the spoken ones (needs ffmpeg) |
-| `test/*.test.mjs` | Unit tests for the test Radio and the laptop tools, and `private.test.mjs` and `transcripts.test.mjs`, which run the Channel's Durable Object against a fake of its state (`fake-channel.mjs`) to check the mode and the kept Transcripts survive a fresh instance (`npm run test:unit`) |
+| `test/*.test.mjs` | Unit tests for the test Radio and the laptop tools, and `private.test.mjs` and `transcripts.test.mjs`, which run the Channel's Durable Object against a fake of its state (`fake-channel.mjs`) to check the mode and the kept Transcripts survive a fresh instance; and `access.test.mjs` and `admin.test.mjs`, for the Access check and which Admin a change through the Portal is recorded as (`npm run test:unit`) |
 
 
 ## Setup (task 5, done 29 November 2026)
@@ -170,7 +170,7 @@ A Channel is `{"ref", "name", "position", "archived"}`. A name follows the join 
 
 **Behind Cloudflare Access on the deployed service (#204).** The Portal reaches the API at `https://popsradio.chrisbarlow.nz/portal/api/channels`, with the same routes below that. A Worker route sends that path to this service; the site's DNS record is proxied so it can. Cloudflare Access guards `popsradio.chrisbarlow.nz/portal` and everything under it with the "Pop's Radio Portal" app: its "Admins" policy names the Admins' emails, who sign in with a one-time code. The service then checks the token Access adds (`Cf-Access-Jwt-Assertion`): signed by the team's key (RS256), for the app's audience tag (`ACCESS_AUD`), from the team (`ACCESS_TEAM_DOMAIN`), and not expired. Anything else is **401**, so going round Access, say to `pops-api.chrisbarlow.nz/portal/api/channels`, gets nowhere. To add or remove an Admin, change the policy in Zero Trust → Access → Applications.
 
-**Scripts and agents** call the same API with a Cloudflare Access service token instead of a browser sign-in. The token `popsradio-portal-cli` (valid to 4 December 2027) is let in by the app's second policy, "Portal CLI (service token)" (Service Auth). Its client ID and secret are in the gitignored `service/.portal-service-token`; never print or commit them. Revoke or renew it in Zero Trust → Access → Service credentials.
+**Scripts and agents** call the same API with a Cloudflare Access service token instead of a browser sign-in. Each person has their own token, `popsradio-portal-cli` (Chris) and `popsradio-portal-richard`, both valid to 4 December 2027, so either can be revoked alone. Both are let in by the app's second policy, "Portal CLI (service token)" (Service Auth). Each person keeps their own client ID and secret in the gitignored `service/.portal-service-token`; never print or commit them. Revoke or renew it in Zero Trust → Access → Service credentials.
 
 ```
 set -a; . service/.portal-service-token; set +a
@@ -178,11 +178,28 @@ curl -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret:
   https://popsradio.chrisbarlow.nz/portal/api/channels
 ```
 
+**The record of changes (#252).** Every change an Admin makes through the API above is recorded in the Account, in its own table beside the register, so it survives deploys. Each change writes one entry, in the same call to the register as the change itself, so a refused change (400, 404, 409) writes none. Deleting a Channel keeps its entries. Each change is also one line in the Worker's logs, such as `portal change: chris@example.com renamed <ref> dave -> hello-dave`.
+
+| Request | Does |
+|---|---|
+| `GET /portal/api/changes?limit=N` | `{"list": [Change, …]}`, newest first. `limit` is 50 if left out, and 500 at most; one that isn't a whole number from 1 is 400. Behind the same Access check: 401 otherwise |
+| `GET /admin/changes?limit=N` | The same, under the local-only rule below |
+
+A Change is `{"at", "admin", "action", "ref", "name"}`, and sometimes `from` or `order`:
+
+- `at`: when, as an ISO time (`2026-12-05T01:02:03.456Z`)
+- `admin`: who. The email from Access's token; `service:<client id>` for an Access service token, which has no email; or `local` for `/admin/channels`
+- `action`: `created`, `renamed`, `reordered`, `archived`, `brought back` or `deleted`
+- `ref` and `name`: the Channel, by its reference and its name after the change (on `deleted`, its name when it was deleted)
+- `from`: on `renamed` only, its name before
+- `order`: on `reordered` only, every Channel's name in the new order. A reorder is one entry about every Channel, so its `ref` and `name` are `null`
+
 **`/admin/channels` is for local checks.** It answers only when the `ADMIN_PLACEHOLDER` var is `on`, and then only with the test token as `?token=`. Otherwise it answers 404 for everything, as if it weren't there. `wrangler.jsonc` never sets the var, so a deploy has it off. Set it for `wrangler dev` only, with `--var ADMIN_PLACEHOLDER:on` (CI does) or a line in `.dev.vars`. Under `wrangler dev`, the request's host is the deployed domain, so the service can't use the host to tell this laptop from production.
 
 ```
 curl 'http://127.0.0.1:8787/admin/channels?token=<token>'
 curl -X POST -d '{"name":"kitchen"}' 'http://127.0.0.1:8787/admin/channels?token=<token>'
+curl 'http://127.0.0.1:8787/admin/changes?token=<token>&limit=10'
 ```
 
 **The laptop test tools** join `test` unless told otherwise. A run on another Channel needs that Channel to be created first.

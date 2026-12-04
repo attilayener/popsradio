@@ -83,11 +83,6 @@ export class Turn {
     this.state = "done";
   }
 
-  /** True while the button is down and the Turn hasn't finished. */
-  get capturing() {
-    return this.state === "asking" || this.state === "talking";
-  }
-
   #out(x) {
     const { codec, audio, pcm } = x instanceof Uint8Array ? { codec: CODEC_PCM, audio: x, pcm: x } : x;
     this.sent.push(pcm);
