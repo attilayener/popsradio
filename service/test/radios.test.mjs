@@ -1,256 +1,207 @@
-// An Admin changes a paired Radio's Channels, renames it, or removes it (#280): the
-// routes, over the real Account register (on Node's SQLite) and its record of changes.
-//
-// The Radio records are a stand-in store (TEMPORARY(#206)), and the Radio's connections
-// stand-ins that note what they were asked: `changed` as #207's changed() (each Radio
-// whose record the change altered is told), `close`, and `on`. The list's ETag, the
-// `channels` message on a real connection, the 410 and the closed connection are in
-// radio-admin-world.test.mjs, over #207's real list, joins and changed().
+// Unit tests for the Account's Radios (#206, RFC 0003): registering, the Pairing code,
+// the Admin's claim, removal and the limits. The tables are real SQLite (fake-sql.mjs)
+// and the clock is the test's, so a code's ten minutes and the hourly limits take none.
+// The smoke checks pair a scripted Radio end to end under `wrangler dev`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import "./fake-channel.mjs"; // lets Node load the service's .ts files
-import { sqlStorage } from "./sql-storage.mjs";
+import { Radios, CODE_ALPHABET, CODE_MS } from "../src/radios.ts";
+import { fakeSql } from "./fake-sql.mjs";
 
-const { Account } = await import("../src/account.ts");
-const { radioRoutes, memberRoutes } = await import("../src/radios.ts");
-const { admin } = await import("../src/admin.ts");
-crypto.subtle.timingSafeEqual ??= (a, b) => Buffer.from(a).equals(Buffer.from(b));
+const MIN = 60_000;
 
-const KEY = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo";
-const MOVED_IN = ["family", "test", "puck-test"]; // the Channels every Account starts with
-
-/** A stand-in for #206's store of Radio records. */
-function memoryStore(...radios) {
-  const all = new Map(radios.map((r) => [r.ref, structuredClone(r)]));
-  return {
-    byRef: (ref) => (all.has(ref) ? structuredClone(all.get(ref)) : undefined),
-    byName: (name) => structuredClone([...all.values()].find((r) => r.name === name && r.state !== "removed")),
-    save: (r) => void all.set(r.ref, structuredClone(r)),
-    paired: () => [...all.values()].filter((r) => r.state === "paired").map((r) => structuredClone(r)),
+/** A register with two Channels in use and one archived, a clock at `t`, and its record of changes. */
+function setUp() {
+  const sql = fakeSql();
+  sql.exec("CREATE TABLE channels (ref TEXT PRIMARY KEY, name TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0)");
+  sql.exec("INSERT INTO channels VALUES ('c1', 'family', 0), ('c2', 'kitchen', 0), ('c3', 'old', 1)");
+  const clock = { t: Date.UTC(2026, 11, 5) };
+  const changes = [];
+  const radios = new Radios(sql, (admin, action, c) => changes.push([admin, action, c.name]), () => clock.t);
+  let n = 0;
+  /** One poll from `key`, two seconds after the last so the per-key limit isn't met. */
+  const poll = (key, { ip = "ip-a", model = "R1", nonce = `n${n++}`, wait = 2000 } = {}) => {
+    clock.t += wait;
+    return radios.pair(key, nonce, model, ip);
   };
+  return { sql, clock, changes, radios, poll };
 }
 
-/** An Account with three Channels and two paired Radios, and the routes over it. */
-function world() {
-  const reg = new Account({ storage: { sql: sqlStorage() } }, {});
-  const [kitchen, garage, shed] = ["kitchen", "garage", "shed"].map((n) => reg.create(n, "local").ref);
-  const radio = { ref: "a".repeat(32), key: KEY, name: "Kitchen R1", channels: [kitchen, garage], state: "paired", model: "R1" };
-  const other = { ref: "b".repeat(32), key: "x".repeat(43), name: "Puck", channels: [garage], state: "paired", model: "puck" };
-  const store = memoryStore(radio, other);
-  reg.radioStore = store;
-  const setup = reg.changes(500).length;
-  const told = [];
-  const on = new Map(); // a Channel's object → the Radios on it now
-  const env = { ACCOUNT: { idFromName: (n) => n, get: () => reg } };
-  const links = {
-    // As #207's changed(): the Radios whose record the change altered are told.
-    async changed(change) {
-      const before = new Map(store.paired().map((r) => [r.ref, JSON.stringify(r)]));
-      const answer = await change();
-      const altered = store.paired().filter((r) => before.get(r.ref) !== JSON.stringify(r));
-      if (altered.length) told.push(["channels", altered.map((r) => r.ref)]);
-      return answer;
-    },
-    async close(ref, objects) {
-      told.push(["close", ref, [...objects].sort()]);
-    },
-    // Which Radios are on a Channel's object now, by reference.
-    async on(object) {
-      return on.get(object) ?? [];
-    },
-  };
-  const answer = async (r) => ({ status: r.status, body: r.status === 204 ? null : await r.json() });
-  const request = (method, body) => ({ method, json: async () => body });
-  const call = async (method, path, body) => answer(await radioRoutes(request(method, body), env, path, "local", links));
-  const members = async (method, channel, path = "") => answer(await memberRoutes(request(method), env, channel, path, "local", links));
-  // The record of changes since the setup, oldest first.
-  const recorded = () => reg.changes(500).reverse().slice(setup);
-  return { reg, store, call, members, told, on, recorded, radio, other, kitchen, garage, shed };
-}
-
-test("changing a Radio's Channels and their order: saved, one entry, and the Radio told", async () => {
-  const w = world();
-  const r = await w.call("PATCH", `/${w.radio.ref}`, { channels: [w.shed, w.kitchen] });
-  assert.equal(r.status, 200);
-  assert.deepEqual(r.body, { ref: w.radio.ref, name: "Kitchen R1", model: "R1", channels: [w.shed, w.kitchen] });
-  assert.deepEqual(w.store.byRef(w.radio.ref).channels, [w.shed, w.kitchen]);
-  const [e, ...more] = w.recorded();
-  assert.deepEqual(more, []);
-  assert.deepEqual({ ...e, at: undefined }, {
-    at: undefined, admin: "local", action: "channels changed", radio: true, ref: w.radio.ref, name: "Kitchen R1", order: ["shed", "kitchen"],
-  });
-  assert.deepEqual(w.told, [["channels", [w.radio.ref]]]);
+test("a new key is registered and waits with a code from the alphabet, for ten minutes", () => {
+  const { radios, clock, poll } = setUp();
+  const a = poll("key-a");
+  assert.equal(a.status, 200);
+  assert.equal(a.body.state, "waiting");
+  assert.match(a.body.code, new RegExp(`^[${CODE_ALPHABET}]{6}$`));
+  assert.equal(a.body.expires, clock.t + CODE_MS);
+  assert.equal(a.body.qr, `https://popsradio.chrisbarlow.nz/portal/add?code=${a.body.code}`);
+  assert.deepEqual(radios.peek(a.body.code), { model: "R1", name: null, registered: new Date(clock.t).toISOString() });
 });
 
-test("renaming a Radio: its new name is the Member name it joins with next, one entry, and the Radio told", async () => {
-  const w = world();
-  const r = await w.call("PATCH", `/${w.radio.ref}`, { name: "Nana's R1" });
-  assert.equal(r.status, 200);
-  assert.equal(r.body.name, "Nana's R1");
-  assert.equal(w.store.byRef(w.radio.ref).name, "Nana's R1");
-  assert.deepEqual(w.recorded().map(({ at, ...e }) => e), [
-    { admin: "local", action: "renamed", radio: true, ref: w.radio.ref, name: "Nana's R1", from: "Kitchen R1" },
-  ]);
-  assert.deepEqual(w.told, [["channels", [w.radio.ref]]]);
+test("asking again gives the same code while it's live, and a new one once it has expired", () => {
+  const { poll } = setUp();
+  const first = poll("key-a").body;
+  assert.deepEqual(poll("key-a").body, first);
+  const later = poll("key-a", { wait: CODE_MS }).body;
+  assert.notEqual(later.code, first.code);
+  assert.ok(later.expires > first.expires);
 });
 
-test("removing a Radio: removed for good, one entry, and closed on every Channel in use", async () => {
-  const w = world();
-  w.reg.setArchived(w.shed, true, "local");
-  const before = w.recorded().length;
-  const r = await w.call("DELETE", `/${w.radio.ref}`);
-  assert.equal(r.status, 204);
-  assert.equal(w.store.byRef(w.radio.ref).state, "removed");
-  assert.deepEqual(w.recorded().slice(before).map(({ at, ...e }) => e), [
-    { admin: "local", action: "removed", radio: true, ref: w.radio.ref, name: "Kitchen R1" },
-  ]);
-  // Every Channel in use, not only its own, since the token lets it onto any; not the
-  // archived shed, which has closed everyone already. A moved-in Channel's object is its name.
-  const inUse = w.reg.list().filter((c) => !c.archived).map((c) => (MOVED_IN.includes(c.name) ? c.name : c.ref));
-  assert.deepEqual(w.told, [["close", w.radio.ref, inUse.sort()]]);
-  // Removed is for good: no more changes, and removing again is 404.
-  assert.equal((await w.call("PATCH", `/${w.radio.ref}`, { name: "Back" })).status, 404);
-  assert.equal((await w.call("DELETE", `/${w.radio.ref}`)).status, 404);
-  assert.equal(w.recorded().length, before + 1);
+test("the same nonce twice is 401 replayed; polling inside 2 s is 429 with Retry-After", () => {
+  const { poll } = setUp();
+  poll("key-a", { nonce: "same" });
+  assert.deepEqual(poll("key-a", { nonce: "same" }), { status: 401, body: { error: "replayed" } });
+  assert.equal(poll("key-a").status, 200);
+  const quick = poll("key-a", { wait: 500 });
+  assert.equal(quick.status, 429);
+  assert.ok(quick.retryAfter >= 1 && quick.retryAfter <= 2, `Retry-After ${quick.retryAfter}`);
 });
 
-test("refused changes write no entry and tell no Radio", async () => {
-  const w = world();
-  w.reg.setArchived(w.shed, true, "local");
-  const before = w.recorded().length;
-  const cases = [
-    ["PATCH", `/${"c".repeat(32)}`, { name: "Nobody" }, 404],
-    ["DELETE", `/${"c".repeat(32)}`, undefined, 404],
-    ["PATCH", `/${w.radio.ref}`, { name: "Puck" }, 409], // the other Radio's name
-    ["PATCH", `/${w.radio.ref}`, { name: "" }, 400],
-    ["PATCH", `/${w.radio.ref}`, { name: "x".repeat(33) }, 400],
-    ["PATCH", `/${w.radio.ref}`, { name: "bell\u0007" }, 400],
-    ["PATCH", `/${w.radio.ref}`, { channels: ["d".repeat(32)] }, 400], // no such Channel
-    ["PATCH", `/${w.radio.ref}`, { channels: [w.kitchen, w.kitchen] }, 400], // twice
-    ["PATCH", `/${w.radio.ref}`, { channels: [w.kitchen, w.shed] }, 400], // archived, and it isn't on it
-    ["PATCH", `/${w.radio.ref}`, { channels: "kitchen" }, 400],
-    ["PATCH", `/${w.radio.ref}`, { name: "A", channels: [] }, 400], // both
-    ["PATCH", `/${w.radio.ref}`, {}, 400], // neither
-    ["PUT", `/${w.radio.ref}`, {}, 405],
-  ];
-  for (const [method, path, body, status] of cases) {
-    assert.equal((await w.call(method, path, body)).status, status, `${method} ${path} ${JSON.stringify(body)}`);
-  }
-  assert.equal(w.recorded().length, before);
-  assert.deepEqual(w.told, []);
+test("an Admin adds the Radio with a name and Channels in order, and the Radio hears it is paired", () => {
+  const { radios, changes, poll } = setUp();
+  const { code } = poll("key-a").body;
+  const added = radios.claim(code, "Kitchen R1", ["c2", "c1"], "chris@example.com");
+  assert.equal(added.name, "Kitchen R1");
+  assert.equal(added.model, "R1");
+  assert.deepEqual(added.channels, [{ ref: "c2", name: "kitchen" }, { ref: "c1", name: "family" }]);
+  assert.equal(added.addedBy, "chris@example.com");
+  assert.deepEqual(radios.list(), [added]);
+  assert.deepEqual(poll("key-a"), { status: 200, body: { state: "paired", name: "Kitchen R1" } });
+  assert.deepEqual(changes, [["chris@example.com", "added Radio", "Kitchen R1"]]);
 });
 
-test("a change that changes nothing writes no entry and tells no Radio", async () => {
-  const w = world();
-  assert.equal((await w.call("PATCH", `/${w.radio.ref}`, { name: "Kitchen R1" })).status, 200);
-  assert.equal((await w.call("PATCH", `/${w.radio.ref}`, { channels: [w.kitchen, w.garage] })).status, 200);
-  assert.deepEqual(w.recorded(), []);
-  assert.deepEqual(w.told, []);
+test("a code can be typed in either case, with spaces or a hyphen", () => {
+  const { radios, poll } = setUp();
+  const { code } = poll("key-a").body;
+  const typed = `${code.slice(0, 3).toLowerCase()} -${code.slice(3)}`;
+  assert.equal(radios.claim(typed, "Kitchen R1", ["c1"], "a").name, "Kitchen R1");
 });
 
-test("an archived Channel a Radio is on may stay on its list; taking every Channel off leaves it paired with none", async () => {
-  const w = world();
-  w.reg.setArchived(w.garage, true, "local");
-  const before = w.recorded().length;
-  assert.equal((await w.call("PATCH", `/${w.radio.ref}`, { channels: [w.garage, w.kitchen] })).status, 200);
-  assert.equal((await w.call("PATCH", `/${w.radio.ref}`, { channels: [] })).status, 200);
-  assert.equal(w.store.byRef(w.radio.ref).state, "paired");
-  assert.deepEqual(w.recorded().slice(before).map((e) => e.order), [["garage", "kitchen"], []]);
+test("a wrong, expired or used code is refused, and a character outside the alphabet is a bad code", () => {
+  const { radios, poll } = setUp();
+  const { code } = poll("key-a").body;
+  const wrong = [...CODE_ALPHABET].find((c) => c !== code[0]) + code.slice(1);
+  assert.equal(radios.claim(wrong, "Kitchen R1", ["c1"], "a"), "no code");
+  for (const bad of ["K7P2X0", "K7P2XO", "K7P2X", "K7P2XMM", "K7P2XU"]) assert.equal(radios.claim(bad, "Kitchen R1", ["c1"], "a"), "bad code", bad);
+  assert.equal(radios.peek(wrong), "no code");
+
+  const { code: other } = poll("key-b").body;
+  poll("key-c", { wait: CODE_MS }); // ten minutes go by
+  assert.equal(radios.claim(other, "Kitchen R1", ["c1"], "a"), "no code", "expired");
+  assert.equal(radios.peek(other), "no code");
+
+  const { code: live } = poll("key-d").body;
+  radios.claim(live, "Hall R1", ["c1"], "a");
+  assert.equal(radios.claim(live, "Hall R1 again", ["c1"], "a"), "no code", "used once");
 });
 
-test("GET the Radios: every paired Radio, by name, never its key", async () => {
-  const w = world();
-  w.store.save({ ref: "c".repeat(32), key: "y".repeat(43), name: "Gone", channels: [], state: "removed" });
-  const r = await w.call("GET", "");
-  assert.equal(r.status, 200);
-  assert.deepEqual(r.body, {
-    list: [
-      { ref: w.radio.ref, name: "Kitchen R1", model: "R1", channels: [w.kitchen, w.garage] },
-      { ref: w.other.ref, name: "Puck", model: "puck", channels: [w.garage] },
-    ],
-  });
+test("a name another Radio has, a bad name, or bad Channels are refused and add nothing", () => {
+  const { radios, poll } = setUp();
+  radios.claim(poll("key-a").body.code, "Kitchen R1", ["c1"], "a");
+  const { code } = poll("key-b").body;
+  assert.equal(radios.claim(code, "Kitchen R1", ["c1"], "a"), "taken");
+  assert.equal(radios.claim(code, "", ["c1"], "a"), "bad name");
+  assert.equal(radios.claim(code, "x".repeat(33), ["c1"], "a"), "bad name");
+  for (const channels of [[], ["nope"], ["c3"], ["c1", "c1"]]) assert.equal(radios.claim(code, "Hall R1", channels, "a"), "bad channels", JSON.stringify(channels));
+  assert.equal(radios.list().length, 1);
+  assert.equal(poll("key-b").body.code, code, "still waiting, with the same code");
 });
 
-// From the Channel's side: its Members are the Radios linked to it.
-
-test("a Channel's Members: the paired Radios on its list, and which are on it now", async () => {
-  const w = world();
-  w.on.set(w.garage, [w.other.ref]);
-  const r = await w.members("GET", w.garage);
-  assert.equal(r.status, 200);
-  assert.deepEqual(r.body, {
-    list: [
-      { ref: w.radio.ref, name: "Kitchen R1", model: "R1", on: false },
-      { ref: w.other.ref, name: "Puck", model: "puck", on: true },
-    ],
-  });
-  assert.deepEqual((await w.members("GET", w.shed)).body, { list: [] });
-  assert.equal((await w.members("GET", "d".repeat(32))).status, 404);
+test("a removed Radio's key is refused for good with 410, and its name is free again", () => {
+  const { radios, changes, poll } = setUp();
+  const { ref } = radios.claim(poll("key-a").body.code, "Kitchen R1", ["c1"], "a");
+  assert.equal(radios.remove(ref, "richard@example.com"), true);
+  assert.deepEqual(radios.list(), []);
+  assert.deepEqual(poll("key-a"), { status: 410, body: { error: "removed" } });
+  assert.deepEqual(poll("key-a", { wait: 2 * 60 * MIN }), { status: 410, body: { error: "removed" } }, "still, hours later");
+  assert.equal(radios.remove(ref, "a"), "unknown");
+  assert.equal(radios.claim(poll("key-new").body.code, "Kitchen R1", ["c1"], "a").name, "Kitchen R1", "a new key may take the name");
+  assert.deepEqual(changes.map((c) => c.slice(1)), [["added Radio", "Kitchen R1"], ["removed Radio", "Kitchen R1"], ["added Radio", "Kitchen R1"]]);
 });
 
-test("adding a Radio to a Channel puts the Channel last on its list: one entry, and the Radio told", async () => {
-  const w = world();
-  const r = await w.members("PUT", w.shed, `/${w.other.ref}`);
-  assert.equal(r.status, 200);
-  assert.deepEqual(r.body.channels, [w.garage, w.shed]);
-  assert.deepEqual(w.recorded().map((e) => [e.action, e.name, e.order]), [["channels changed", "Puck", ["garage", "shed"]]]);
-  assert.deepEqual(w.told, [["channels", [w.other.ref]]]);
-  // Already a Member: nothing changes.
-  assert.equal((await w.members("PUT", w.shed, `/${w.other.ref}`)).status, 200);
-  assert.equal(w.recorded().length, 1);
+test("a paired Radio left with no Channels waits again, and claiming it updates that Radio", () => {
+  const { sql, radios, poll } = setUp();
+  const first = radios.claim(poll("key-a").body.code, "Kitchen R1", ["c2"], "a");
+  sql.exec("UPDATE channels SET archived = 1 WHERE ref = 'c2'"); // an archived Channel is off every Radio
+  assert.deepEqual(radios.list()[0].channels, []);
+  const again = poll("key-a");
+  assert.equal(again.body.state, "waiting");
+  assert.deepEqual(radios.peek(again.body.code).name, "Kitchen R1");
+  const updated = radios.claim(again.body.code, "Kitchen R1", ["c1"], "a");
+  assert.equal(updated.ref, first.ref);
+  assert.equal(radios.list().length, 1);
 });
 
-test("taking a Radio off a Channel removes it from its list and keeps the rest in order: one entry, and the Radio told", async () => {
-  const w = world();
-  const r = await w.members("DELETE", w.kitchen, `/${w.radio.ref}`);
-  assert.equal(r.status, 200);
-  assert.deepEqual(r.body.channels, [w.garage]);
-  assert.deepEqual(w.recorded().map((e) => [e.action, e.name, e.order]), [["channels changed", "Kitchen R1", ["garage"]]]);
-  assert.deepEqual(w.told, [["channels", [w.radio.ref]]]);
-  // Not a Member: nothing changes.
-  assert.equal((await w.members("DELETE", w.kitchen, `/${w.radio.ref}`)).status, 200);
-  assert.equal(w.recorded().length, 1);
+test("a deleted Channel comes off every Radio", () => {
+  const { radios, poll } = setUp();
+  radios.claim(poll("key-a").body.code, "Kitchen R1", ["c1", "c2"], "a");
+  radios.dropChannel("c1");
+  assert.deepEqual(radios.list()[0].channels, [{ ref: "c2", name: "kitchen" }]);
 });
 
-test("refused Member changes write no entry and tell no Radio", async () => {
-  const w = world();
-  w.reg.setArchived(w.shed, true, "local");
-  const before = w.recorded().length;
-  assert.equal((await w.members("PUT", "d".repeat(32), `/${w.radio.ref}`)).status, 404); // no such Channel
-  assert.equal((await w.members("PUT", w.kitchen, `/${"c".repeat(32)}`)).status, 404); // no such Radio
-  assert.equal((await w.members("PUT", w.shed, `/${w.radio.ref}`)).status, 400); // archived
-  assert.equal((await w.members("POST", w.kitchen, `/${w.radio.ref}`)).status, 405);
-  assert.equal(w.recorded().length, before);
-  assert.deepEqual(w.told, []);
+test("the 11th new key in an hour from one address is 429; another address, or an hour later, is fine", () => {
+  const { poll } = setUp();
+  for (let i = 0; i < 10; i++) assert.equal(poll(`key-${i}`).status, 200);
+  const over = poll("key-10");
+  assert.equal(over.status, 429);
+  assert.ok(over.retryAfter > 0);
+  assert.equal(poll("key-10", { ip: "ip-b" }).status, 200);
+  assert.equal(poll("key-11", { wait: 60 * MIN }).status, 200);
 });
 
-test("/admin/radios and a Channel's /members are reached through the local admin route, and closing asks each Channel's object", async () => {
-  const w = world();
-  const asked = [];
-  const env = {
-    ADMIN_PLACEHOLDER: "on",
-    TEST_TOKEN: "t",
-    ACCOUNT: { idFromName: (n) => n, get: () => w.reg },
-    CHANNEL: {
-      idFromName: (n) => n,
-      get: (object) => ({
-        radiosOn: async () => (object === w.kitchen ? [w.radio.ref] : []),
-        closeRadio: async (ref) => (asked.push([object, ref]), 0),
-      }),
-    },
-  };
-  const go = async (method, path, body) => {
-    const r = await admin({ method, json: async () => body }, env, new URL(`http://x${path}?token=t`));
-    return { status: r.status, body: r.status === 204 || r.status === 404 && !r.headers.get("content-type") ? null : await r.json() };
-  };
-  assert.equal((await go("GET", "/admin/radios")).body.list.length, 2);
-  assert.deepEqual((await go("GET", `/admin/channels/${w.kitchen}/members`)).body.list.map((m) => [m.name, m.on]), [["Kitchen R1", true]]);
-  assert.equal((await go("PUT", `/admin/channels/${w.shed}/members/${w.other.ref}`)).status, 200);
-  assert.equal((await go("PATCH", `/admin/radios/${w.radio.ref}`, { name: "Den R1" })).status, 200);
-  assert.equal((await go("DELETE", `/admin/radios/${w.radio.ref}`)).status, 204);
-  assert.ok(asked.some(([o, r]) => o === w.kitchen && r === w.radio.ref));
-  assert.deepEqual(w.recorded().map((e) => e.action), ["channels changed", "renamed", "removed"]);
-  // Off without the placeholder, as /admin/channels is.
-  const off = await admin({ method: "GET" }, { ...env, ADMIN_PLACEHOLDER: undefined }, new URL("http://x/admin/radios?token=t"));
-  assert.equal(off.status, 404);
+test("with 100 keys waiting, a new key registers and the one registered longest ago is forgotten", () => {
+  const { radios, poll } = setUp();
+  const codes = [];
+  for (let i = 0; i < 100; i++) codes.push(poll(`key-${i}`, { ip: `ip-${i}` }).body.code);
+  assert.equal(poll("key-new", { ip: "ip-new" }).body.state, "waiting");
+  assert.equal(radios.peek(codes[0]), "no code", "the oldest is forgotten");
+  assert.equal(radios.peek(codes[1]).model, "R1", "the next oldest stays");
+  assert.equal(poll("key-0", { ip: "ip-0" }).body.state, "waiting", "the forgotten Radio is registered again on its next poll");
+});
+
+test("a waiting key is forgotten an hour after its code expired, then registered again as new", () => {
+  const { sql, poll } = setUp();
+  poll("key-a");
+  const ref = sql.exec("SELECT ref FROM radios").one().ref;
+  poll("key-b", { wait: CODE_MS + 60 * MIN + 1 });
+  assert.equal(sql.exec("SELECT 1 FROM radios WHERE ref = ?", ref).toArray().length, 0);
+  assert.equal(poll("key-a").body.state, "waiting");
+});
+
+test("an Admin can forget every waiting key; paired Radios stay", () => {
+  const { radios, poll } = setUp();
+  radios.claim(poll("key-a").body.code, "Kitchen R1", ["c1"], "a");
+  const { code } = poll("key-b").body;
+  poll("key-c");
+  assert.equal(radios.forgetWaiting(), 2);
+  assert.equal(radios.peek(code), "no code");
+  assert.equal(radios.list().length, 1);
+});
+
+test("admit, for #207's signed routes: unknown and waiting keys 403, removed 410, paired let in once per nonce", () => {
+  const { radios, poll } = setUp();
+  assert.deepEqual(radios.admit("key-x", "n1"), { status: 403, error: "not paired" }, "unknown");
+  const { code } = poll("key-a").body;
+  assert.deepEqual(radios.admit("key-a", "n1"), { status: 403, error: "not paired" }, "waiting");
+  const { ref } = radios.claim(code, "Kitchen R1", ["c2", "c1"], "a");
+  assert.deepEqual(radios.admit("key-a", "n1"), { radio: { ref, key: "key-a", name: "Kitchen R1", channels: ["c2", "c1"] } });
+  assert.deepEqual(radios.admit("key-a", "n1"), { status: 401, error: "replayed" });
+  radios.remove(ref, "a");
+  assert.deepEqual(radios.admit("key-a", "n2"), { status: 410, error: "removed" });
+});
+
+test("the RadioStore seam (#280): whole records, and saving one as removed refuses its key", () => {
+  const { radios, poll } = setUp();
+  const { ref } = radios.claim(poll("key-a").body.code, "Kitchen R1", ["c1"], "a");
+  poll("key-b");
+  const store = radios.store();
+  const rec = store.byRef(ref);
+  assert.deepEqual(rec, { ref, key: "key-a", name: "Kitchen R1", channels: ["c1"], state: "paired", model: "R1" });
+  assert.deepEqual(store.byName("Kitchen R1"), rec);
+  assert.deepEqual(store.paired(), [rec], "waiting Radios are left out");
+  store.save({ ...rec, name: "Hall R1", channels: ["c2", "c1"] });
+  assert.deepEqual(radios.list()[0].channels.map((c) => c.name), ["kitchen", "family"]);
+  assert.equal(store.byName("Kitchen R1"), undefined);
+  store.save({ ...store.byRef(ref), state: "removed" });
+  assert.equal(store.byName("Hall R1"), undefined, "a removed Radio has no name");
+  assert.deepEqual(poll("key-a"), { status: 410, body: { error: "removed" } });
 });

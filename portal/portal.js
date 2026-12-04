@@ -7,7 +7,10 @@
 
 const API = "/portal/api/channels";
 const CHANGES = "/portal/api/changes"; // the record of Admins' changes (#252)
-const RADIOS = "/portal/api/radios"; // the Account's paired Radios (#280)
+const ACCOUNTS = "/portal/api/accounts"; // the Accounts the Person is in, with their role in each (#337)
+/** The header each call names the chosen Account in (#337). */
+export const ACCOUNT_HEADER = "Pops-Account";
+const RADIOS = "/portal/api/radios"; // the Account's Radios (#206)
 const NAME_RE = /^[a-z0-9-]{1,32}$/;
 
 /** What the Admin is told when Access's sign-in has run out. */
@@ -21,15 +24,21 @@ export class PortalError extends Error {
   }
 }
 
-/** The admin API's calls. Each gives the answer's JSON, or throws a PortalError. */
-export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis)) {
+/**
+ * The admin API's calls. Each gives the answer's JSON, or throws a PortalError. Each
+ * but accounts() names the Account `account()` gives, if it gives one (#337).
+ */
+export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account = () => null) {
   async function call(method, path = "", body, base = API) {
+    const headers = body === undefined ? {} : { "Content-Type": "application/json" };
+    const named = base === ACCOUNTS ? null : account();
+    if (named) headers[ACCOUNT_HEADER] = named;
     let res;
     try {
       res = await fetchImpl(base + path, {
         method,
         credentials: "same-origin",
-        headers: body === undefined ? {} : { "Content-Type": "application/json" },
+        headers,
         body: body === undefined ? undefined : JSON.stringify(body),
       });
     } catch {
@@ -54,15 +63,54 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis)) {
     reorder: async (refs) => (await call("PUT", "/order", { refs })).list,
     remove: (ref) => call("DELETE", `/${ref}`),
     changes: async (limit) => (await call("GET", `?limit=${limit}`, undefined, CHANGES)).list,
-    // Paired Radios (#280), and a Channel's Members: the Radios with it on their list.
+    accounts: () => call("GET", "", undefined, ACCOUNTS),
     radios: async () => (await call("GET", "", undefined, RADIOS)).list,
+    peekCode: (code) => call("GET", `/code/${encodeURIComponent(code)}`, undefined, RADIOS),
+    addRadio: (code, name, channels) => call("POST", "", { code, name, channels }, RADIOS),
+    removeRadio: (ref) => call("DELETE", `/${ref}`, undefined, RADIOS),
+    // An Admin's changes to a paired Radio, and a Channel's Members (#280).
     renameRadio: (ref, name) => call("PATCH", `/${ref}`, { name }, RADIOS),
     setRadioChannels: (ref, channels) => call("PATCH", `/${ref}`, { channels }, RADIOS),
-    removeRadio: (ref) => call("DELETE", `/${ref}`, undefined, RADIOS),
     members: async (channel) => (await call("GET", `/${channel}/members`)).list,
     addMember: (channel, radio) => call("PUT", `/${channel}/members/${radio}`),
     takeOff: (channel, radio) => call("DELETE", `/${channel}/members/${radio}`),
   };
+}
+
+// The Account switcher (#337): GET /portal/api/accounts gives {who, list}, each
+// {account, name, role}, oldest first; every other call names the chosen one.
+
+/** Where the browser keeps the chosen Account, so a reload opens it. */
+export const ACCOUNT_KEY = "portal.account";
+
+/** The Account to show: `saved` if the Person is still in it, otherwise their first; null in none. */
+export function chooseAccount(list, saved) {
+  return list.some((a) => a.account === saved) ? saved : (list[0]?.account ?? null);
+}
+
+/** A role as the Portal says it. */
+export function roleText(role) {
+  return { owner: "Owner", admin: "Admin" }[role] ?? "No role";
+}
+
+/** An Account's name, or its place in the list until it has one. */
+export function accountLabel(a, i) {
+  return a.name ?? `Account ${i + 1}`;
+}
+
+/** The switcher's choices: each Account and the Person's role in it. */
+export function switcherOptions(list) {
+  return list.map((a, i) => ({ value: a.account, text: `${accountLabel(a, i)} (${roleText(a.role)})` }));
+}
+
+/** Whether `role` manages the Account's Channels: Owners and Admins do. */
+export function canManage(role) {
+  return role === "owner" || role === "admin";
+}
+
+/** What a Person with no role in the Account sees in place of its Channels. */
+export function noRoleNote(label) {
+  return `You have no role in ${label}, so you can't change its Channels. Its Owners and Admins can.`;
 }
 
 /** What the Admin typed, as a Channel name: names are lower case, so a capital never fails one. */
@@ -124,17 +172,36 @@ export function moreLimit(limit, got) {
   return Math.min(limit + CHANGES_FIRST, CHANGES_MAX);
 }
 
+const ROLE_GIVEN = { owner: " an Owner", admin: " an Admin" };
+
 /** A list of Channel names, as parts: a, b, c. */
 const nameList = (names) => names.flatMap((n, i) => (i ? [", ", { name: n }] : [{ name: n }]));
 
 /**
- * What the Admin did, as words, Channel names ({name}) and Radio names ({radio}), so the
- * page can set the names apart.
+ * What the Admin did, as words, Channel names ({name}), Persons ({person}) and Radio
+ * names ({radio}), so the page can set those apart.
  */
 export function changeParts(e) {
-  if (e.radio) return radioChangeParts(e);
   const name = { name: e.name };
+  const person = { person: e.name };
+  const radio = { radio: e.name };
   switch (e.action) {
+    case "added Radio":
+      return ["added Radio ", radio];
+    case "removed Radio":
+      return ["removed Radio ", radio];
+    case "renamed Radio":
+      return ["renamed Radio ", { radio: e.from }, " to ", radio];
+    case "changed Radio Channels":
+      return e.order?.length ? ["put Radio ", radio, " on ", ...nameList(e.order)] : ["took Radio ", radio, " off every Channel"];
+    case "role changed":
+      return ROLE_GIVEN[e.role] ? ["made ", person, ROLE_GIVEN[e.role]] : ["took ", person, "'s role away"];
+    case "left":
+      return ["left the Account"];
+    case "added":
+      return ["added ", person];
+    case "moved in":
+      return ["moved the Account in"];
     case "renamed":
       return ["renamed ", { name: e.from }, " to ", name];
     case "reordered": {
@@ -146,25 +213,9 @@ export function changeParts(e) {
   }
 }
 
-/** A change to a Radio (#280): `radio` is set, and `order` is its Channels' names in its order. */
-function radioChangeParts(e) {
-  const radio = { radio: e.name };
-  const on = e.order?.length ? [" on ", ...nameList(e.order)] : [];
-  switch (e.action) {
-    case "paired":
-      return ["paired Radio ", radio, ...on];
-    case "channels changed":
-      return on.length ? ["put Radio ", radio, ...on] : ["took Radio ", radio, " off every Channel"];
-    case "renamed":
-      return ["renamed Radio ", { radio: e.from }, " to ", radio];
-    default: // removed, and anything newer
-      return [`${e.action} Radio `, radio];
-  }
-}
-
 /** The change as plain words. */
 export function changeText(e) {
-  return changeParts(e).map((p) => (typeof p === "string" ? p : p.name ?? p.radio)).join("");
+  return changeParts(e).map((p) => (typeof p === "string" ? p : (p.name ?? p.person ?? p.radio))).join("");
 }
 
 /** Who made the change: an Admin's email, a script with an Access service token, or a local test. */
@@ -174,74 +225,7 @@ export function adminText(admin = "") {
   return admin;
 }
 
-// Paired Radios (#280). GET /portal/api/radios gives each as {ref, name, model?, channels},
-// `channels` being its Channels' refs in the order it uses them: its wheel, the first
-// where it starts (RFC 0004). A Channel's Members are the Radios with it on their wheel,
-// each {ref, name, model?, on}, `on` if it's on the Channel now.
-
-/** Why a Radio's name won't do, or null if it will: a Member name. The service has the same rule. */
-export function radioNameProblem(name) {
-  const length = [...name].length;
-  if (length === 0) return "Type a name for the Radio.";
-  if (length > 32) return `That's ${length} characters. A Radio's name is up to 32.`;
-  if (/[\u0000-\u001f\u007f]/.test(name)) return "A Radio's name can't have a tab or other control character.";
-  return null;
-}
-
-/** A Radio's wheel: its Channels in its order, by name, archived ones marked. A Channel the page doesn't know is left out. */
-export function wheel(radio, channels) {
-  const byRef = new Map(channels.map((c) => [c.ref, c]));
-  return radio.channels.filter((r) => byRef.has(r)).map((r) => ({ ref: r, name: byRef.get(r).name, archived: byRef.get(r).archived }));
-}
-
-/** The wheel in words. Archived Channels are off every Radio until brought back, so they come last. */
-export function wheelText(radio, channels) {
-  const all = wheel(radio, channels);
-  const live = all.filter((c) => !c.archived).map((c) => c.name);
-  const archived = all.filter((c) => c.archived).map((c) => c.name);
-  if (all.length === 0) return "On no Channels, so it shows its pairing screen.";
-  const also = archived.length ? ` Also on ${archived.join(", ")}, which ${archived.length > 1 ? "are" : "is"} archived.` : "";
-  if (live.length === 0) return `On no Channels in use, so it shows its pairing screen.${also}`;
-  if (live.length === 1) return `${also ? "Starts on" : "Only on"} ${live[0]}.${also}`;
-  return `Starts on ${live[0]}, then ${live.slice(1).join(", ")}.${also}`;
-}
-
-/** The wheel with a Channel ticked (last, if it wasn't on) or unticked (the rest in order). */
-export function wheelToggled(refs, ref, on) {
-  const rest = refs.filter((r) => r !== ref);
-  return on && !refs.includes(ref) ? [...refs, ref] : on ? refs : rest;
-}
-
-/** The wheel with one Channel swapped with its neighbour, up (-1) or down (+1); null if it can't move. */
-export function wheelMoved(refs, ref, step) {
-  const from = refs.indexOf(ref);
-  const to = from + step;
-  if (from < 0 || to < 0 || to >= refs.length) return null;
-  const out = [...refs];
-  [out[from], out[to]] = [out[to], out[from]];
-  return out;
-}
-
-/** The Radios a Channel can add: those without it on their wheel, by name. */
-export function notMembers(radios, channel) {
-  return radios.filter((r) => !r.channels.includes(channel)).sort((a, b) => a.name.localeCompare(b.name));
-}
-
-/** A Channel's Members in words: how many, and how many are on it now. */
-export function membersText(members) {
-  const n = members.length;
-  if (n === 0) return "No Radios are Members yet.";
-  const on = members.filter((m) => m.on).length;
-  const now = on === 0 ? "none" : on === n ? (n === 2 ? "both" : n === 1 ? "1" : "all") : String(on);
-  return `${n} Member${n === 1 ? "" : "s"}, ${now} on now.`;
-}
-
-/** The words of the remove confirm: what happens to the Radio. */
-export function removeRadioWarning(name) {
-  return `Remove ${name}? It comes off every Channel and goes back to its pairing screen. To use it again, add it with its new Pairing code.`;
-}
-
-// The menu (#253): the page's parts, one shown at a time, the chosen one kept in
+// The menu (#253): the page's three parts, one shown at a time, the chosen one kept in
 // the URL's hash so a reload or a link opens it.
 
 /** The menu's tabs, in order; each is also its hash (#channels, #radios, #archived, #changes). */
@@ -286,4 +270,90 @@ export function whenText(iso, now = new Date()) {
   if (dayOf(t) === yesterday) return `Yesterday, ${time}`;
   const year = t.getFullYear() === now.getFullYear() ? "" : ` ${t.getFullYear()}`;
   return `${DAYS[t.getDay()]} ${t.getDate()} ${MONTHS[t.getMonth()]}${year}, ${time}`;
+}
+
+// Radios (#206, RFC 0003): an Admin adds a Radio by the Pairing code on its screen, names
+// it and ticks its Channels. GET /portal/api/radios gives each paired Radio as
+// {ref, name, model, channels: [{ref, name}], addedBy, addedAt} (service/README.md).
+
+/** The Pairing code's 30 characters: no 0 O 1 I L U, so none can be mistaken for another. */
+export const CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/** A Pairing code as typed: any case, with spaces or hyphens anywhere. */
+export function asCode(typed) {
+  return String(typed ?? "").toUpperCase().replace(/[\s-]/g, "");
+}
+
+/** Why a Pairing code won't do, or null. A character outside the alphabet is never guessed at. */
+export function codeProblem(code) {
+  if (!code) return "Type the code on the Radio's screen.";
+  if ([...code].some((c) => !CODE_ALPHABET.includes(c))) return "Check the code. There's no 0, O, 1, I, L or U in a Pairing code.";
+  if (code.length !== 6) return `A Pairing code is six characters. That's ${code.length}.`;
+  return null;
+}
+
+/** Why a Radio's name won't do, or null. The service has the same rule: 1 to 32 characters, no control characters. */
+export function radioNameProblem(name) {
+  const n = [...name].length;
+  if (n === 0) return "Give the Radio a name, such as Kitchen R1.";
+  if (n > 32) return `That's ${n} characters. A Radio's name is up to 32.`;
+  if (/[\u0000-\u001f\u007f]/.test(name)) return "A Radio's name can't have that character.";
+  return null;
+}
+
+/** "2 minutes ago", for when a Radio registered. */
+export function agoText(iso, now = new Date()) {
+  const minutes = Math.floor((now - new Date(iso)) / 60_000);
+  if (!(minutes >= 1)) return "just now";
+  return minutes === 1 ? "a minute ago" : `${minutes} minutes ago`;
+}
+
+/** What a live code belongs to, in words: a new Radio, or a paired one left with no Channels. */
+export function foundText(found, now = new Date()) {
+  if (found.name) return `This is ${found.name}, which has no Channels now. Tick its Channels to put it back.`;
+  return `A new ${found.model ?? "Radio"}, registered ${agoText(found.registered, now)}.`;
+}
+
+/** The ticked Channels' refs, in the Account's order, which is the order on the Radio. */
+export function tickedInOrder(list, ticked) {
+  return inOrder(list).live.filter((c) => ticked.has(c.ref)).map((c) => c.ref);
+}
+
+/** A Radio's Channels, as words. */
+export function radioChannelsText(radio) {
+  return radio.channels.length ? radio.channels.map((c) => c.name).join(", ") : "No Channels. It shows its pairing screen.";
+}
+
+/** The words of the remove confirm. */
+export function removeWarning(name) {
+  return `Remove ${name}? It comes off every Channel and goes back to its pairing screen. Its key is refused from now on, so it has to be paired again with a new code. This can't be undone.`;
+}
+
+// An Admin's changes to a paired Radio (#280): its Channels and its name, and a Channel's
+// Members, the Radios with it, each {ref, name, model, on}, `on` if on it now.
+// A Radio's Channels are in the Account's order, which is the order on the Radio (RFC 0004).
+
+/** Whether the Radio has the Channel `ref`. */
+export function hasChannel(radio, ref) {
+  return radio.channels.some((c) => c.ref === ref);
+}
+
+/** The Radios a Channel can add: those without it, by name. */
+export function notMembers(radios, channel) {
+  return radios.filter((r) => !hasChannel(r, channel)).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** A Channel's Members in words: how many, and how many are on it now. */
+export function membersText(members) {
+  const n = members.length;
+  if (n === 0) return "No Radios have this Channel yet.";
+  const on = members.filter((m) => m.on).length;
+  const now = on === 0 ? "none" : on === n ? (n === 1 ? "it's" : n === 2 ? "both" : "all") : String(on);
+  if (n === 1) return on ? "1 Radio, on it now." : "1 Radio, not on it now.";
+  return `${n} Radios, ${now} on it now.`;
+}
+
+/** What the Channels editor says, given the Channels ticked: none takes the Radio to its pairing screen. */
+export function channelsEditorNote(ticked) {
+  return ticked.size ? "Tick the Channels it's on. It has them in the Account's order." : "With no Channels it goes back to its pairing screen, showing a code to add it again.";
 }

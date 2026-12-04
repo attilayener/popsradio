@@ -2,6 +2,23 @@
 .portal { max-width: 46rem; padding-top: 36px; padding-bottom: 72px; }
 .portal h1 { font-size: clamp(2rem, 5vw, 3rem); }
 
+/* site.css gives .btn a display, which would beat the hidden attribute (Show more). */
+.portal [hidden] { display: none !important; }
+
+/* The Account switcher (#337): which Account, and the Person's role in it. */
+.account-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 20px 0 0; }
+.account-bar label { font-weight: 700; }
+.account-bar select {
+  font: 700 1rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel);
+  border: 1.5px solid var(--line); border-radius: 12px; padding: 8px 12px; min-height: 44px; max-width: 100%;
+}
+.account-bar select:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+.account-bar .account-name { font: 700 1.1rem "Atkinson Hyperlegible", sans-serif; }
+.role { font: 700 0.8rem/1.2 "Atkinson Hyperlegible", sans-serif; border: 1.5px solid var(--muted); color: var(--muted); border-radius: 999px; padding: 4px 10px; }
+.role[data-role="owner"] { border-color: var(--accent); color: var(--accent); }
+.role[data-role="admin"] { border-color: var(--ink); color: var(--ink); }
+.note { padding: 12px 16px; border-radius: 12px; border: 1.5px dashed var(--line); background: var(--panel); margin: 16px 0; }
+
 /* The menu (#253): plain tabs on a rule, the chosen one underlined in the accent. */
 .menu { margin: 24px 0 20px; border-bottom: 1.5px solid var(--line); }
 .menu [role="tablist"] { display: flex; flex-wrap: wrap; gap: 0 4px; }
@@ -62,32 +79,41 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 .changes .by { overflow-wrap: anywhere; }
 .changes .what { overflow-wrap: anywhere; }
 .changes .name { font: 600 0.95rem "IBM Plex Mono", monospace; }
+.changes .person { font-weight: 700; overflow-wrap: anywhere; }
 
 dialog { background: var(--panel); color: var(--ink); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 22px; max-width: 28rem; }
 dialog::backdrop { background: rgb(0 0 0 / 0.5); }
 dialog p { font-weight: 700; }
 dialog .row { justify-content: flex-end; }
 
-/* Paired Radios (#280): a Radio's name is a person's words, not a Channel name, so it's not set in mono. */
+/* Radios (#206): adding one by its Pairing code, and the list. */
+#pair-code { text-transform: uppercase; letter-spacing: 0.15em; max-width: 14rem; }
+.pair-details { background: var(--panel); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 16px 18px; display: grid; gap: 8px; }
+.pair-details[hidden] { display: none; }
+.pair-details .found { font-weight: 700; margin: 0 0 4px; }
+.pair-details fieldset { border: 0; padding: 0; margin: 8px 0 0; }
+.pair-details legend { font-weight: 700; padding: 0; margin-bottom: 6px; }
+.ticks { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.ticks label { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font: 600 1rem "IBM Plex Mono", monospace; cursor: pointer; }
+.ticks input { width: 22px; height: 22px; min-height: 0; min-width: 0; padding: 0; flex: none; accent-color: var(--accent); }
+.radios .model { font: 600 0.8rem "IBM Plex Mono", monospace; color: var(--muted); }
+.radios p { margin: 0; }
+.radios .on { overflow-wrap: anywhere; }
+
+/* An Admin's changes to a Radio (#280). A Radio's name is a person's words, not a Channel name, so it isn't set in mono. */
 .radio-name { font-weight: 700; overflow-wrap: anywhere; }
 .radios .radio-name { font-size: 1.2rem; flex: 1; min-width: 0; }
-.radios .model { font: 600 0.8rem "IBM Plex Mono", monospace; color: var(--muted); border: 1.5px solid var(--line); border-radius: 999px; padding: 2px 10px; }
-.radios .wheel-text { margin: 0; }
+.changes .radio-name { font-weight: 700; }
 .radio-input { font-family: "Atkinson Hyperlegible", sans-serif; }
-.wheel-editor { display: grid; gap: 8px; border-top: 1.5px solid var(--line); padding-top: 10px; }
-.wheel-editor p { margin: 0; }
-.wheel { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
-.wheel li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.wheel .pos { font: 600 0.85rem "IBM Plex Mono", monospace; color: var(--muted); min-width: 1.6em; }
-.wheel .tick { display: flex; align-items: center; gap: 8px; flex: 1; min-height: 40px; cursor: pointer; }
-.wheel .tick input { min-width: 0; min-height: 0; width: 20px; height: 20px; flex: none; accent-color: var(--accent); }
-.wheel .name { font: 600 1rem "IBM Plex Mono", monospace; }
+.channels-editor { display: grid; gap: 8px; border-top: 1.5px solid var(--line); padding-top: 10px; }
+.channels-editor fieldset { border: 0; padding: 0; margin: 0; }
+.channels-editor legend { font-weight: 700; padding: 0; margin-bottom: 6px; }
 
 /* A Channel's Members (#280), under its actions. */
 .members { border-top: 1.5px solid var(--line); padding-top: 8px; display: grid; gap: 6px; }
 .members p { margin: 0; }
 .member-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
-.channels .member-list li, .channels .wheel li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: none; border: 0; border-radius: 0; padding: 0; }
+.channels .member-list li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: none; border: 0; border-radius: 0; padding: 0; }
 .member-list .radio-name { flex: 1; min-width: 0; }
 .presence { font-size: 0.85rem; color: var(--muted); }
 .presence.on { color: var(--good); font-weight: 700; }

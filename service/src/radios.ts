@@ -1,230 +1,461 @@
-// An Admin's changes to a paired Radio (#280): its Channels and their order, its name,
-// and removing it. Pop's Radio's own API, not Overline, beside the Channels' in
-// src/admin.ts, and under the same Access check:
+// The Account's Radios (#206, RFC 0003): each Radio's public key, its Pairing code while
+// it waits, and once an Admin adds it, its name and Channels. It lives in the Account's
+// Durable Object, beside the Channels, so a Radio's Channels are always the Account's.
 //
-//   PATCH  /portal/api/radios/<radio ref>   {"channels": [Channel ref, …]} sets its Channels, in order
-//                                           (first = where it starts); {"name"} renames it
-//   DELETE /portal/api/radios/<radio ref>   204: removed for good
-//
-// and the same under /admin/radios, local only, as /admin/channels is. The Portal names a
-// Radio by its own reference, never by its key (RFC 0003, "The Admin's claim"). A Radio is
-// answered as {"ref", "name", "model", "channels"}.
-//
-// 400 for a bad body, a name that isn't a Member name, or Channels that aren't the
-// Account's, each once (an archived one only if the Radio is on it already); 404 for no
-// such paired Radio; 409 for a name another Radio in the Account has. Each change writes
-// one entry in the record of changes (#252), in the same call as the change, so a refused
-// one writes none, and so does one that changes nothing.
-//
-// What the Radio learns: a new list or name changes its Channel list's answer, so it
-// hears {"t":"channels"} (RFC 0004) and fetches it again, its new name being the Member
-// name it joins with next. Removed, its key is answered 410 `removed` from then on (RFC
-// 0003), and its connections are closed on every Channel, so it reconnects, meets the
-// 410, and goes back to its pairing screen with a new key.
+// The signature and the clock are checked before this (src/signed.ts). Here are the
+// steps that need state: what the key is (unknown, waiting, paired or removed), whether
+// its nonce was seen, the limits, and the Admin's claim.
 
-import type { ChannelEntry } from "./account.ts";
-import { changed } from "./channel-list.ts";
-import type { PairedRadio } from "./paired.ts";
-import { account, validName } from "./params.ts";
+import { validName } from "./params.ts";
 
-/**
- * A Radio's record, as much of it as an Admin's changes need (RFC 0003, "The Admin's
- * claim"): what the Channel list reads (#207's PairedRadio), its state and its model.
- */
+export const CODE_MS = 10 * 60 * 1000; // a Pairing code lasts ten minutes
+const FORGET_MS = 60 * 60 * 1000; // a waiting key is forgotten an hour after its last code expired
+const NONCE_MS = 10 * 60 * 1000; // twice the clock window
+const KEYS_PER_HOUR = 10; // new keys an hour from one IP address
+const MOST_WAITING = 100;
+const POLL_MS = 2000; // one /radio/pair every 2 s per key
+
+/** The Pairing code's 30 characters: no 0 O 1 I L U. */
+export const CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTVWXYZ";
+const CODE_RE = new RegExp(`^[${CODE_ALPHABET}]{6}$`);
+
+/** The Portal's link the QR code carries. */
+const ADD_URL = "https://popsradio.chrisbarlow.nz/portal/add?code=";
+
+const WAITING = "waiting";
+const PAIRED = "paired";
+const REMOVED = "removed";
+
+/** What POST /radio/pair answers: its status and JSON, and Retry-After for a 429. */
+export type PairAnswer =
+  | { status: 200; body: { state: "waiting"; code: string; expires: number; qr: string } | { state: "paired"; name: string } }
+  | { status: 401 | 410 | 429; body: { error: string }; retryAfter?: number };
+
+/** A paired Radio as a signed route knows it: #207's PairedRadio (RFC 0004). */
+export interface PairedRadio {
+  ref: string;
+  key: string;
+  name: string;
+  channels: string[]; // its Channels' refs, in order, archived ones left out
+}
+
+/** A Radio's whole record, for #280's edits (the RadioStore seam). */
 export interface RadioRecord extends PairedRadio {
   state: "waiting" | "paired" | "removed";
   model?: string;
 }
 
-/**
- * Where the Account keeps its Radios: pairing's (#206). Every call is synchronous, inside
- * the Account's Durable Object, so a change and its entry in the record are one step.
- */
+/** Whole Radio records, read and written inside the Account (#207's tests change a Radio's Channels through it). */
 export interface RadioStore {
   byRef(ref: string): RadioRecord | undefined;
-  /** The Radio in the Account with this name, removed ones left out. */
-  byName(name: string): RadioRecord | undefined;
+  byName(name: string): RadioRecord | undefined; // paired Radios only: removed and waiting ones have no name
   save(radio: RadioRecord): void;
-  /** Every paired Radio in the Account. */
   paired(): RadioRecord[];
 }
 
-/** TEMPORARY(#206): no Radio can pair until pairing lands, so the Account has none. */
-export const NO_RADIOS: RadioStore = { byRef: () => undefined, byName: () => undefined, save: () => {}, paired: () => [] };
-
-/** What the Admin asks: one of a new name or new Channels. */
-export type RadioEdit = { name: string } | { channels: string[] };
-
-/** Why an Admin's change to a Radio was refused. */
-export type RadioRefusal = "unknown" | "taken" | "bad channels";
-
-/** A Radio as the Portal sees it: never its key. */
-export interface RadioView {
+/** A paired Radio as the Portal lists it. */
+export interface RadioEntry {
   ref: string;
   name: string;
-  model?: string;
-  channels: string[];
+  model: string | null;
+  channels: { ref: string; name: string }[];
+  addedBy: string;
+  addedAt: string; // ISO time
 }
 
-export const view = (r: RadioRecord): RadioView => ({ ref: r.ref, name: r.name, ...(r.model !== undefined && { model: r.model }), channels: r.channels });
-
-/** What the record of changes says about a change to a Radio, if it changed anything. */
-export interface RadioNote {
-  action: "renamed" | "channels changed";
-  from?: string;
-  order?: string[];
+/** What a live Pairing code belongs to, for the Portal to show before the Admin names it. */
+export interface CodeEntry {
+  model: string | null;
+  name: string | null; // a paired Radio with no Channels has one
+  registered: string; // ISO time
 }
 
-/**
- * Applies `edit` to the paired Radio `ref` in `store`, given the Account's Channels. The
- * Radio after it and what to record, with no note if nothing changed; or why not.
- */
-export function editRadio(store: RadioStore, channels: ChannelEntry[], ref: string, edit: RadioEdit): { radio: RadioRecord; note: RadioNote | null } | RadioRefusal {
-  const radio = store.byRef(ref);
-  if (!radio || radio.state !== "paired") return "unknown";
-  if ("name" in edit) {
-    if (edit.name === radio.name) return { radio, note: null };
-    const other = store.byName(edit.name);
-    if (other && other.ref !== ref) return "taken";
-    const after = { ...radio, name: edit.name };
-    store.save(after);
-    return { radio: after, note: { action: "renamed", from: radio.name } };
+/** A key waiting for an Admin, as the directory hands it to the Account an Admin adds it to (#334). */
+export interface Waiting {
+  ref: string;
+  key: string;
+  model: string | null;
+  code: string;
+  expires: number;
+  registered: number;
+  lastPair: number;
+  nonces: { nonce: string; at: number }[];
+}
+
+/** Why an Admin's claim, change or removal was refused. */
+export type Refused = "bad code" | "no code" | "bad name" | "taken" | "bad channels" | "unknown";
+
+/** An Admin's change to a paired Radio (#280): a new name, or the Channels it is on. */
+export type RadioEdit = { name: string } | { channels: string[] };
+
+/** A Channel's Member, as the Portal lists it: a paired Radio with the Channel. */
+export interface MemberEntry {
+  ref: string;
+  name: string;
+  model: string | null;
+}
+
+interface Row {
+  ref: string;
+  key: string;
+  model: string | null;
+  name: string | null;
+  channels: string; // JSON: Channel refs, in order
+  state: string;
+  code: string | null;
+  expires: number | null;
+  registered: number;
+  last_pair: number;
+  added_by: string | null;
+  added_at: number | null;
+  [k: string]: SqlStorageValue;
+}
+
+/** The SQL a Durable Object has, as much of it as this uses. */
+export interface Sql {
+  exec<T extends Record<string, SqlStorageValue>>(query: string, ...bindings: SqlStorageValue[]): { toArray(): T[]; one(): T };
+}
+
+/** What the Account records when an Admin adds, changes or removes a Radio. */
+export type Recorder = (
+  admin: string,
+  action: "added Radio" | "removed Radio" | "renamed Radio" | "changed Radio Channels",
+  c: { ref: string; name: string; from?: string; order?: string[] },
+) => void;
+
+export class Radios {
+  private sql: Sql;
+  private record: Recorder;
+  private now: () => number;
+
+  constructor(sql: Sql, record: Recorder, now: () => number = Date.now) {
+    this.sql = sql;
+    this.record = record;
+    this.now = now;
+    sql.exec(`CREATE TABLE IF NOT EXISTS radios (
+      ref TEXT PRIMARY KEY,
+      key TEXT NOT NULL UNIQUE,
+      model TEXT,
+      name TEXT,
+      channels TEXT NOT NULL DEFAULT '[]',
+      state TEXT NOT NULL,
+      code TEXT,
+      expires INTEGER,
+      registered INTEGER NOT NULL,
+      last_pair INTEGER NOT NULL,
+      added_by TEXT,
+      added_at INTEGER)`);
+    sql.exec("CREATE TABLE IF NOT EXISTS nonces (key TEXT NOT NULL, nonce TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (key, nonce))");
+    // A hash of the address, not the address, and only for the hour the limit needs.
+    sql.exec("CREATE TABLE IF NOT EXISTS registrations (ip TEXT NOT NULL, at INTEGER NOT NULL)");
   }
-  const byRef = new Map(channels.map((c) => [c.ref, c]));
-  const ok =
-    new Set(edit.channels).size === edit.channels.length &&
-    edit.channels.every((c) => byRef.has(c) && (!byRef.get(c)!.archived || radio.channels.includes(c)));
-  if (!ok) return "bad channels";
-  if (edit.channels.join() === radio.channels.join()) return { radio, note: null };
-  const after = { ...radio, channels: [...edit.channels] };
-  store.save(after);
-  return { radio: after, note: { action: "channels changed", order: after.channels.map((c) => byRef.get(c)!.name) } };
-}
 
-/** Marks the paired Radio `ref` removed: its key is refused for good (RFC 0003). The Radio as it was, or "unknown". */
-export function removeRadio(store: RadioStore, ref: string): RadioRecord | "unknown" {
-  const radio = store.byRef(ref);
-  if (!radio || radio.state !== "paired") return "unknown";
-  store.save({ ...radio, state: "removed" });
-  return radio;
-}
-
-/** How a change reaches the Radio's connections. */
-export interface RadioLinks {
   /**
-   * Runs an Admin's change, then tells each Radio whose Channel list it altered: every
-   * connection that Radio joined by reference hears {"t":"channels"}. #207's changed().
+   * POST /radio/pair, once the signature and clock have passed: registers an unknown
+   * key, and answers by the key's state (RFC 0003, "Registering and getting a Pairing code").
    */
-  changed(change: () => Promise<Response>): Promise<Response>;
-  /** Closes every connection the Radio `ref` has on these Channel objects. */
-  close(ref: string, objects: string[]): Promise<void>;
-  /** The references of the paired Radios on this Channel object now. */
-  on(object: string): Promise<string[]>;
-}
+  pair(key: string, nonce: string, model: string | null, ip: string): PairAnswer {
+    const now = this.now();
+    this.tidy(now);
+    let row = this.byKey(key);
+    if (row?.state === REMOVED) return { status: 410, body: { error: "removed" } };
+    if (!row) {
+      const hits = this.sql.exec<{ n: number; first: number | null }>("SELECT COUNT(*) AS n, MIN(at) AS first FROM registrations WHERE ip = ?", ip).one();
+      if (hits.n >= KEYS_PER_HOUR) return { status: 429, body: { error: "too many new keys" }, retryAfter: Math.ceil((hits.first! + FORGET_MS - now) / 1000) };
+      // A full waiting list forgets its oldest key, so filling it can't stop pairing.
+      const waiting = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM radios WHERE state = ?", WAITING).one().n;
+      if (waiting >= MOST_WAITING) {
+        this.sql.exec("DELETE FROM radios WHERE ref IN (SELECT ref FROM radios WHERE state = ? ORDER BY registered LIMIT ?)", WAITING, waiting - MOST_WAITING + 1);
+      }
+      this.sql.exec("INSERT INTO registrations (ip, at) VALUES (?, ?)", ip, now);
+      this.sql.exec("INSERT INTO radios (ref, key, model, state, registered, last_pair) VALUES (?, ?, ?, ?, ?, 0)", newRef(), key, model, WAITING, now);
+      row = this.byKey(key)!;
+    } else {
+      if (this.sql.exec("SELECT 1 FROM nonces WHERE key = ? AND nonce = ?", key, nonce).toArray().length) return { status: 401, body: { error: "replayed" } };
+      if (now - row.last_pair < POLL_MS) return { status: 429, body: { error: "too often" }, retryAfter: Math.ceil((row.last_pair + POLL_MS - now) / 1000) };
+    }
+    this.sql.exec("INSERT INTO nonces (key, nonce, at) VALUES (?, ?, ?)", key, nonce, now);
+    this.sql.exec("UPDATE radios SET last_pair = ? WHERE ref = ?", now, row.ref);
 
-/** The links for the deployed service. */
-export function radioLinks(env: Env): RadioLinks {
-  return {
-    changed: (change) => changed(env, change),
-    async close(ref, objects) {
-      await Promise.all(
-        objects.map(async (object) => {
-          try {
-            await env.CHANNEL.get(env.CHANNEL.idFromName(object)).closeRadio(ref);
-          } catch (e) {
-            // The removal stands: the key is refused, so the Radio's next join meets the 410.
-            console.error("removed Radio not closed", ref, object, e);
-          }
-        }),
-      );
-    },
-    on: async (object) => env.CHANNEL.get(env.CHANNEL.idFromName(object)).radiosOn(),
-  };
-}
+    if (row.state === PAIRED && this.liveChannels(row).length > 0) return { status: 200, body: { state: "paired", name: row.name! } };
+    // Waiting: the same code while it's live, so a polling Radio's screen doesn't change.
+    let { code, expires } = row;
+    if (code === null || expires === null || expires <= now) {
+      code = this.newCode(now);
+      expires = now + CODE_MS;
+      this.sql.exec("UPDATE radios SET code = ?, expires = ? WHERE ref = ?", code, expires, row.ref);
+    }
+    return { status: 200, body: { state: "waiting", code, expires, qr: ADD_URL + code } };
+  }
 
-const json = (body: object | null, status = 200) =>
-  new Response(body === null ? null : JSON.stringify(body), { status, headers: body === null ? {} : { "Content-Type": "application/json" } });
+  /**
+   * Steps 4 and 5 of RFC 0003 for every signed route but /radio/pair: what the key is,
+   * then the nonce. Nonces are kept only for paired keys, so unknown keys cost nothing.
+   */
+  admit(key: string, nonce: string): { radio: PairedRadio } | { status: 401 | 403 | 410; error: string } {
+    const now = this.now();
+    this.tidy(now);
+    const row = this.byKey(key);
+    if (!row || row.state === WAITING) return { status: 403, error: "not paired" };
+    if (row.state === REMOVED) return { status: 410, error: "removed" };
+    if (this.sql.exec("SELECT 1 FROM nonces WHERE key = ? AND nonce = ?", key, nonce).toArray().length) return { status: 401, error: "replayed" };
+    this.sql.exec("INSERT INTO nonces (key, nonce, at) VALUES (?, ?, ?)", key, nonce, now);
+    return { radio: this.asPaired(row) };
+  }
 
-const REFUSED: Record<RadioRefusal, [number, string]> = {
-  unknown: [404, "No such Radio"],
-  taken: [409, "Another Radio in the Account has that name"],
-  "bad channels": [400, "Give Channels of the Account, each once"],
-};
+  /**
+   * The RadioStore seam (#280): whole records, read and written inside the Account, so an
+   * edit and its entry in the record of changes are one step. Saving a record as removed
+   * refuses its key with 410 from then on, as remove() does.
+   */
+  store(): RadioStore {
+    return {
+      byRef: (ref) => {
+        const row = this.byRef(ref);
+        return row && this.asRecord(row);
+      },
+      byName: (name) => {
+        const row = this.sql.exec<Row>("SELECT * FROM radios WHERE name = ? AND state = ?", name, PAIRED).toArray()[0];
+        return row && this.asRecord(row);
+      },
+      save: (radio) => {
+        const gone = radio.state === REMOVED;
+        this.sql.exec("UPDATE radios SET name = ?, channels = ?, state = ? WHERE ref = ?", gone ? null : radio.name, JSON.stringify(gone ? [] : radio.channels), radio.state, radio.ref);
+        if (gone) this.sql.exec("DELETE FROM nonces WHERE key = ?", radio.key);
+      },
+      paired: () => this.sql.exec<Row>("SELECT * FROM radios WHERE state = ? ORDER BY name", PAIRED).toArray().map((r) => this.asRecord(r)),
+    };
+  }
 
-const refused = (why: RadioRefusal) => json({ error: REFUSED[why][1] }, REFUSED[why][0]);
+  /** What a live code belongs to, so the Portal can show it before the Admin names the Radio. */
+  peek(typed: string, pairedOnly = false): CodeEntry | "bad code" | "no code" {
+    const row = this.byCode(typed, pairedOnly);
+    if (typeof row === "string") return row;
+    return { model: row.model, name: row.name, registered: new Date(row.registered).toISOString() };
+  }
 
-async function body(request: Request): Promise<Record<string, unknown> | null> {
-  try {
-    const b = await request.json();
-    return b && typeof b === "object" && !Array.isArray(b) ? (b as Record<string, unknown>) : null;
-  } catch {
+  /**
+   * An Admin adds the Radio a live code belongs to, with a name and Channels in order.
+   * A paired Radio with no Channels is updated rather than added again. `pairedOnly`: only
+   * such a Radio, as in an Account, where a key waits in the directory instead (#334).
+   */
+  claim(typed: string, name: string, channels: string[], admin: string, pairedOnly = false): RadioEntry | Refused {
+    const row = this.byCode(typed, pairedOnly);
+    if (typeof row === "string") return row;
+    const unfit = this.checkClaim(name, channels, row.ref);
+    if (unfit !== null) return unfit;
+    const now = this.now();
+    this.sql.exec(
+      "UPDATE radios SET state = ?, name = ?, channels = ?, code = NULL, expires = NULL, added_by = ?, added_at = ? WHERE ref = ?",
+      PAIRED,
+      name,
+      JSON.stringify(channels),
+      admin,
+      now,
+      row.ref,
+    );
+    this.record(admin, "added Radio", { ref: row.ref, name });
+    return this.entry(this.byRef(row.ref)!);
+  }
+
+  /** Why a Radio (other than `ref`) can't be added with this name and these Channels, or null if it can. */
+  checkClaim(name: string, channels: string[], ref = ""): "bad name" | "taken" | "bad channels" | null {
+    if (!validName(name)) return "bad name";
+    if (this.sql.exec("SELECT 1 FROM radios WHERE name = ? AND state = ? AND ref != ?", name, PAIRED, ref).toArray().length) return "taken";
+    const live = new Set(this.sql.exec<{ ref: string }>("SELECT ref FROM channels WHERE archived = 0").toArray().map((c) => c.ref));
+    if (channels.length === 0 || new Set(channels).size !== channels.length || !channels.every((c) => live.has(c))) return "bad channels";
     return null;
   }
-}
 
-/** A Radio's reference, as RFC 0004 writes a reference. */
-const REF_RE = /^\/([A-Za-z0-9_-]{1,64})$/;
+  /**
+   * The waiting key a live code belongs to, taken out of this store with its nonces, for
+   * the Account an Admin adds it to (#334): the directory's side of a claim.
+   */
+  take(typed: string): Waiting | "bad code" | "no code" {
+    const row = this.byCode(typed);
+    if (typeof row === "string") return row;
+    const nonces = this.sql.exec<{ nonce: string; at: number }>("SELECT nonce, at FROM nonces WHERE key = ?", row.key).toArray().map((n) => ({ nonce: n.nonce, at: n.at }));
+    this.sql.exec("DELETE FROM nonces WHERE key = ?", row.key);
+    this.sql.exec("DELETE FROM radios WHERE ref = ?", row.ref);
+    return { ref: row.ref, key: row.key, model: row.model, code: row.code!, expires: row.expires!, registered: row.registered, lastPair: row.last_pair, nonces };
+  }
 
-/** The routes, given the path after .../radios, for the Admin `by`. */
-export async function radioRoutes(request: Request, env: Env, path: string, by: string, links: RadioLinks = radioLinks(env)): Promise<Response> {
-  const reg = account(env);
-  if (path === "" && request.method === "GET") return json({ list: await reg.radios() });
-  const ref = REF_RE.exec(path)?.[1];
-  if (!ref) return json({ error: "No such admin route" }, 404);
+  /** Puts back a waiting key that take() handed out, when the Account refused it after all. */
+  restore(w: Waiting): void {
+    this.sql.exec(
+      "INSERT OR IGNORE INTO radios (ref, key, model, state, code, expires, registered, last_pair) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      w.ref,
+      w.key,
+      w.model,
+      WAITING,
+      w.code,
+      w.expires,
+      w.registered,
+      w.lastPair,
+    );
+    for (const n of w.nonces) this.sql.exec("INSERT OR IGNORE INTO nonces (key, nonce, at) VALUES (?, ?, ?)", w.key, n.nonce, n.at);
+  }
 
-  if (request.method === "PATCH") {
-    const b = await body(request);
-    if (!b || (b.name === undefined) === (b.channels === undefined)) return json({ error: "Give one of name or channels" }, 400);
-    let edit: RadioEdit;
-    if (b.name !== undefined) {
-      if (typeof b.name !== "string" || !validName(b.name)) return json({ error: "Give a name: 1 to 32 characters, no control characters" }, 400);
-      edit = { name: b.name };
-    } else {
-      if (!Array.isArray(b.channels) || !b.channels.every((c) => typeof c === "string")) return json({ error: "Give channels: a list of Channel refs" }, 400);
-      edit = { channels: b.channels };
+  /**
+   * An Admin adds a waiting key the directory handed over (take()), with a name and
+   * Channels in order: the Account's side of a claim. Its ref, model and seen nonces come with it.
+   */
+  adopt(w: Waiting, name: string, channels: string[], admin: string): RadioEntry | Refused {
+    const unfit = this.checkClaim(name, channels, w.ref);
+    if (unfit !== null) return unfit;
+    if (this.byKey(w.key) || this.byRef(w.ref)) return "no code"; // not a key this Account has seen
+    this.sql.exec(
+      "INSERT INTO radios (ref, key, model, name, channels, state, registered, last_pair, added_by, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      w.ref,
+      w.key,
+      w.model,
+      name,
+      JSON.stringify(channels),
+      PAIRED,
+      w.registered,
+      w.lastPair,
+      admin,
+      this.now(),
+    );
+    for (const n of w.nonces) this.sql.exec("INSERT OR IGNORE INTO nonces (key, nonce, at) VALUES (?, ?, ?)", w.key, n.nonce, n.at);
+    this.record(admin, "added Radio", { ref: w.ref, name });
+    return this.entry(this.byRef(w.ref)!);
+  }
+
+  /** The key of every Radio that isn't waiting: paired, or removed and refused. */
+  keys(): string[] {
+    return this.sql.exec<{ key: string }>("SELECT key FROM radios WHERE state != ?", WAITING).toArray().map((r) => r.key);
+  }
+
+  /** Every paired Radio, by name, with its Channels in order. */
+  list(): RadioEntry[] {
+    return this.sql.exec<Row>("SELECT * FROM radios WHERE state = ? ORDER BY name", PAIRED).toArray().map((r) => this.entry(r));
+  }
+
+  /** Removes a paired Radio: its key is refused for good from now. */
+  remove(ref: string, admin: string): true | "unknown" {
+    const row = this.byRef(ref);
+    if (!row || row.state !== PAIRED) return "unknown";
+    this.sql.exec("UPDATE radios SET state = ?, name = NULL, channels = '[]', code = NULL, expires = NULL WHERE ref = ?", REMOVED, ref);
+    this.sql.exec("DELETE FROM nonces WHERE key = ?", row.key);
+    this.record(admin, "removed Radio", { ref, name: row.name! });
+    return true;
+  }
+
+  /**
+   * An Admin's change to a paired Radio (#280): a new name (a Member name, free among the
+   * Account's Radios), or the Channels it is on. The Channels given are Channels in use,
+   * each once, and may be none; they are kept in the Account's order, which is the order
+   * on the Radio (RFC 0004). An archived Channel it was on stays on it, for when the
+   * Channel is brought back. One entry in the record of changes, or none if nothing changed.
+   */
+  edit(ref: string, change: RadioEdit, admin: string): RadioEntry | Refused {
+    const row = this.byRef(ref);
+    if (!row || row.state !== PAIRED) return "unknown";
+    if ("name" in change) {
+      if (!validName(change.name)) return "bad name";
+      if (change.name === row.name) return this.entry(row);
+      if (this.sql.exec("SELECT 1 FROM radios WHERE name = ? AND state = ? AND ref != ?", change.name, PAIRED, ref).toArray().length) return "taken";
+      this.sql.exec("UPDATE radios SET name = ? WHERE ref = ?", change.name, ref);
+      this.record(admin, "renamed Radio", { ref, name: change.name, from: row.name! });
+      return this.entry(this.byRef(ref)!);
     }
-    return links.changed(async () => {
-      const done = await reg.editRadio(ref, edit, by);
-      return typeof done === "string" ? refused(done) : json(done);
-    });
+    const all = this.sql.exec<{ ref: string; name: string; archived: number }>("SELECT ref, name, archived FROM channels ORDER BY position").toArray();
+    const wanted = new Set(change.channels);
+    if (wanted.size !== change.channels.length || ![...wanted].every((c) => all.some((a) => a.ref === c && a.archived === 0))) return "bad channels";
+    const was = new Set(this.liveChannels(row).map((c) => c.ref));
+    const now = all.filter((c) => wanted.has(c.ref));
+    if (now.length === was.size && now.every((c) => was.has(c.ref))) return this.entry(row);
+    const had = new Set(JSON.parse(row.channels) as string[]);
+    const kept = all.filter((c) => wanted.has(c.ref) || (c.archived !== 0 && had.has(c.ref))).map((c) => c.ref);
+    this.sql.exec("UPDATE radios SET channels = ? WHERE ref = ?", JSON.stringify(kept), ref);
+    this.record(admin, "changed Radio Channels", { ref, name: row.name!, order: now.map((c) => c.name) });
+    return this.entry(this.byRef(ref)!);
   }
-  if (request.method === "DELETE") {
-    const gone = await reg.removeRadio(ref, by);
-    if (typeof gone === "string") return refused(gone);
-    await links.close(ref, gone.objects);
-    return json(null, 204);
+
+  /** A Channel's Members (#280): the paired Radios with it, by name. */
+  members(channelRef: string): MemberEntry[] {
+    return this.sql
+      .exec<Row>("SELECT * FROM radios WHERE state = ? ORDER BY name", PAIRED)
+      .toArray()
+      .filter((r) => (JSON.parse(r.channels) as string[]).includes(channelRef))
+      .map((r) => ({ ref: r.ref, name: r.name!, model: r.model }));
   }
-  return json({ error: "PATCH or DELETE" }, 405);
+
+  /** The refs of a paired Radio's Channels in use, or "unknown" for no such paired Radio. */
+  channelsOf(ref: string): string[] | "unknown" {
+    const row = this.byRef(ref);
+    return row && row.state === PAIRED ? this.liveChannels(row).map((c) => c.ref) : "unknown";
+  }
+
+  /** Forgets every waiting key, for an Admin who thinks someone is filling the list. How many it forgot. */
+  forgetWaiting(): number {
+    return this.sql.exec("DELETE FROM radios WHERE state = ? RETURNING ref", WAITING).toArray().length;
+  }
+
+  /** Takes a deleted Channel off every Radio. */
+  dropChannel(channelRef: string): void {
+    for (const r of this.sql.exec<Row>("SELECT * FROM radios WHERE channels LIKE ?", `%${channelRef}%`).toArray()) {
+      const kept = (JSON.parse(r.channels) as string[]).filter((c) => c !== channelRef);
+      this.sql.exec("UPDATE radios SET channels = ? WHERE ref = ?", JSON.stringify(kept), r.ref);
+    }
+  }
+
+  /** A Radio's Channels that are still in use, in its order: an archived Channel is off every Radio. */
+  private liveChannels(row: Row): { ref: string; name: string }[] {
+    const names = new Map(this.sql.exec<{ ref: string; name: string }>("SELECT ref, name FROM channels WHERE archived = 0").toArray().map((c) => [c.ref, c.name]));
+    return (JSON.parse(row.channels) as string[]).filter((c) => names.has(c)).map((ref) => ({ ref, name: names.get(ref)! }));
+  }
+
+  private asPaired(r: Row): PairedRadio {
+    return { ref: r.ref, key: r.key, name: r.name ?? "", channels: this.liveChannels(r).map((c) => c.ref) };
+  }
+
+  private asRecord(r: Row): RadioRecord {
+    return { ...this.asPaired(r), state: r.state as RadioRecord["state"], ...(r.model !== null && { model: r.model }) };
+  }
+
+  private entry(r: Row): RadioEntry {
+    return { ref: r.ref, name: r.name!, model: r.model, channels: this.liveChannels(r), addedBy: r.added_by!, addedAt: new Date(r.added_at!).toISOString() };
+  }
+
+  /** The Radio a live code belongs to. The code as typed: either case, spaces or hyphens anywhere. */
+  private byCode(typed: string, pairedOnly = false): Row | "bad code" | "no code" {
+    const code = typed.toUpperCase().replace(/[\s-]/g, "");
+    if (!CODE_RE.test(code)) return "bad code";
+    const [a, b] = pairedOnly ? [PAIRED, PAIRED] : [WAITING, PAIRED];
+    const row = this.sql.exec<Row>("SELECT * FROM radios WHERE code = ? AND expires > ? AND state IN (?, ?)", code, this.now(), a, b).toArray()[0];
+    return row ?? "no code";
+  }
+
+  /** A code no live code has. */
+  private newCode(now: number): string {
+    for (;;) {
+      // Bytes from 240 up are thrown away, so each of the 30 characters is equally likely.
+      const fair = [...crypto.getRandomValues(new Uint8Array(16))].filter((b) => b < 240);
+      if (fair.length < 6) continue;
+      const code = fair.slice(0, 6).map((b) => CODE_ALPHABET[b % 30]).join("");
+      if (!this.sql.exec("SELECT 1 FROM radios WHERE code = ? AND expires > ?", code, now).toArray().length) return code;
+    }
+  }
+
+  /** Forgets old nonces, old registrations, and waiting keys whose last code expired an hour ago. */
+  private tidy(now: number): void {
+    this.sql.exec("DELETE FROM nonces WHERE at < ?", now - NONCE_MS);
+    this.sql.exec("DELETE FROM registrations WHERE at < ?", now - FORGET_MS);
+    this.sql.exec("DELETE FROM radios WHERE state = ? AND expires < ?", WAITING, now - FORGET_MS);
+  }
+
+  private byKey(key: string): Row | undefined {
+    return this.sql.exec<Row>("SELECT * FROM radios WHERE key = ?", key).toArray()[0];
+  }
+
+  private byRef(ref: string): Row | undefined {
+    return this.sql.exec<Row>("SELECT * FROM radios WHERE ref = ?", ref).toArray()[0];
+  }
 }
 
-/**
- * A Channel's Members, from the Channel's side: the routes after
- * .../channels/<channel ref>/members, given the Channel's ref.
- *
- *   GET                  {"list": [{"ref", "name", "model", "on"}, …]}: the paired Radios with
- *                        this Channel on their list, by name; `on` if on it now
- *   PUT    /<radio ref>  adds the Radio: this Channel goes last on its list. The Radio
- *   DELETE /<radio ref>  takes it off: gone from its list, the rest in order. The Radio
- *
- * The same change as PATCH .../radios/<ref> {"channels"}, and answered the same; a Radio
- * already on it, or not, changes nothing.
- */
-export async function memberRoutes(request: Request, env: Env, channel: string, path: string, by: string, links: RadioLinks = radioLinks(env)): Promise<Response> {
-  const reg = account(env);
-  if (path === "") {
-    if (request.method !== "GET") return json({ error: "GET only" }, 405);
-    const found = await reg.members(channel);
-    if (typeof found === "string") return json({ error: "No such Channel" }, 404);
-    const on = new Set(await links.on(found.object).catch(() => [] as string[]));
-    return json({ list: found.radios.map(({ ref, name, model }) => ({ ref, name, ...(model !== undefined && { model }), on: on.has(ref) })) });
-  }
-  const ref = REF_RE.exec(path)?.[1];
-  if (!ref) return json({ error: "No such admin route" }, 404);
-  if (request.method !== "PUT" && request.method !== "DELETE") return json({ error: "PUT or DELETE" }, 405);
-  const member = request.method === "PUT";
-  return links.changed(async () => {
-    const done = await reg.setMember(channel, ref, member, by);
-    if (done === "no channel") return json({ error: "No such Channel" }, 404);
-    return typeof done === "string" ? refused(done) : json(done);
-  });
+/** An opaque reference: 128 random bits as 32 hex digits. */
+function newRef(): string {
+  return [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }

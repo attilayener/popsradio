@@ -53,7 +53,9 @@ async function post(wav, { answer, fake } = {}) {
       },
     },
     // The Account's register (#203): every name is a Channel, kept in its own object.
-    ACCOUNT: { idFromName: (name) => name, get: () => ({ resolve: async (name) => ({ object: name, ref: name }) }) },
+    // The test token's Account is the first (#334), from the directory.
+    ACCOUNT: { idFromString: (id) => id, get: () => ({ resolve: async (name) => ({ object: name, ref: name }) }) },
+    DIRECTORY: { idFromName: (name) => name, get: () => ({ firstAccount: async () => "first" }) },
     CHANNEL: {
       idFromName: (name) => name,
       get: () => ({

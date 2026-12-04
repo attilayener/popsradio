@@ -1,11 +1,5 @@
-// The rules for names in URLs, shared by the Channel route and /transcribe.
-
-import type { Account } from "./account";
-
-/** The one Account, which resolves Channel names (#203), until there are more (#200). */
-export function account(env: Env): DurableObjectStub<Account> {
-  return env.ACCOUNT.get(env.ACCOUNT.idFromName("account"));
-}
+// The rules for names in URLs, shared by the Channel route and /transcribe. Which
+// Account resolves a name is src/which-account.ts's (#334).
 
 /** A Channel's name: 1 to 32 of a-z, 0-9 and '-'. */
 export const CHANNEL_RE = /^[a-z0-9-]{1,32}$/;
@@ -59,12 +53,6 @@ export function transcriptsQuery(params: URLSearchParams): (Where & { before: nu
   const before = /^\d{1,16}$/.test(digits) ? Number(digits) : NaN;
   if (at === null || at === "bad" || !Number.isSafeInteger(before)) return "bad";
   return { ...at, before };
-}
-
-/** The Channel's object, by name or by reference, within the one Account; or why there is none. */
-export async function resolveWhere(env: Env, at: Where): Promise<{ object: string } | "unknown" | "archived"> {
-  const reg = account(env);
-  return at.ref !== undefined ? reg.resolveRef(at.ref) : reg.resolve(at.channel);
 }
 
 /** A whole number from 0 to 65535, written in plain digits; otherwise null. */
