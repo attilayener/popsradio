@@ -6,6 +6,8 @@ Mobile phones can be tricky for older people. Small icons, passcodes, updates an
 
 **See it and try it:** https://popsradio.chrisbarlow.nz/
 
+**Watch it talk:** [the hack day film](https://youtu.be/PsA2vVSTCCk), a minute and a half on YouTube.
+
 ![A sage green radio on a bedside table, with a big orange button on top, a knob on each side and a shoulder strap](images/platform-bedside_sml.jpg)
 
 *Concept picture of the radio we're building. The design is [locked](docs/Design%20Decisions.md); nothing is built yet.*
@@ -31,7 +33,7 @@ This is a family project. The design is decided, in [Design Decisions](docs/Desi
 
 **What works today:**
 
-- **Hold to talk between Radios** on a shared Channel, one Talker at a time, with the chirp, busy tone and roger beep. A Radio today is a reflashed Rabbit R1 running our app, a browser on [talk.html](https://popsradio.chrisbarlow.nz/talk.html), or an ESP32 puck with a round touch screen. On the 4 December [hack day](docs/Hack%20Day%20Action%20Plan.md) the two R1s talked from different rooms and over a phone hotspot.
+- **Hold to talk between Radios** on a shared Channel, one Talker at a time, with the chirp, busy tone and roger beep. A Radio today is a reflashed Rabbit R1 running our app, a browser on [talk.html](https://popsradio.chrisbarlow.nz/talk.html), or an ESP32 puck with a round touch screen. On the 4 December [hack day](docs/Hack%20Day%20Action%20Plan.md) the two R1s talked from different rooms and over a phone hotspot ([the film](https://youtu.be/PsA2vVSTCCk)).
 - **The Channel service** is live at `pops-api.chrisbarlow.nz`.
 - **Transcripts.** Each Turn's words appear on every Radio on the Channel, and a Radio coming on gets the last 20. Any Member can turn the Channel Private, which stops them.
 - **[Overline](docs/protocol.md),** the protocol every Radio speaks, is written up as an Internet-Draft, and changes to it go through [RFCs](docs/rfcs/README.md).
