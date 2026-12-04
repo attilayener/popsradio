@@ -129,7 +129,7 @@ export class Receiver {
   /** The last Turn's decoder: let it give back what it holds, then close it. */
   #retire(dec) {
     const close = () => {
-      try { dec.d.close(); } catch {}
+      dec.d.close();
       this.#dropPending(dec.gen);
     };
     Promise.resolve(dec.d.flush?.()).catch(() => {}).then(close);
@@ -169,6 +169,8 @@ export class Receiver {
   }
 }
 
+export const FINISH_MS = 250; // the most a let-go waits for the encoder's last packets
+
 /**
  * The microphone, sending the codec chosen at each press.
  *
@@ -182,14 +184,10 @@ export class Receiver {
  * button coming up, stops the microphone at once but lets the encoder give back
  * the last packets first; it returns a promise for that, or null for codec 0.
  */
-export const FINISH_MS = 250; // the most a let-go waits for the encoder's last packets
-
 export function codecSource(mic, { codec, makeEncoder }) {
   let enc = null; // this Turn's encoder: its packets are pushed
   let warned = false;
-  const close = (e) => {
-    try { e?.close(); } catch {}
-  };
+  const close = (e) => e?.close();
   return {
     get label() { return mic.label; },
     start(push) {
