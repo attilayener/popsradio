@@ -176,3 +176,32 @@ test("an Admin can forget every waiting key; paired Radios stay", () => {
   assert.equal(radios.peek(code), "no code");
   assert.equal(radios.list().length, 1);
 });
+
+test("admit, for #207's signed routes: unknown and waiting keys 403, removed 410, paired let in once per nonce", () => {
+  const { radios, poll } = setUp();
+  assert.deepEqual(radios.admit("key-x", "n1"), { status: 403, error: "not paired" }, "unknown");
+  const { code } = poll("key-a").body;
+  assert.deepEqual(radios.admit("key-a", "n1"), { status: 403, error: "not paired" }, "waiting");
+  const { ref } = radios.claim(code, "Kitchen R1", ["c2", "c1"], "a");
+  assert.deepEqual(radios.admit("key-a", "n1"), { radio: { ref, key: "key-a", name: "Kitchen R1", channels: ["c2", "c1"] } });
+  assert.deepEqual(radios.admit("key-a", "n1"), { status: 401, error: "replayed" });
+  radios.remove(ref, "a");
+  assert.deepEqual(radios.admit("key-a", "n2"), { status: 410, error: "removed" });
+});
+
+test("the RadioStore seam (#280): whole records, and saving one as removed refuses its key", () => {
+  const { radios, poll } = setUp();
+  const { ref } = radios.claim(poll("key-a").body.code, "Kitchen R1", ["c1"], "a");
+  poll("key-b");
+  const store = radios.store();
+  const rec = store.byRef(ref);
+  assert.deepEqual(rec, { ref, key: "key-a", name: "Kitchen R1", channels: ["c1"], state: "paired", model: "R1" });
+  assert.deepEqual(store.byName("Kitchen R1"), rec);
+  assert.deepEqual(store.paired(), [rec], "waiting Radios are left out");
+  store.save({ ...rec, name: "Hall R1", channels: ["c2", "c1"] });
+  assert.deepEqual(radios.list()[0].channels.map((c) => c.name), ["kitchen", "family"]);
+  assert.equal(store.byName("Kitchen R1"), undefined);
+  store.save({ ...store.byRef(ref), state: "removed" });
+  assert.equal(store.byName("Hall R1"), undefined, "a removed Radio has no name");
+  assert.deepEqual(poll("key-a"), { status: 410, body: { error: "removed" } });
+});

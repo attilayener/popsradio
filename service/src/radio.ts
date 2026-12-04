@@ -1,36 +1,92 @@
-// The Radio-facing routes under /radio/ (RFC 0003). For now only POST /radio/pair: a
-// Radio registers its key and gets a Pairing code, or hears it has been added.
+// The Radio-facing pairing (RFC 0003): POST /radio/pair, and `pairing(env)`, the Account's
+// check of a request signed with a Radio's key, which the identity seam asks
+// (src/identity.ts). No route reads a signature: they ask the seam, and the seam asks this.
 //
-// Every answer is JSON, errors as {"error": "..."}, and carries Date, which a Radio
-// sets its clock by (RFC 0003, "Clocks").
+// Every answer on /radio/ is JSON, errors as {"error": "..."}, and carries Date, which a
+// Radio sets its clock by (RFC 0003, "Clocks"). talk.html pairs from the site, so these
+// answers carry the same CORS as /transcribe, and expose Date and Retry-After (#284).
 
+import { identify, type RadioCheck } from "./identity.ts";
 import { checkSigned } from "./signed.ts";
 import { account } from "./params.ts";
+import { allowedOrigin } from "./transcribe.ts";
+import type { PairedRadio } from "./radios.ts";
 
-const json = (body: object, status = 200, more: Record<string, string> = {}) =>
-  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", Date: new Date().toUTCString(), ...more } });
+function cors(request: Request): Record<string, string> {
+  const origin = allowedOrigin(request.headers.get("Origin"));
+  return origin
+    ? {
+        "Access-Control-Allow-Origin": origin,
+        "Access-Control-Allow-Methods": "POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type",
+        "Access-Control-Expose-Headers": "Date, Retry-After",
+        Vary: "Origin",
+      }
+    : { Vary: "Origin" };
+}
 
-/** POST /radio/pair. */
+const json = (request: Request, body: object, status = 200, more: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", Date: new Date().toUTCString(), ...cors(request), ...more },
+  });
+
+/**
+ * The Account's check of a signed request, all five of RFC 0003's steps: the parameters,
+ * the signature, the clock, the key (403 `not paired`, 410 `removed`), the nonce. For
+ * #207's routes, through the identity seam. A paired Radio comes back as #207's PairedRadio.
+ */
+export function pairing(env: Env): RadioCheck & { verify(request: Request, url: URL, body: Uint8Array | null): Promise<{ radio: PairedRadio } | { status: number; error: string }> } {
+  return {
+    async verify(request, _url, body) {
+      const signed = await checkSigned(request, body);
+      if ("status" in signed) return signed;
+      return account(env).admit(signed.key, signed.nonce);
+    },
+  };
+}
+
+/**
+ * For POST /radio/pair only: steps 1 to 3, the parameters, the signature and the clock.
+ * Steps 4 and 5 are the registration's own (`Account.pair`), which takes an unknown key
+ * where every other route refuses it.
+ */
+const registering: RadioCheck = {
+  async verify(request, _url, body) {
+    const signed = await checkSigned(request, body);
+    if ("status" in signed) return signed;
+    return { radio: { key: signed.key, nonce: signed.nonce } as { key: string; nonce: string } };
+  },
+};
+
+/** POST /radio/pair: a Radio registers its key and gets a Pairing code, or hears it has been added. */
 export async function radioPair(request: Request, env: Env): Promise<Response> {
-  if (request.method !== "POST") return json({ error: "Only POST" }, 405, { Allow: "POST" });
-  const signed = await checkSigned(request);
-  if ("status" in signed) return json({ error: signed.error }, signed.status);
-
-  let body: unknown;
-  try {
-    body = JSON.parse(new TextDecoder().decode(signed.body));
-  } catch {
-    return json({ error: "The body is JSON" }, 400);
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request) });
+  if (request.method !== "POST") return json(request, { error: "Only POST" }, 405, { Allow: "POST, OPTIONS" });
+  const body = new Uint8Array(await request.arrayBuffer());
+  const who = await identify(request, env, { body, pairing: registering });
+  if (who.kind !== "radio" || who.key === null) {
+    if (who.kind === "nobody" && who.refused) return json(request, { error: who.refused.error }, who.refused.status);
+    return json(request, { error: "Sign the request with the Radio's key: key, ts, nonce and sig" }, 400);
   }
-  const b = body as { alg?: unknown; model?: unknown } | null;
-  if (!b || typeof b !== "object" || b.alg !== "Ed25519") return json({ error: "alg is Ed25519" }, 400);
+  const { nonce } = who.radio as { key: string; nonce: string };
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(body));
+  } catch {
+    return json(request, { error: "The body is JSON" }, 400);
+  }
+  const b = parsed as { alg?: unknown; model?: unknown } | null;
+  if (!b || typeof b !== "object" || b.alg !== "Ed25519") return json(request, { error: "alg is Ed25519" }, 400);
   const model = b.model ?? null;
   if (model !== null && (typeof model !== "string" || [...model].length < 1 || [...model].length > 32 || /[\u0000-\u001f\u007f]/.test(model))) {
-    return json({ error: "model is 1 to 32 characters" }, 400);
+    return json(request, { error: "model is 1 to 32 characters" }, 400);
   }
 
-  const answer = await account(env).pair(signed.key, signed.nonce, model, await ipHash(request));
-  return json(answer.body, answer.status, "retryAfter" in answer && answer.retryAfter ? { "Retry-After": String(Math.max(1, answer.retryAfter)) } : {});
+  const answer = await account(env).pair(who.key, nonce, model, await ipHash(request));
+  const retry: Record<string, string> = "retryAfter" in answer && answer.retryAfter ? { "Retry-After": String(Math.max(1, answer.retryAfter)) } : {};
+  return json(request, answer.body, answer.status, retry);
 }
 
 /** The caller's address, hashed: the limit on new keys needs to tell addresses apart, not know them. */

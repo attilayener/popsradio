@@ -37,7 +37,7 @@ const MAX_SECONDS = 62;
 const MAX_BYTES = 44 + MAX_SECONDS * 16000 * 2;
 
 /** The site, and a page served from this laptop for testing. */
-function allowedOrigin(origin: string | null): string | null {
+export function allowedOrigin(origin: string | null): string | null {
   if (!origin) return null;
   if (origin === "https://popsradio.chrisbarlow.nz") return origin;
   if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return origin;

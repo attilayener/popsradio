@@ -13,7 +13,7 @@
 // none. Deleting a Channel keeps its entries.
 
 import { DurableObject } from "cloudflare:workers";
-import { Radios, type CodeEntry, type PairAnswer, type RadioEntry, type Refused } from "./radios.ts";
+import { Radios, type CodeEntry, type PairAnswer, type RadioEntry, type RadioStore, type Refused } from "./radios.ts";
 
 export interface ChannelEntry {
   ref: string;
@@ -137,6 +137,16 @@ export class Account extends DurableObject<Env> {
   /** POST /radio/pair, once the signature and clock have passed (RFC 0003). */
   pair(key: string, nonce: string, model: string | null, ip: string): PairAnswer {
     return this.radios.pair(key, nonce, model, ip);
+  }
+
+  /** RFC 0003's steps 4 and 5 for a signed route other than /radio/pair. */
+  admit(key: string, nonce: string): ReturnType<Radios["admit"]> {
+    return this.radios.admit(key, nonce);
+  }
+
+  /** The Account's Radio records, for #280's edits inside this object (the RadioStore seam). */
+  radioStore(): RadioStore {
+    return this.radios.store();
   }
 
   /** What a live Pairing code belongs to. */

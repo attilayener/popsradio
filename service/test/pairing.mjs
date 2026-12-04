@@ -113,6 +113,23 @@ const answers = [];
 for (let i = 0; i < 11; i++) answers.push(await (await testRadio({ ip: crowd })).pair("R1"));
 check(answers.slice(0, 10).every((a) => a.status === 200) && answers[10].status === 429 && Number(answers[10].headers.get("retry-after")) > 0, "the 11th new key in an hour from one address is 429, with Retry-After");
 
+// talk.html pairs from the site (#284): a preflight, and CORS on every answer, refusals included.
+const SITE = "https://popsradio.chrisbarlow.nz";
+const pre = await fetch(`${BASE}/radio/pair`, { method: "OPTIONS", headers: { Origin: SITE, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type" } });
+check(
+  pre.status === 204 && pre.headers.get("access-control-allow-origin") === SITE && /POST/.test(pre.headers.get("access-control-allow-methods") ?? "") && /content-type/i.test(pre.headers.get("access-control-allow-headers") ?? ""),
+  "the preflight from the site is 204 with Allow-Origin, -Methods and -Headers",
+);
+const fromSite = await fetch(await (await testRadio({ ip: ip(3) })).signUrl("POST", `${BASE}/radio/pair`, JSON.stringify({ alg: "Ed25519" })), {
+  method: "POST", body: JSON.stringify({ alg: "Ed25519" }), headers: { Origin: SITE, "Content-Type": "application/json", "CF-Connecting-IP": ip(3) },
+});
+check(fromSite.status === 200 && fromSite.headers.get("access-control-allow-origin") === SITE && /Date/.test(fromSite.headers.get("access-control-expose-headers") ?? ""), "an answer to the site carries Allow-Origin and exposes Date");
+const refusedFromSite = await fetch(`${BASE}/radio/pair?key=x`, { method: "POST", body: "{}", headers: { Origin: SITE } });
+check(refusedFromSite.status === 400 && refusedFromSite.headers.get("access-control-allow-origin") === SITE, "a refusal carries Allow-Origin too, so the page can read it");
+check(!(await fetch(`${BASE}/radio/pair`, { method: "OPTIONS", headers: { Origin: "https://example.com" } })).headers.get("access-control-allow-origin"), "another site gets no Allow-Origin");
+const tokenOnly = await fetch(`${BASE}/radio/pair?token=${encodeURIComponent(TOKEN ?? "")}`, { method: "POST", body: JSON.stringify({ alg: "Ed25519" }) });
+check(tokenOnly.status === 400, "the shared token alone can't pair: 400, a Radio signs with its own key");
+
 check((await fetch(`${BASE}/portal/api/radios`)).status === 401, "/portal/api/radios without the Portal's sign-in is 401");
 check((await fetch(`${BASE}/radio/pair`)).status === 405, "GET /radio/pair is 405");
 

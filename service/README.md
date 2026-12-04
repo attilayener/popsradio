@@ -17,8 +17,8 @@ The shared test token isn't in the repo. Ask Chris for it.
 | `src/account.ts` | The Account's register of Channels: each one's reference, Channel name, order and archived flag, and the Durable Object that holds it. See [The Account's Channels](#the-accounts-channels-203) |
 | `src/admin.ts` | The admin API for the register: list, create, rename, reorder, archive and delete. Deployed only behind Cloudflare Access, at `/portal/api/channels` |
 | `src/radios.ts` | The Account's Radios (#206): each one's public key, its Pairing code while it waits, and its name and Channels once an Admin adds it. Also the nonces and the limits. See [Pairing a Radio](#pairing-a-radio-206) |
-| `src/radio.ts` | `POST /radio/pair`, the Radio-facing route ([RFC 0003](../docs/rfcs/0003-radio-keys-and-pairing.md)) |
-| `src/signed.ts` | The checks on a Radio's signed request that need no state: the four parameters, the Ed25519 signature over the signed text, and the clock |
+| `src/radio.ts` | `POST /radio/pair`, the Radio-facing route ([RFC 0003](../docs/rfcs/0003-radio-keys-and-pairing.md)), and `pairing(env)`, the Account's check of a signed request that the identity seam asks |
+| `src/signed.ts` | The checks on a Radio's signed request that need no state: the four parameters, the Ed25519 signature over the signed text, and the clock. Only the pairing calls it |
 | `src/identity.ts` | The identity seam (#330): turns any request into a Person, a Steward, a Radio or nobody. Every route asks it; nothing else reads a token or signature. See [Who is asking](#who-is-asking-330) |
 | `src/access.ts` | The check on Cloudflare Access's token, which the identity seam uses (#204) |
 | `src/subprotocol.ts` | Picks the connection's Overline version from the Radio's `Sec-WebSocket-Protocol` offer, as [RFC 0001](../docs/rfcs/0001-overline-subprotocol.md) agrees: the highest `overline.v<N>` it speaks (only `overline.v1`), version 1 with nothing sent back if nothing was offered, or a refusal (400 `No supported Overline version`) if none it speaks was offered. The Durable Object puts the choice on its 101 itself, since the runtime doesn't, and `joined`'s `v` follows it. `test/subprotocol.test.mjs` tests it |
@@ -27,7 +27,7 @@ The shared test token isn't in the repo. Ask Chris for it.
 | `test/smoke.mjs` | The smoke checks: 124 checks of protocol v0.1, the Account's Channels, the `overline.v1` subprotocol, Transcripts, kept Transcripts and Private included, including the spec's test vectors. One waits for a silent Member to be dropped, so a run takes about 75 s |
 | `test/radio.mjs` | The shared test Radio, used by the smoke checks and the laptop tools. It joins a Channel, keeps the control messages and Frames it hears, and builds and reads Frames. How to use it is at the top of the file |
 | `test/pair-radio.mjs` | The scripted Radio for pairing: its own Ed25519 key, signed requests, and `POST /radio/pair`. Run on its own, it shows a Pairing code and polls until an Admin adds it in the Portal (`node test/pair-radio.mjs`) |
-| `test/pairing.mjs` | The pairing smoke checks: 26 checks of a scripted Radio paired end to end, run by `npm test` after `smoke.mjs` |
+| `test/pairing.mjs` | The pairing smoke checks: 31 checks of a scripted Radio paired end to end, run by `npm test` after `smoke.mjs` |
 | `test/fake-sql.mjs` | A Durable Object's SQL over Node's own SQLite, for `radios.test.mjs` |
 | `test/tone-talker.mjs` | The laptop tone talker: takes the Floor and sends a real-time tone as Frames, to test any Radio's playback. See [Laptop test tools](#laptop-test-tools) |
 | `test/tone-talker-check.mjs` | Checks the tone talker from a second Member (`npm run check:tone`) |
@@ -63,7 +63,7 @@ npx wrangler whoami  # shows the account
 echo "TEST_TOKEN=<any long random string>" > .dev.vars   # gitignored
 echo "ADMIN_PLACEHOLDER=on" >> .dev.vars                  # the admin API, which the smoke checks need
 npm run dev          # wrangler dev on http://localhost:8787
-npm test             # the smoke checks, then the 26 pairing checks, against localhost (about 80 s)
+npm test             # the smoke checks, then the 31 pairing checks, against localhost (about 80 s)
 # the `no subprotocol` log check reads wrangler dev's output from wrangler-dev.log, or $WRANGLER_LOG; it is skipped without one
 # or quicker: shorten the silent-Member timeout on both sides
 npx wrangler dev --var STALE_MS:3000
@@ -231,7 +231,9 @@ A Radio makes its own Ed25519 key pair, registers the public key, and shows a Pa
 - `{"state":"waiting","code","expires","qr"}` for a new key, or a paired Radio left with no Channels. The same code comes back while it's live; once its ten minutes are up, the next poll gets a new one
 - `{"state":"paired","name"}` once an Admin has added it with at least one Channel
 
-Every answer on `/radio/` is JSON and carries `Date`, which the Radio sets its clock by.
+Every answer on `/radio/` is JSON and carries `Date`, which the Radio sets its clock by. talk.html pairs from the site (#284), so the route has the same CORS as `/transcribe`: `OPTIONS` is 204, and every answer, refusals included, carries `Access-Control-Allow-Origin` for the site or a local page, and exposes `Date` and `Retry-After`.
+
+**Through the identity seam.** `/radio/pair` asks `identify` who is calling, like every route. The seam hands the signed request to the pairing, which checks the parameters, the signature and the clock; the registration then does the key and the nonce. The shared token alone can't pair: without a signature it is 400.
 
 **The limits.** At most 10 new keys an hour from one address; at most 100 keys waiting, after which a new key pushes out the one registered longest ago; at most one `/radio/pair` every 2 seconds per key. The address is kept only as a hash, and only for the hour. A waiting key is forgotten an hour after its last code ran out.
 
@@ -249,7 +251,9 @@ A Radio is `{"ref", "name", "model", "channels": [{"ref", "name"}, …], "addedB
 
 **Channels and Radios.** A Radio's Channels are references into the register. An archived Channel is off every Radio: it drops out of the Radio's list, and a Radio left with none waits for an Admin again. A deleted Channel is taken off every Radio for good.
 
-**Not yet.** Nothing but `/radio/pair` is signed so far: the Radio's Channel list and joining by reference are #207. Removing a Radio doesn't close its connections yet, because connections aren't tied to a key until #207. The shared token still lets any Radio join by name.
+**For the tickets that build on this.** `pairing(env)` in `src/radio.ts` is the real check for #207's signed routes: all five of RFC 0003's steps, giving #207's PairedRadio (`{ref, key, name, channels}`) or the refusal (403 `not paired`, 410 `removed`, 401 `replayed`). The seam still uses its `TEMPORARY(#206, #207)` stand-in until #207 plugs this in. For #280's edits, `Account.radioStore()` is the RadioStore seam (`byRef`, `byName`, `save`, `paired`); saving a record as `removed` refuses its key with 410.
+
+**Not yet.** Nothing but `/radio/pair` is signed so far: the Radio's Channel list and joining by reference are #207. Removing a Radio doesn't close its connections yet, because connections aren't tied to a key until #207. The shared token still lets any Radio join by name. Changing a paired Radio's name or Channels afterwards is #280.
 
 **Try it with a laptop Radio.** `node test/pair-radio.mjs` registers a new key and prints its code. Add it in the Portal, and it prints the name you gave it.
 

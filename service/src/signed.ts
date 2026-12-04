@@ -1,7 +1,8 @@
 // A request signed with a Radio's own key (RFC 0003, "Signing a request"). This file
 // does the checks that need no state: the four parameters, the signature over the
 // signed text, and the clock. What the key is, and whether its nonce was seen, is the
-// Account's (src/radios.ts).
+// Account's (src/radios.ts). Only the pairing (src/radio.ts) calls it, and only when the
+// identity seam (src/identity.ts) hands it a signed request: no route reads a signature.
 
 /** How far a Radio's `ts` may be from the service's clock, either way. */
 export const CLOCK_MS = 5 * 60 * 1000;
@@ -13,7 +14,6 @@ export interface Signed {
   key: string; // base64url, 43 characters
   ts: number;
   nonce: string; // base64url, 22 characters
-  body: Uint8Array;
 }
 
 /** Why a signed request was refused: its status and the words for `{"error"}`. */
@@ -48,9 +48,9 @@ function asSent(url: string): { path: string; query: string } {
 
 /**
  * Checks a signed request, steps 1 to 3 of RFC 0003: the parameters, the signature and
- * the clock. Reads the body, so the caller gets it back in `body`.
+ * the clock. `body` is the request's body, which the signature covers; null for none.
  */
-export async function checkSigned(request: Request, now = Date.now()): Promise<Signed | Refusal> {
+export async function checkSigned(request: Request, body: Uint8Array | null, now = Date.now()): Promise<Signed | Refusal> {
   const { path, query } = asSent(request.url);
   const parts = query.split("&");
   const sigs = parts.filter((p) => p.startsWith("sig="));
@@ -63,8 +63,7 @@ export async function checkSigned(request: Request, now = Date.now()): Promise<S
   const sig = decode(sigs[0].slice(4), 64);
   if (!key || !nonce || !sig || tsText === null || !/^\d{1,16}$/.test(tsText)) return { status: 400, error: "key, ts, nonce and sig are needed, well formed" };
 
-  const body = new Uint8Array(await request.arrayBuffer());
-  const hash = encode(new Uint8Array(await crypto.subtle.digest("SHA-256", body)));
+  const hash = encode(new Uint8Array(await crypto.subtle.digest("SHA-256", body ?? new Uint8Array())));
   const text = signedText(request.method, path, query.slice(0, query.length - sigs[0].length - 1), hash);
   let good = false;
   try {
@@ -77,5 +76,5 @@ export async function checkSigned(request: Request, now = Date.now()): Promise<S
 
   const ts = Number(tsText);
   if (Math.abs(now - ts) > CLOCK_MS) return { status: 401, error: "clock" };
-  return { key: encode(key), ts, nonce: encode(nonce), body };
+  return { key: encode(key), ts, nonce: encode(nonce) };
 }

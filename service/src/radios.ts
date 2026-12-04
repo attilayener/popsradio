@@ -31,6 +31,28 @@ export type PairAnswer =
   | { status: 200; body: { state: "waiting"; code: string; expires: number; qr: string } | { state: "paired"; name: string } }
   | { status: 401 | 410 | 429; body: { error: string }; retryAfter?: number };
 
+/** A paired Radio as a signed route knows it: #207's PairedRadio (RFC 0004). */
+export interface PairedRadio {
+  ref: string;
+  key: string;
+  name: string;
+  channels: string[]; // its Channels' refs, in order, archived ones left out
+}
+
+/** A Radio's whole record, for #280's edits (the RadioStore seam). */
+export interface RadioRecord extends PairedRadio {
+  state: "waiting" | "paired" | "removed";
+  model?: string;
+}
+
+/** The RadioStore seam #280 edits Radios through, inside the Account. */
+export interface RadioStore {
+  byRef(ref: string): RadioRecord | undefined;
+  byName(name: string): RadioRecord | undefined; // paired Radios only: removed and waiting ones have no name
+  save(radio: RadioRecord): void;
+  paired(): RadioRecord[];
+}
+
 /** A paired Radio as the Portal lists it. */
 export interface RadioEntry {
   ref: string;
@@ -140,6 +162,45 @@ export class Radios {
     return { status: 200, body: { state: "waiting", code, expires, qr: ADD_URL + code } };
   }
 
+  /**
+   * Steps 4 and 5 of RFC 0003 for every signed route but /radio/pair: what the key is,
+   * then the nonce. Nonces are kept only for paired keys, so unknown keys cost nothing.
+   */
+  admit(key: string, nonce: string): { radio: PairedRadio } | { status: 401 | 403 | 410; error: string } {
+    const now = this.now();
+    this.tidy(now);
+    const row = this.byKey(key);
+    if (!row || row.state === WAITING) return { status: 403, error: "not paired" };
+    if (row.state === REMOVED) return { status: 410, error: "removed" };
+    if (this.sql.exec("SELECT 1 FROM nonces WHERE key = ? AND nonce = ?", key, nonce).toArray().length) return { status: 401, error: "replayed" };
+    this.sql.exec("INSERT INTO nonces (key, nonce, at) VALUES (?, ?, ?)", key, nonce, now);
+    return { radio: this.asPaired(row) };
+  }
+
+  /**
+   * The RadioStore seam (#280): whole records, read and written inside the Account, so an
+   * edit and its entry in the record of changes are one step. Saving a record as removed
+   * refuses its key with 410 from then on, as remove() does.
+   */
+  store(): RadioStore {
+    return {
+      byRef: (ref) => {
+        const row = this.byRef(ref);
+        return row && this.asRecord(row);
+      },
+      byName: (name) => {
+        const row = this.sql.exec<Row>("SELECT * FROM radios WHERE name = ? AND state = ?", name, PAIRED).toArray()[0];
+        return row && this.asRecord(row);
+      },
+      save: (radio) => {
+        const gone = radio.state === REMOVED;
+        this.sql.exec("UPDATE radios SET name = ?, channels = ?, state = ? WHERE ref = ?", gone ? null : radio.name, JSON.stringify(gone ? [] : radio.channels), radio.state, radio.ref);
+        if (gone) this.sql.exec("DELETE FROM nonces WHERE key = ?", radio.key);
+      },
+      paired: () => this.sql.exec<Row>("SELECT * FROM radios WHERE state = ? ORDER BY name", PAIRED).toArray().map((r) => this.asRecord(r)),
+    };
+  }
+
   /** What a live code belongs to, so the Portal can show it before the Admin names the Radio. */
   peek(typed: string): CodeEntry | "bad code" | "no code" {
     const row = this.byCode(typed);
@@ -204,6 +265,14 @@ export class Radios {
   private liveChannels(row: Row): { ref: string; name: string }[] {
     const names = new Map(this.sql.exec<{ ref: string; name: string }>("SELECT ref, name FROM channels WHERE archived = 0").toArray().map((c) => [c.ref, c.name]));
     return (JSON.parse(row.channels) as string[]).filter((c) => names.has(c)).map((ref) => ({ ref, name: names.get(ref)! }));
+  }
+
+  private asPaired(r: Row): PairedRadio {
+    return { ref: r.ref, key: r.key, name: r.name ?? "", channels: this.liveChannels(r).map((c) => c.ref) };
+  }
+
+  private asRecord(r: Row): RadioRecord {
+    return { ...this.asPaired(r), state: r.state as RadioRecord["state"], ...(r.model !== null && { model: r.model }) };
   }
 
   private entry(r: Row): RadioEntry {

@@ -23,7 +23,7 @@ test("the signed text is RFC 0003's five lines", () => {
 });
 
 test("RFC 0003's test vector verifies", async () => {
-  const got = await checkSigned(new Request(VECTOR_URL), VECTOR.ts);
+  const got = await checkSigned(new Request(VECTOR_URL), null, VECTOR.ts);
   assert.deepEqual({ key: got.key, ts: got.ts, nonce: got.nonce }, { key: VECTOR.key, ts: VECTOR.ts, nonce: VECTOR.nonce });
 });
 
@@ -40,14 +40,14 @@ test("a changed byte anywhere is a bad signature", async () => {
     VECTOR_URL.replace(`ts=${VECTOR.ts}`, `ts=${VECTOR.ts + 1}`),
     VECTOR_URL.replace("&sig=", "&token=x&sig="),
   ];
-  for (const url of swaps) assert.deepEqual(await checkSigned(new Request(url), VECTOR.ts), { status: 401, error: "bad signature" }, url);
-  const post = await checkSigned(new Request(VECTOR_URL, { method: "POST", body: "{}" }), VECTOR.ts);
+  for (const url of swaps) assert.deepEqual(await checkSigned(new Request(url), null, VECTOR.ts), { status: 401, error: "bad signature" }, url);
+  const post = await checkSigned(new Request(VECTOR_URL, { method: "POST" }), new TextEncoder().encode("{}"), VECTOR.ts);
   assert.deepEqual(post, { status: 401, error: "bad signature" }, "a method and body it didn't sign");
 });
 
 test("a ts more than 5 minutes off is 401 clock, either way", async () => {
-  for (const off of [-6, 6]) assert.deepEqual(await checkSigned(new Request(VECTOR_URL), VECTOR.ts + off * 60_000), { status: 401, error: "clock" });
-  assert.equal((await checkSigned(new Request(VECTOR_URL), VECTOR.ts + 4 * 60_000)).key, VECTOR.key);
+  for (const off of [-6, 6]) assert.deepEqual(await checkSigned(new Request(VECTOR_URL), null, VECTOR.ts + off * 60_000), { status: 401, error: "clock" });
+  assert.equal((await checkSigned(new Request(VECTOR_URL), null, VECTOR.ts + 4 * 60_000)).key, VECTOR.key);
 });
 
 test("sig not last, sig twice, or a parameter missing or malformed is 400", async () => {
@@ -64,5 +64,5 @@ test("sig not last, sig twice, or a parameter missing or malformed is 400", asyn
     `${q.replace(VECTOR.key, VECTOR.key.replace(/.$/, "p"))}&sig=${VECTOR.sig}`, // not the canonical spelling
     `${q}&sig=${VECTOR.sig.slice(1)}`,
   ];
-  for (const query of bad) assert.equal((await checkSigned(new Request(`https://h/radio/channels?${query}`), VECTOR.ts)).status, 400, query);
+  for (const query of bad) assert.equal((await checkSigned(new Request(`https://h/radio/channels?${query}`), null, VECTOR.ts)).status, 400, query);
 });
