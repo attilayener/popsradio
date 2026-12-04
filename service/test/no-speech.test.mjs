@@ -10,6 +10,7 @@ import { register } from "node:module";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DIR } from "./turn-fixtures.mjs";
+import { wav } from "./recorder.mjs";
 
 // Lets Node load src/transcribe.ts: ".ts" on its imports.
 register(
@@ -71,12 +72,18 @@ test("the fixtures are all here: 14 noise Turns and 12 speech Turns", () => {
   assert.equal(SPEECH.length, 12);
 });
 
+// The one noise Turn loud and long enough to reach the model (#171): 0.42 s of
+// "speech" by level at -27.4 dBFS. The model's filter empties it (#170).
+const PAST_THE_GATE = ["synth-breath"];
+
 for (const name of NOISE) {
-  test(`noise: ${name} gives no Transcript`, async () => {
+  const skipped = !PAST_THE_GATE.includes(name);
+  test(`noise: ${name} gives no Transcript${skipped ? ", and the model isn't asked" : ""}`, async () => {
     const r = await post(fixture(name), { answer: replay(name) });
     assert.equal(r.status, 200);
     assert.equal(r.text, "", "the POST is answered with empty text");
     assert.deepEqual(r.sent, [], "nothing is sent to the Channel, so nothing is kept");
+    assert.equal(r.asks.length, skipped ? 0 : 1);
   });
 }
 
@@ -84,6 +91,7 @@ for (const name of SPEECH) {
   test(`speech: ${name} gives a Transcript`, async () => {
     const r = await post(fixture(name), { answer: replay(name) });
     assert.equal(r.status, 200);
+    assert.ok(r.asks.length > 0, "the model is asked");
     assert.notEqual(r.text, "", "words come back");
     assert.deepEqual(r.sent, [{ who: 1, spurt: 7, text: r.text }], "and are sent to the Channel");
   });
@@ -102,9 +110,40 @@ test("loud, clear speech that the filter empties is asked again without it", asy
   assert.equal(r.text, "Chris?");
 });
 
-test("a loud click that the filter empties isn't asked again: too little of it is speech", async () => {
-  const r = await post(fixture("synth-click"), { answer: replay("synth-click") });
+test("a quieter Turn that the filter empties isn't asked again", async () => {
+  // The breath: past the gate, but its peak (-27.4 dBFS) is well under -10.
+  const r = await post(fixture("synth-breath"), { answer: replay("synth-breath") });
   assert.deepEqual(r.asks.map((a) => !!a.vad_filter), [true]);
+});
+
+/** A Turn of a 300 Hz tone, `s` seconds at `dbfs` peak, with half a second of silence either side. */
+function toneTurn(s, dbfs) {
+  const amp = 32768 * 10 ** (dbfs / 20);
+  const tone = Array.from({ length: Math.round(s * 16000) }, (_, i) => Math.round(amp * Math.sin((2 * Math.PI * 300 * i) / 16000)));
+  return wav(Int16Array.from([...new Int16Array(8000), ...tone, ...new Int16Array(8000)]));
+}
+
+test("the gate: under 0.25 s of speech, or a peak under -30 dBFS, isn't sent to the model", async () => {
+  const answer = () => ({ text: "Thank you." });
+  assert.equal((await post(toneTurn(0.2, -6), { answer })).asks.length, 0, "0.2 s, loud: too short");
+  assert.equal((await post(toneTurn(1, -32), { answer })).asks.length, 0, "1 s at -32 dBFS: too quiet");
+  const past = await post(toneTurn(0.3, -20), { answer });
+  assert.equal(past.asks.length, 1, "0.3 s at -20 dBFS goes to the model");
+  assert.equal(past.text, "Thank you.");
+});
+
+test("a WAV that can't be measured (not 16-bit mono) still goes to the model", async () => {
+  const stereo = wav(new Int16Array(16000));
+  new DataView(stereo.buffer).setUint16(22, 2, true);
+  const r = await post(stereo, { answer: () => ({ text: "Hello." }) });
+  assert.equal(r.asks.length, 1);
+  assert.equal(r.text, "Hello.");
+});
+
+test("loud but under 0.3 s of speech: past the gate, but not asked again when the filter empties it", async () => {
+  const r = await post(toneTurn(0.28, -6), { answer: (input) => ({ text: input.vad_filter ? "" : "Thank you." }) });
+  assert.deepEqual(r.asks.map((a) => !!a.vad_filter), [true]);
+  assert.equal(r.text, "");
 });
 
 test("a WAV with a rate of 0 is still answered, not measured", async () => {
@@ -124,7 +163,7 @@ test("the model's answer is trimmed, and only white space counts as empty", asyn
 });
 
 test("words with no audio left after the filter count as none", async () => {
-  const r = await post(fixture("synth-hum"), { answer: () => ({ text: "Thank you.", transcription_info: { duration_after_vad: 0 } }) });
+  const r = await post(fixture("tts-ok"), { answer: () => ({ text: "Thank you.", transcription_info: { duration_after_vad: 0 } }) });
   assert.equal(r.text, "");
   assert.deepEqual(r.sent, []);
 });
@@ -134,6 +173,12 @@ test("FAKE_TRANSCRIPT still stands in for the model under wrangler dev --local",
   assert.equal(r.text, "Dinner's at six");
   assert.deepEqual(r.asks, []);
   assert.deepEqual(r.sent, [{ who: 1, spurt: 7, text: "Dinner's at six" }]);
+});
+
+test("FAKE_TRANSCRIPT is every Turn's words, silence included, as the smoke and web checks need", async () => {
+  const r = await post(fixture("synth-silence"), { fake: "Dinner's at six" });
+  assert.equal(r.text, "Dinner's at six");
+  assert.deepEqual(r.asks, []);
 });
 
 test("a model failure is still 502, and nothing is sent", async () => {
