@@ -2,15 +2,17 @@
 // Each method returns what to send, in order: control messages as objects, Frames as bytes.
 //
 //   press()    the talk button went down: send floor, start keeping Pre-roll
-//   frame(pcm) 20 ms of captured audio (640 bytes): held as Pre-roll, or sent live
+//   frame(x)   20 ms of captured audio: held as Pre-roll, or sent live. x is 640 bytes of
+//              PCM for codec 0, or { codec: 1, audio: an Opus packet, pcm } (talk-codec.js)
 //   granted()  the Pre-roll from seq 0 (and end, if the button already came up)
 //   denied()   throw the Pre-roll away
 //   release()  the talk button came up: end, or wait for the answer to floor
 //   ended()    the service ended our Turn (silence, limit)
 //
-// sent holds the audio of every Frame this Turn sent, in seq order, for its Transcript.
+// sent holds the 16 kHz PCM of every Frame this Turn sent, in seq order, for its
+// Transcript, whatever codec carried it.
 
-import { writeFrame } from "./talk-wire.js";
+import { writeFrame, CODEC_PCM } from "./talk-wire.js";
 
 export const PREROLL_FRAMES = 50; // 1 s
 
@@ -35,13 +37,13 @@ export class Turn {
     return [{ t: "floor" }];
   }
 
-  frame(pcm) {
+  frame(x) {
     if (this.state === "asking") {
-      this.preroll.push(pcm);
+      this.preroll.push(x); // as encoded, in the codec it is sent in
       if (this.preroll.length > PREROLL_FRAMES) this.preroll.shift();
       return [];
     }
-    if (this.state === "talking") return [this.#out(pcm)];
+    if (this.state === "talking") return [this.#out(x)];
     return [];
   }
 
@@ -86,8 +88,9 @@ export class Turn {
     return this.state === "asking" || this.state === "talking";
   }
 
-  #out(pcm) {
+  #out(x) {
+    const { codec, audio, pcm } = x instanceof Uint8Array ? { codec: CODEC_PCM, audio: x, pcm: x } : x;
     this.sent.push(pcm);
-    return writeFrame({ sender: this.sender, spurt: this.spurt, seq: this.seq++ }, pcm);
+    return writeFrame({ sender: this.sender, spurt: this.spurt, seq: this.seq++, codec }, audio);
   }
 }

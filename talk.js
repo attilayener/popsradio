@@ -9,14 +9,20 @@
 //   ?debug                       window.talkDebug: the AudioContext, player, mic and Radio;
 //                                and the count of Frames heard on the face
 //   ?rawmic                      the microphone without the browser's voice processing
+//   ?codec=1 / ?codec=0          which codec this browser sends: 1 is Opus, 0 is raw PCM (the
+//                                default). Remembered in localStorage (talk-codec), and read at
+//                                each press, so a change holds from the next Turn. Both codecs
+//                                are always played, whatever this browser sends.
 
 import { Radio } from "./talk-radio.js";
 import { createPlayer } from "./talk-player.js";
 import { openMic } from "./talk-mic.js";
 import { sendTurn, olderTranscripts } from "./talk-transcript.js";
 import { mergeLines, timeOf, who } from "./talk-log.js";
-import { safeBase } from "./talk-wire.js";
+import { safeBase, CODEC_PCM } from "./talk-wire.js";
 import { privateChip } from "./talk-private.js";
+import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js";
+import { opusCodecs } from "./talk-opus.js";
 
 const params = new URLSearchParams(location.search);
 const debug = params.has("debug");
@@ -27,6 +33,20 @@ const store = {
   get: (k) => { try { return localStorage.getItem(`talk-${k}`) ?? ""; } catch { return ""; } },
   set: (k, v) => { try { localStorage.setItem(`talk-${k}`, v); } catch {} },
 };
+
+// Codec 1 (#56): ?codec= switches what this browser sends, and is remembered.
+const chosen = chooseSendCodec(params.get("codec"), store.get("codec"));
+if (chosen.save) store.set("codec", chosen.save);
+/** The codec to send, read at each press: localStorage talk-codec, "1" for Opus. */
+const sendCodec = () => chooseSendCodec(null, store.get("codec")).codec;
+// What this browser's WebCodecs can do with Opus; null makers where it can't.
+const none = { makeDecoder: null, makeEncoder: null };
+// isConfigSupported answers in milliseconds; 1 s is the most the page waits for it.
+let giveUp;
+const opus = await Promise.race([opusCodecs().catch(() => none), new Promise((r) => { giveUp = setTimeout(() => r(none), 1000); })]);
+clearTimeout(giveUp);
+/** The codec this browser sends on its next Turn: Opus only if switched on and it can encode. */
+const sending = () => (sendCodec() === CODEC_OPUS && opus.makeEncoder ? CODEC_OPUS : CODEC_PCM);
 
 let radio = null;
 let audio = null; // { ctx, player }, made on the Join tap: browsers need a tap before audio
@@ -162,6 +182,12 @@ function startAudio() {
   if (!audio) {
     const ctx = new AudioContext({ latencyHint: "interactive" });
     const player = createPlayer(ctx, {
+      makeDecoder: opus.makeDecoder,
+      onUnsupported: () => {
+        $("codec-note").textContent = "This browser can't play Opus, so Radios sending it are silent here";
+        $("codec-note").hidden = false;
+        console.warn("talk: a codec 1 (Opus) Frame came, and this browser can't decode Opus");
+      },
       onStats: (s) => {
         if (stats && s.stalls > stats.stalls) console.info(`talk: playback underrun (${s.stalls} so far)`);
         stats = s;
@@ -177,7 +203,7 @@ function startAudio() {
 async function startMic() {
   if (mic) return;
   try {
-    mic = await openMic(audio.ctx, { raw: params.has("rawmic") });
+    mic = codecSource(await openMic(audio.ctx, { raw: params.has("rawmic") }), { codec: sendCodec, makeEncoder: opus.makeEncoder });
     micProblem = "";
   } catch (e) {
     mic = null;
@@ -202,6 +228,8 @@ function join() {
   $("radio").hidden = false;
   const name = store.get("name"), channel = store.get("channel"), token = store.get("token");
   replaceTranscripts([]); // until this Channel's own list comes
+  const c = sending();
+  console.info(`talk: sending codec ${c} (${c === CODEC_OPUS ? "Opus" : "raw PCM"}); playing codec 0${opus.makeDecoder ? " and codec 1" : " only: this browser can't decode Opus"}`);
   $("flip").textContent = "";
   radio = new Radio({
     base, token, channel, name, source: mic, sink, onChange: render,
@@ -220,7 +248,7 @@ function render(v) {
   let detail = v.note || micProblem;
   if (debug && v.state === "LISTENING" && v.framesHeard) detail = `${v.framesHeard} frames`;
   $("detail").textContent = detail;
-  $("where").textContent = `#${v.channel} as ${v.name}` + (v.members.length ? ` · ${v.members.length} on` : "");
+  $("where").textContent = `#${v.channel} as ${v.name}` + (v.members.length ? ` · ${v.members.length} on` : "") + (sending() === CODEC_OPUS ? " · Opus" : "");
   const chip = privateChip(v.private);
   $("private").dataset.icon = chip.icon;
   $("private").title = chip.label; // a hint; the name is the words shown, as the R1 reads them

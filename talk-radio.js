@@ -125,8 +125,17 @@ export class Radio {
     if (!this.buttonDown) return;
     this.buttonDown = false;
     this.waiting = false;
-    this.#stopSource();
-    if (this.you) this.#send(this.turn.release());
+    // An encoding source (codec 1) may still hold the last 20 ms or so: it stops the
+    // microphone now and sends those first, then the Turn lets go (end, or wait for
+    // the answer to floor). A plain source stops at once.
+    const t = this.turn;
+    const letGo = () => { if (this.you) this.#send(t.release()); };
+    const draining = this.source?.finish?.();
+    if (draining) draining.then(letGo);
+    else {
+      this.#stopSource();
+      letGo();
+    }
     if (this.talker === this.you && this.you) this.talker = null; // our own end follows from the service
     this.#refresh();
   }
