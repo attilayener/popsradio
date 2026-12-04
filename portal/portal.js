@@ -8,6 +8,9 @@
 const API = "/portal/api/channels";
 const CHANGES = "/portal/api/changes"; // the record of Admins' changes (#252)
 const ACCOUNTS = "/portal/api/accounts"; // the Accounts the Person is in, with their role in each (#337)
+const PEOPLE = "/portal/api/people"; // the Account's Persons (#337, #338)
+const INVITES = "/portal/api/invites"; // the Account's pending Invites (#338)
+const ACCEPT = "/portal/api/invites/accept"; // accepting an Invite: names no Account (#338)
 /** The header each call names the chosen Account in (#337). */
 export const ACCOUNT_HEADER = "Pops-Account";
 const NAME_RE = /^[a-z0-9-]{1,32}$/;
@@ -30,7 +33,7 @@ export class PortalError extends Error {
 export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account = () => null) {
   async function call(method, path = "", body, base = API) {
     const headers = body === undefined ? {} : { "Content-Type": "application/json" };
-    const named = base === ACCOUNTS ? null : account();
+    const named = base === ACCOUNTS || base === ACCEPT ? null : account();
     if (named) headers[ACCOUNT_HEADER] = named;
     let res;
     try {
@@ -63,6 +66,13 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account
     remove: (ref) => call("DELETE", `/${ref}`),
     changes: async (limit) => (await call("GET", `?limit=${limit}`, undefined, CHANGES)).list,
     accounts: () => call("GET", "", undefined, ACCOUNTS),
+    people: async () => (await call("GET", "", undefined, PEOPLE)).list,
+    addPerson: (who, role, channels) => call("POST", "", { who, role, channels }, PEOPLE),
+    setRole: (who, role) => call("PATCH", `/${encodeURIComponent(who)}`, { role }, PEOPLE),
+    invites: async () => (await call("GET", "", undefined, INVITES)).list,
+    invite: (email, role, channels) => call("POST", "", { email, role, channels }, INVITES),
+    revoke: (id) => call("DELETE", `/${id}`, undefined, INVITES),
+    accept: (token) => call("POST", "", { token }, ACCEPT),
   };
 }
 
@@ -95,6 +105,83 @@ export function switcherOptions(list) {
 /** Whether `role` manages the Account's Channels: Owners and Admins do. */
 export function canManage(role) {
   return role === "owner" || role === "admin";
+}
+
+// The People tab (#338): who is in the Account, bringing someone in by email or by
+// Invite, and the pending Invites.
+
+/** The roles someone with `role` can give (spec #327, "Roles"): an Owner any, an Admin no role only. */
+export function rolesToGive(role) {
+  return { owner: ["none", "admin", "owner"], admin: ["none"] }[role] ?? [];
+}
+
+/** A role as a choice when bringing someone in. */
+export function roleChoice(role) {
+  return { owner: "Owner", admin: "Admin", none: "No role: just their Channels" }[role];
+}
+
+/** Why a typed email won't do, or null if it will. The service has a looser rule; this catches typos. */
+export function emailProblem(typed) {
+  const email = typed.trim();
+  if (!email) return "Type their email.";
+  if (/\s/.test(email)) return "An email has no spaces.";
+  if (!/^[^@]+@[^@]+\.[^@]+$/.test(email)) return "That doesn't look like an email: it needs an @ and a domain, like nan@example.com.";
+  return null;
+}
+
+/** A Person's (or an Invite's) Channels as words: Owners and Admins have every Channel. */
+export function channelsText(role, refs, channels) {
+  if (role === "owner" || role === "admin") return "Every Channel";
+  const names = refs.map((r) => channels.find((c) => c.ref === r)?.name).filter(Boolean);
+  return names.length ? names.join(", ") : "No Channels yet";
+}
+
+/** The Account's Persons, Owners first, then Admins, then everyone else, each by email. */
+export function peopleInOrder(list) {
+  const rank = { owner: 0, admin: 1, none: 2 };
+  return [...list].sort((a, b) => rank[a.role] - rank[b.role] || a.who.localeCompare(b.who));
+}
+
+/** What the Owner or Admin is told once an Invite is made: emailed, or the link to copy. */
+export function inviteMadeText(inv) {
+  return inv.emailed
+    ? `Emailed an Invite to ${inv.email}. It works once, within 7 days. You can copy its link too:`
+    : `Email isn't set up yet, so copy this link and send it to ${inv.email} yourself. It works once, within 7 days, and only for them:`;
+}
+
+/** When an Invite runs out, plainly: "Expires today", "Expires tomorrow", "Expires in 6 days". */
+export function expiresText(iso, now = new Date()) {
+  const days = Math.floor((new Date(iso) - now) / 86400000);
+  if (days <= 0) return "Expires today";
+  if (days === 1) return "Expires tomorrow";
+  return `Expires in ${days} days`;
+}
+
+/** The words of the revoke confirm. */
+export function revokeWarning(email) {
+  return `Revoke the Invite for ${email}? Its link stops working. You can make another.`;
+}
+
+/** The Invite's token in the page's address (/portal/?invite=…), or null. */
+export function inviteFromUrl(search = "") {
+  return new URLSearchParams(search).get("invite") || null;
+}
+
+/** The page's address without its Invite token, so a reload doesn't try it again. */
+export function withoutInvite(href) {
+  const u = new URL(href);
+  u.searchParams.delete("invite");
+  return u.pathname + u.search + u.hash;
+}
+
+/** What an Owner is told once they've given someone a role. */
+export function roleSetText(who, role) {
+  return role === "none" ? `${who} has no role now: just their Channels.` : `${who} is now ${role === "owner" ? "an Owner" : "an Admin"}.`;
+}
+
+/** What a Person is told once they've accepted an Invite. */
+export function acceptedText(label, role) {
+  return role === "none" ? `You're in ${label} now, with your Channels.` : `You're in ${label} now, as ${role === "owner" ? "an Owner" : "an Admin"}.`;
 }
 
 /** What a Person with no role in the Account sees in place of its Channels. */
@@ -173,7 +260,15 @@ export function changeParts(e) {
     case "left":
       return ["left the Account"];
     case "added":
-      return ["added ", person];
+      return ["added ", person, ...(ROLE_GIVEN[e.role] ? [" as", ROLE_GIVEN[e.role]] : [])];
+    case "invite made":
+      return ["made an Invite for ", person, ...(ROLE_GIVEN[e.role] ? [" as", ROLE_GIVEN[e.role]] : [])];
+    case "invite sent":
+      return ["emailed an Invite to ", person];
+    case "invite revoked":
+      return ["revoked the Invite for ", person];
+    case "invite used":
+      return ["joined with an Invite", ...(ROLE_GIVEN[e.role] ? [" as", ROLE_GIVEN[e.role]] : [])];
     case "moved in":
       return ["moved the Account in"];
     case "renamed":
@@ -200,11 +295,11 @@ export function adminText(admin = "") {
   return admin;
 }
 
-// The menu (#253): the page's three parts, one shown at a time, the chosen one kept in
+// The menu (#253): the page's parts, one shown at a time, the chosen one kept in
 // the URL's hash so a reload or a link opens it.
 
-/** The menu's tabs, in order; each is also its hash (#channels, #archived, #changes). */
-export const TABS = ["channels", "archived", "changes"];
+/** The menu's tabs, in order; each is also its hash (#channels, #archived, #people, #changes). */
+export const TABS = ["channels", "archived", "people", "changes"];
 
 /** The tab a URL's hash names, or Channels when it names none. */
 export function tabFromHash(hash = "") {

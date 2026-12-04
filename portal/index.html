@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pop's Radio: Portal</title>
-<meta name="description" content="The Portal: where an Admin manages the Account's Channels.">
+<meta name="description" content="The Portal: where an Owner or Admin manages the Account's Channels and people.">
 <meta name="robots" content="noindex">
 <link rel="icon" type="image/svg+xml" href="/images/favicon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -14,8 +14,8 @@
      /portal/api/channels, at this origin, behind the same sign-in.
      ?v=: bump when portal.css or the scripts change (GitHub Pages caches 10 min). -->
 <link rel="stylesheet" href="/site.css">
-<link rel="stylesheet" href="/portal/portal.css?v=337-roles">
-<script type="module" src="/portal/page.js?v=337-roles"></script>
+<link rel="stylesheet" href="/portal/portal.css?v=338-people">
+<script type="module" src="/portal/page.js?v=338-people"></script>
 </head>
 <body>
 <header class="top">
@@ -27,7 +27,16 @@
 
 <main class="wrap portal">
   <h1>Portal</h1>
-  <p class="muted">Manage the Account's Channels.</p>
+  <p class="muted">Manage the Account's Channels and people.</p>
+
+  <!-- An Invite's link (#338): /portal/?invite=<token>. Accepting adds its Account. -->
+  <div id="invited" class="note invited" hidden>
+    <p><strong>You've been invited into an Account on Pop's Radio.</strong> Accept to add it to your Accounts. It's for the email you signed in with.</p>
+    <div class="row">
+      <button id="accept" class="btn primary" type="button">Accept the Invite</button>
+      <button id="decline" class="btn" type="button">Not now</button>
+    </div>
+  </div>
 
   <!-- The Account switcher (#337): the Person's Accounts and their role in each. With
        one Account, its name; with several, a choice. -->
@@ -47,6 +56,7 @@
     <div role="tablist" aria-label="Portal">
       <button type="button" role="tab" id="tab-channels" aria-controls="panel-channels" aria-selected="true">Channels</button>
       <button type="button" role="tab" id="tab-archived" aria-controls="panel-archived" aria-selected="false" tabindex="-1">Archived</button>
+      <button type="button" role="tab" id="tab-people" aria-controls="panel-people" aria-selected="false" tabindex="-1">People</button>
       <button type="button" role="tab" id="tab-changes" aria-controls="panel-changes" aria-selected="false" tabindex="-1">Recent changes</button>
     </div>
   </nav>
@@ -74,8 +84,47 @@
     <p id="none-archived" class="muted" hidden>No archived Channels.</p>
   </section>
 
+  <section id="panel-people" role="tabpanel" aria-labelledby="tab-people" tabindex="0" hidden>
+    <p class="muted">Who's in the Account, and their role. Bring someone in by email, or send them an Invite.</p>
+
+    <form id="bring" class="add bring" novalidate>
+      <label for="person-email">Their email</label>
+      <input id="person-email" name="email" type="email" autocomplete="off" spellcheck="false" required aria-describedby="person-email-problem">
+      <p id="person-email-problem" class="problem" hidden></p>
+      <fieldset id="person-role">
+        <legend>Their role</legend>
+        <div id="person-roles" class="choices"></div>
+      </fieldset>
+      <fieldset id="person-channels">
+        <legend>Their Channels</legend>
+        <div id="person-channel-list" class="choices"></div>
+        <p id="person-no-channels" class="small muted" hidden>No Channels yet. Add one on the Channels tab.</p>
+      </fieldset>
+      <div class="row">
+        <button class="btn primary" type="submit" value="add">Add them</button>
+        <button class="btn" type="submit" value="invite">Send an Invite</button>
+      </div>
+      <p class="small muted">Add them, and the Account is there next time they sign in with that email. Or send an Invite: a link that works once, within 7 days.</p>
+    </form>
+
+    <div id="invite-made" class="note" hidden>
+      <p id="invite-made-text"></p>
+      <div class="row">
+        <input id="invite-link" readonly aria-label="The Invite's link">
+        <button id="copy-link" class="btn small" type="button">Copy link</button>
+      </div>
+    </div>
+
+    <h2>People</h2>
+    <ul id="people-list" class="people" aria-label="People"></ul>
+
+    <h2>Pending Invites</h2>
+    <ul id="invite-list" class="people" aria-label="Pending Invites"></ul>
+    <p id="no-invites" class="muted" hidden>No pending Invites.</p>
+  </section>
+
   <section id="panel-changes" role="tabpanel" aria-labelledby="tab-changes" tabindex="0" hidden>
-    <p class="muted">Who changed the Account's Channels and roles, and when, newest first.</p>
+    <p class="muted">Who changed the Account's Channels and people, and when, newest first.</p>
     <ol id="changes" class="changes" aria-label="Recent changes"></ol>
     <p id="changes-note" class="muted" hidden></p>
     <button id="more-changes" class="btn small" type="button" hidden>Show more</button>
@@ -88,7 +137,7 @@
     <p id="confirm-text"></p>
     <div class="row">
       <button class="btn" value="cancel" autofocus>Keep it</button>
-      <button class="btn danger" value="delete">Delete</button>
+      <button id="confirm-yes" class="btn danger" value="delete">Delete</button>
     </div>
   </form>
 </dialog>

@@ -7,6 +7,7 @@ import { portalApi, nameProblem, asName, talkLink, inOrder, moved, deleteWarning
 import { changeText, changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js";
 import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js";
 import { chooseAccount, switcherOptions, roleText, canManage, noRoleNote } from "./portal.js";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning, inviteFromUrl, withoutInvite, acceptedText, roleSetText } from "./portal.js";
 
 const ch = (ref, name, position, archived = false) => ({ ref, name, position, archived });
 
@@ -196,12 +197,13 @@ test("Show more: 20 more each time, up to 500, while a page came back full", () 
   assert.equal(moreLimit(500, 500), null);
 });
 
-// The menu (#253): Channels, Archived and Recent changes, one shown at a time.
+// The menu (#253): Channels, Archived, People (#338) and Recent changes, one shown at a time.
 
 test("the tab comes from the URL's hash, and is Channels for anything else", () => {
-  assert.deepEqual(TABS, ["channels", "archived", "changes"]);
+  assert.deepEqual(TABS, ["channels", "archived", "people", "changes"]);
   assert.equal(tabFromHash("#channels"), "channels");
   assert.equal(tabFromHash("#archived"), "archived");
+  assert.equal(tabFromHash("#people"), "people");
   assert.equal(tabFromHash("#changes"), "changes");
   assert.equal(tabFromHash(""), "channels");
   assert.equal(tabFromHash("#"), "channels");
@@ -212,10 +214,11 @@ test("the tab comes from the URL's hash, and is Channels for anything else", () 
 
 test("arrow keys move between the tabs and wrap; Home and End go to the ends", () => {
   assert.equal(tabAfterKey("channels", "ArrowRight"), "archived");
-  assert.equal(tabAfterKey("archived", "ArrowRight"), "changes");
+  assert.equal(tabAfterKey("archived", "ArrowRight"), "people");
+  assert.equal(tabAfterKey("people", "ArrowRight"), "changes");
   assert.equal(tabAfterKey("changes", "ArrowRight"), "channels");
   assert.equal(tabAfterKey("channels", "ArrowLeft"), "changes");
-  assert.equal(tabAfterKey("changes", "ArrowLeft"), "archived");
+  assert.equal(tabAfterKey("changes", "ArrowLeft"), "people");
   assert.equal(tabAfterKey("archived", "Home"), "channels");
   assert.equal(tabAfterKey("archived", "End"), "changes");
 });
@@ -288,4 +291,96 @@ test("role changes and leaving are worded, with the Person marked out", () => {
   assert.equal(changeText(person("added")), "added pat@example.com");
   assert.equal(changeText(change("moved in", null, { ref: null })), "moved the Account in");
   assert.deepEqual(changeParts(person("role changed", { from: "none", role: "admin" })), ["made ", { person: "pat@example.com" }, " an Admin"]);
+});
+
+// The People tab (#338).
+
+test("the People calls go to their routes, naming the chosen Account; accepting an Invite names none", async () => {
+  const id = "c".repeat(32);
+  const f = fakeFetch({ body: { list: [] } }, { status: 201, body: {} }, { body: {} }, { body: { list: [] } }, { status: 201, body: {} }, { status: 204 }, { body: {} });
+  const api = portalApi(f, () => "acct-1");
+  assert.deepEqual(await api.people(), []);
+  await api.addPerson("nan@example.com", "none", ["a".repeat(32)]);
+  await api.setRole("pat+radio@example.com", "admin");
+  assert.deepEqual(await api.invites(), []);
+  await api.invite("nan@example.com", "admin", []);
+  assert.equal(await api.revoke(id), null);
+  await api.accept("the-token");
+  assert.deepEqual(f.calls, [
+    { url: "/portal/api/people", method: "GET", body: undefined, account: "acct-1" },
+    { url: "/portal/api/people", method: "POST", body: { who: "nan@example.com", role: "none", channels: ["a".repeat(32)] }, account: "acct-1" },
+    { url: "/portal/api/people/pat%2Bradio%40example.com", method: "PATCH", body: { role: "admin" }, account: "acct-1" },
+    { url: "/portal/api/invites", method: "GET", body: undefined, account: "acct-1" },
+    { url: "/portal/api/invites", method: "POST", body: { email: "nan@example.com", role: "admin", channels: [] }, account: "acct-1" },
+    { url: `/portal/api/invites/${id}`, method: "DELETE", body: undefined, account: "acct-1" },
+    { url: "/portal/api/invites/accept", method: "POST", body: { token: "the-token" } },
+  ]);
+});
+
+test("an Owner can give any role; an Admin no role only; a Person with no role none", () => {
+  assert.deepEqual(rolesToGive("owner"), ["none", "admin", "owner"]);
+  assert.deepEqual(rolesToGive("admin"), ["none"]);
+  assert.deepEqual(rolesToGive("none"), []);
+  assert.deepEqual(rolesToGive("owner").map(roleChoice), ["No role: just their Channels", "Admin", "Owner"]);
+});
+
+test("an email's problem says what's wrong with it", () => {
+  assert.equal(emailProblem(" nan@example.com "), null);
+  assert.equal(emailProblem(""), "Type their email.");
+  assert.equal(emailProblem("nan @example.com"), "An email has no spaces.");
+  assert.match(emailProblem("nan"), /needs an @ and a domain/);
+  assert.match(emailProblem("nan@example"), /needs an @ and a domain/);
+});
+
+test("a Person's Channels by name, in the Account's words; Owners and Admins have every Channel", () => {
+  const channels = [ch("a".repeat(32), "kitchen", 0), ch("b".repeat(32), "garden", 1)];
+  assert.equal(channelsText("none", ["b".repeat(32), "a".repeat(32)], channels), "garden, kitchen");
+  assert.equal(channelsText("none", ["d".repeat(32)], channels), "No Channels yet", "a Channel no longer here is left out");
+  assert.equal(channelsText("none", [], channels), "No Channels yet");
+  assert.equal(channelsText("admin", [], channels), "Every Channel");
+  assert.equal(channelsText("owner", [], channels), "Every Channel");
+});
+
+test("the People list: Owners, then Admins, then everyone else, each by email", () => {
+  const list = [{ who: "zed@x.nz", role: "none" }, { who: "bo@x.nz", role: "admin" }, { who: "al@x.nz", role: "none" }, { who: "yo@x.nz", role: "owner" }];
+  assert.deepEqual(peopleInOrder(list).map((p) => p.who), ["yo@x.nz", "bo@x.nz", "al@x.nz", "zed@x.nz"]);
+});
+
+test("a made Invite says whether it was emailed, and either way offers its link", () => {
+  assert.equal(inviteMadeText({ email: "nan@x.nz", emailed: true }), "Emailed an Invite to nan@x.nz. It works once, within 7 days. You can copy its link too:");
+  assert.equal(inviteMadeText({ email: "nan@x.nz", emailed: false }), "Email isn't set up yet, so copy this link and send it to nan@x.nz yourself. It works once, within 7 days, and only for them:");
+});
+
+test("when a pending Invite runs out, plainly", () => {
+  const now = new Date("2026-12-05T00:00:00Z");
+  assert.equal(expiresText("2026-12-12T00:00:00Z", now), "Expires in 7 days");
+  assert.equal(expiresText("2026-12-06T12:00:00Z", now), "Expires tomorrow");
+  assert.equal(expiresText("2026-12-05T20:00:00Z", now), "Expires today");
+  assert.equal(revokeWarning("nan@x.nz"), "Revoke the Invite for nan@x.nz? Its link stops working. You can make another.");
+});
+
+test("an Invite's link: the token comes from the address, and comes off it once tried", () => {
+  assert.equal(inviteFromUrl("?invite=abc-123_x"), "abc-123_x");
+  assert.equal(inviteFromUrl("?other=1"), null);
+  assert.equal(inviteFromUrl(""), null);
+  assert.equal(withoutInvite("https://popsradio.chrisbarlow.nz/portal/?invite=abc#people"), "/portal/#people");
+  assert.equal(withoutInvite("https://popsradio.chrisbarlow.nz/portal/?x=1&invite=abc"), "/portal/?x=1");
+  assert.equal(acceptedText("Barlow family", "none"), "You're in Barlow family now, with your Channels.");
+  assert.equal(acceptedText("Account 2", "admin"), "You're in Account 2 now, as an Admin.");
+  assert.equal(acceptedText("Account 2", "owner"), "You're in Account 2 now, as an Owner.");
+  assert.equal(roleSetText("pat@x.nz", "admin"), "pat@x.nz is now an Admin.");
+  assert.equal(roleSetText("pat@x.nz", "none"), "pat@x.nz has no role now: just their Channels.");
+});
+
+test("bringing people in is worded in Recent changes, with the Person marked out", () => {
+  const p = (action, more) => change(action, "nan@x.nz", { ref: null, ...more });
+  assert.equal(changeText(p("added", { role: "none" })), "added nan@x.nz");
+  assert.equal(changeText(p("added", { role: "admin" })), "added nan@x.nz as an Admin");
+  assert.equal(changeText(p("invite made", { role: "none" })), "made an Invite for nan@x.nz");
+  assert.equal(changeText(p("invite made", { role: "owner" })), "made an Invite for nan@x.nz as an Owner");
+  assert.equal(changeText(p("invite sent", { role: "none" })), "emailed an Invite to nan@x.nz");
+  assert.equal(changeText(p("invite revoked", { role: "none" })), "revoked the Invite for nan@x.nz");
+  assert.equal(changeText(p("invite used", { role: "none" })), "joined with an Invite");
+  assert.equal(changeText(p("invite used", { role: "admin" })), "joined with an Invite as an Admin");
+  assert.deepEqual(changeParts(p("invite made", { role: "none" })), ["made an Invite for ", { person: "nan@x.nz" }]);
 });

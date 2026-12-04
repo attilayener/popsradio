@@ -81,6 +81,35 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 .changes .name { font: 600 0.95rem "IBM Plex Mono", monospace; }
 .changes .person { font-weight: 700; overflow-wrap: anywhere; }
 
+/* The People tab (#338): bringing someone in, the Account's Persons, and pending Invites. */
+.portal h2 { font-size: 1.3rem; margin: 32px 0 0; }
+.bring fieldset { border: 0; padding: 0; margin: 16px 0 0; min-width: 0; }
+.bring legend { font-weight: 700; padding: 0; margin-bottom: 6px; }
+.bring .row { margin-top: 16px; }
+#person-email { width: 100%; max-width: 28rem; }
+.choices { display: flex; flex-wrap: wrap; gap: 8px 10px; }
+.choice {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 14px;
+  border: 1.5px solid var(--line); border-radius: 12px; background: var(--panel); cursor: pointer;
+}
+.choice:has(input:checked) { border-color: var(--accent); }
+.choice input { min-height: 0; min-width: 0; flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.choice .name { font: 600 0.95rem "IBM Plex Mono", monospace; }
+#invite-made p { margin: 0 0 10px; font-weight: 700; }
+#invite-link { font-size: 0.85rem; }
+.invited p { margin: 0 0 12px; }
+.people { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 10px; }
+.people li { background: var(--panel); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 12px 16px; display: grid; gap: 6px; }
+.people .head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.people .email { font-weight: 700; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.people select {
+  font: 700 0.9rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel);
+  border: 1.5px solid var(--line); border-radius: 10px; padding: 6px 10px; min-height: 40px; margin: 0;
+}
+.people select:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+.people .actions { display: flex; gap: 8px; }
+#invite-list li { border-style: dashed; }
+
 dialog { background: var(--panel); color: var(--ink); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 22px; max-width: 28rem; }
 dialog::backdrop { background: rgb(0 0 0 / 0.5); }
 dialog p { font-weight: 700; }
