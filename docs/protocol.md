@@ -19,9 +19,12 @@ author:
 
 normative:
   RFC3986:
+  RFC4648:
   RFC5234:
+  RFC6234:
   RFC6455:
   RFC6716:
+  RFC8032:
   RFC8259:
   RFC9110:
 
@@ -32,6 +35,14 @@ informative:
     title: "Overline client behaviour"
     target: https://github.com/cgbarlow/popsradio/blob/main/docs/client-behaviour.md
     date: false
+  OVERLINE-RFC0003:
+    title: "Overline RFC 0003: Radio keys and pairing"
+    target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0003-radio-keys-and-pairing.md
+    date: 2026-12-05
+  OVERLINE-RFC0004:
+    title: "Overline RFC 0004: The Channel list and joining by reference"
+    target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0004-channel-list-and-join-by-reference.md
+    date: 2026-12-05
 
 --- abstract
 
@@ -40,7 +51,8 @@ speaks, and every other Radio on the same Channel hears them. Each Radio keeps o
 WebSocket to a Channel service, which grants the Floor to one Talker at a time and
 passes that Talker's audio Frames to every other Member unchanged. This document
 specifies the connection, the JSON control messages, the binary audio Frame, the
-turn-taking rules, and the Transcript and Private features.
+turn-taking rules, the Transcript and Private features, and how a Radio signs its
+requests with its own key, is paired, and learns its Channels.
 
 --- middle
 
@@ -61,12 +73,15 @@ In outline:
   the audio: one 20 ms Opus packet, or 20 ms of raw samples.
 - **The service enforces the Floor:** one Talker at a time, and it drops audio
   from anyone else. It passes audio on byte for byte and never changes it.
+- **Each Radio has its own key pair** and signs its requests with it. An Admin
+  adds a Radio to an Account with the Pairing code it shows. The Radio then
+  fetches its Channel list and joins each Channel by the Channel's reference.
 
 This version carries some shortcuts taken for early testing: TLS only with no
-end-to-end sealing, a shared test token instead of per-Radio sign-in, and
-accepting a Radio that offers no subprotocol. Each is listed, with what replaces
-it, in {{hack-day-shortcuts}}. They must all be replaced before this document is
-submitted.
+end-to-end sealing, a shared test token alongside the Radio's own key, joining
+by Channel name, and accepting a Radio that offers no subprotocol. Each is
+listed in {{hack-day-shortcuts}} with what replaces it, and all must be replaced
+before this document is submitted.
 
 What a Radio shows on its screen and which sounds it plays are not part of this
 specification. They are described in {{CLIENT-BEHAVIOUR}}.
@@ -85,7 +100,36 @@ Radio:
   embedded radio or a web browser. The client side of this protocol.
 
 Channel:
-: A named group of Radios that hear each other.
+: A group of Radios that hear each other. A Channel is identified by its
+  reference; its Channel name is only a label.
+
+Reference:
+: The opaque string the service gives a Channel. It never changes, whatever the
+  Channel is called.
+
+Channel name:
+: The label people see and type for a Channel, such as `kitchen`. Unique within
+  its Account, not on its own, and never the Channel's identity. An Admin may
+  change it.
+
+Account:
+: What owns Channels and Radios. Channel names are unique within an Account.
+
+Admin:
+: A person who manages an Account: its Channels, and which Radios are Members of
+  which Channels.
+
+Radio key:
+: The Ed25519 key pair a Radio makes for itself ({{radio-keys}}). Its private half
+  never leaves the Radio.
+
+Pairing code:
+: The six-character code a Radio that has not been added shows, so that an Admin
+  can add it to an Account ({{pairing}}).
+
+Paired:
+: A Radio whose key an Admin has added to an Account, with a name and at least one
+  Channel.
 
 Member:
 : A Radio linked to a Channel. A Member is **on the Channel** while it has an
@@ -127,33 +171,75 @@ The ABNF in this document uses the notation of {{RFC5234}}.
 
 # Connecting
 
-A Radio opens one WebSocket {{RFC6455}}:
+A Radio opens one WebSocket {{RFC6455}}. A paired Radio joins a Channel by its
+reference, taken from its Channel list ({{the-channel-list}}), and signs the
+request ({{signing-a-request}}):
+
+~~~
+wss://<service host>/ref/<ref>/ws?token=<token>&key=<key>&ts=<ts>
+                                 &nonce=<nonce>&sig=<sig>
+~~~
+
+A Radio that is not paired joins by Channel name:
 
 ~~~
 wss://<service host>/channel/<channel>/ws?token=<token>&name=<name>
 ~~~
 
+Each URL is one line; the first is folded above to fit the page. Joining by
+Channel name is accepted only during the move to references
+({{hack-day-shortcuts}}). A paired Radio MUST join by reference.
+
 | Part | Rule |
 |---|---|
-| `channel` | 1 to 32 characters from `a-z`, `0-9` and `-` |
-| `name` | The name others see and hear, 1 to 32 characters, percent-encoded {{RFC3986}} |
+| `ref` | The Channel's reference, exactly as the Channel list gave it ({{the-channel-list}}) |
+| `channel` | The Channel name: 1 to 32 characters from `a-z`, `0-9` and `-`. The service resolves it within the one Account |
+| `name` | By name only: the name others see and hear, 1 to 32 characters, percent-encoded {{RFC3986}}. By reference it is not sent: the service takes the Member's name from the Radio's record, the `radio` of its Channel list, and ignores a `name` sent anyway |
 | `token` | The shared test token ({{hack-day-shortcuts}}). Sent in the query because browsers cannot set headers on a WebSocket |
+| `key`, `ts`, `nonce`, `sig` | By reference only: the signature ({{signing-a-request}}), with method `GET`, path `/ref/<ref>/ws` and no body |
 {: title="Connection URL parts"}
 
 ~~~ abnf
+ref     = 1*64( ALPHA / DIGIT / "-" / "_" )
 channel = 1*32( %x61-7A / DIGIT / "-" )
 ~~~
 
-The service MUST answer before the upgrade with HTTP {{RFC9110}} status **401**
-for a wrong token, **400** for a bad channel or name or for no supported Overline
-version ({{subprotocol}}), and **409** when ten Members are already on the
-Channel. (A browser cannot see these codes, only that the connection failed.)
+A reference is opaque. A Radio MUST store and send it exactly as given and MUST
+NOT read anything into it.
+
+The service MUST answer before the upgrade with HTTP {{RFC9110}} status:
+
+| Status | Body | When |
+|---|---|---|
+| 400 | | A bad Channel name or `name`; or, by name, no Channel of that name in the Account, or an archived one |
+| 400 | `Bad reference` | `ref` does not match the rule above |
+| 400 | `No supported Overline version` | No supported Overline version ({{subprotocol}}) |
+| 400 | | By reference, a signature parameter missing or malformed ({{signing-a-request}}) |
+| 401 | | A wrong token; or, by reference, `bad signature`, `clock` or `replayed` ({{signing-a-request}}) |
+| 403 | `Not paired` | By reference, the key is not paired ({{unknown-and-removed-keys}}) |
+| 404 | `No such Channel` | By reference, no Channel has this reference, or it was deleted |
+| 404 | `The Channel is archived` | By reference, the Channel is archived |
+| 409 | `Channel full` | Ten Members are already on the Channel |
+| 410 | `Removed` | By reference, the key was removed ({{unknown-and-removed-keys}}) |
+{: title="Answers before the upgrade"}
+
+A browser cannot see these codes, only that the connection failed. On 404 a
+Radio fetches its Channel list again ({{the-channel-list}}).
+
+A Radio that joins by reference and a Radio that joins by name land on the same
+Channel when the name resolves to that reference, and hear each other. Nothing
+on the connection says which way either came: the subprotocol, `joined`, the
+control messages and the Frames are the same.
 
 **One connection is one Channel.** To change Channel, a Radio closes its
 connection and opens a new one. A Channel holds up to ten Members.
 
-There is no client "join" message: the Channel and name in the URL do that job,
-and `joined` ({{joined}}) is the answer.
+There is no client "join" message: the URL does that job, and `joined`
+({{joined}}) is the answer.
+
+**Archived and deleted Channels.** When an Admin archives or deletes a Channel,
+the service closes every connection to it with status code 1000 and the reason
+`archived` or `deleted`. A paired Radio then fetches its Channel list again.
 
 ## Subprotocol
 
@@ -226,6 +312,270 @@ After any drop, a Radio MUST wait 1 second before reconnecting, doubling the wai
 each time up to 30 seconds, and MUST add up to 1 second of random delay each
 time, so that a service restart does not bring every Radio back at the same
 instant.
+
+# Radio Keys
+
+Each Radio makes its own key pair and signs its requests to the service with it.
+The reasons for the choices below are in {{OVERLINE-RFC0003}}.
+
+## The Key Pair
+
+A Radio's key pair is Ed25519 {{RFC8032}}. On the wire, a public key is its 32
+raw bytes in base64url without padding (Section 5 of {{RFC4648}}), 43
+characters, and a signature is its 64 bytes, also base64url without padding, 86
+characters. Where a field names the algorithm, its value is `Ed25519`.
+
+The private key MUST stay on the Radio and SHOULD be non-exportable: in the
+platform's key store where there is one, otherwise in the Radio's encrypted
+storage. It is never sent anywhere, backed up, or shared between Radios.
+
+A Radio makes a key pair the first time it starts with none. It MUST make a new
+one, and forget the old, when the service answers **410** to any request it
+signs ({{unknown-and-removed-keys}}), and when a person resets the Radio to how it
+came, which loses the key anyway. A Radio never reuses a removed key.
+
+## Signing a Request
+
+A signed request carries four query parameters, with `sig` last:
+
+| Parameter | Value |
+|---|---|
+| `key` | The Radio's public key: 43 characters of base64url |
+| `ts` | When the Radio signed it, in milliseconds since 1970-01-01T00:00:00Z, as a decimal integer |
+| `nonce` | 16 random bytes, base64url without padding: 22 characters. New for every request |
+| `sig` | The Ed25519 signature of the signed text below: 86 characters of base64url. MUST be the last parameter, and appear once |
+{: title="Signature parameters"}
+
+The **signed text** is these five lines, joined by a single line feed (`%x0A`),
+with no line feed at the end, encoded as UTF-8:
+
+| Line | Value |
+|---|---|
+| 1 | The literal `overline-v1` |
+| 2 | The HTTP method in capitals: `GET` or `POST`. The WebSocket join is `GET` |
+| 3 | The request path exactly as sent, percent-encoding and all, without the query, such as `/radio/channels` |
+| 4 | The query exactly as sent, from after the `?` up to but not including `&sig=`. It includes `key`, `ts` and `nonce`, and any other parameters, such as `token` |
+| 5 | The SHA-256 {{RFC6234}} of the request body, base64url without padding. For a request with no body (`GET`, the WebSocket join) it is the hash of no bytes: `47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU` |
+{: title="The signed text"}
+
+The service takes the raw query from the request line and cuts it at `&sig=`. A
+Radio MUST NOT add parameters after `sig`. A test vector is in {{test-vectors}}.
+
+The service checks, in this order, and answers the first that fails:
+
+1. `key`, `ts`, `nonce` and `sig` are present and well formed, and `sig` is last
+   and appears once: otherwise **400**.
+2. The signature verifies over the signed text with `key`: otherwise **401**
+   `bad signature`.
+3. `ts` is within **5 minutes** of the service's clock, either way: otherwise
+   **401** `clock`.
+4. The key is paired: otherwise **403** or **410**
+   ({{unknown-and-removed-keys}}). `POST /radio/pair` ({{pairing}}) registers an
+   unknown key here instead.
+5. This `nonce` has not been seen with this `key` before: otherwise **401**
+   `replayed`. The service remembers each nonce for 10 minutes, and only for keys
+   it has registered.
+
+While the shared test token lasts ({{hack-day-shortcuts}}), a signed request to
+an endpoint that takes the token carries it as well, inside the signed query.
+The service checks the token as before and the signature as above, and refuses
+a request whose signature fails even if the token is right.
+
+**Clocks.** Every answer from the service MUST carry an HTTP `Date` header
+(Section 6.6.1 of {{RFC9110}}). A Radio SHOULD keep the difference between its
+own clock and the last `Date` it saw, and sign with its own clock plus that
+difference. On **401** `clock`, it MUST take the difference from that answer's
+`Date` and retry once with a new `ts` and `nonce`.
+
+**Which requests are signed.** A paired Radio signs every request it makes to the
+service:
+
+| Request | Defined in |
+|---|---|
+| `POST /radio/pair` | {{pairing}} |
+| `GET /radio/channels` | {{the-channel-list}} |
+| The WebSocket join by reference, `/ref/<ref>/ws` | {{connecting}} |
+| `POST /transcribe` and `GET /transcripts` with `ref` | {{transcripts}} |
+{: title="Signed requests"}
+
+## Unknown and Removed Keys
+
+After the signature and clock checks pass, the service answers by the key's
+state, before it checks the nonce. This applies to every signed request except
+`POST /radio/pair`, which registers an unknown key instead:
+
+| Key | Status | Reason | What the Radio does |
+|---|---|---|---|
+| Unknown: never registered, or a waiting key forgotten | 403 | `not paired` | Shows its pairing screen and registers ({{pairing}}) |
+| Waiting: registered, not yet added | 403 | `not paired` | The same |
+| Paired | As the request | | |
+| Removed | 410 | `removed` | Forgets its key, makes a new one, and registers that |
+{: title="Answers by the key's state"}
+
+On the endpoints under `/radio/`, an error answer is JSON, as in
+`{"error":"not paired"}`. Elsewhere it is a plain-text line, as the other
+refusals there are.
+
+When an Admin removes a Radio, the service marks its key removed and keeps that
+mark for good. It SHOULD close the Radio's open connections.
+
+## Pairing
+
+A Radio that is not paired, or is paired with no Channels, shows its pairing
+screen. To fill it, it sends a signed request:
+
+~~~
+POST /radio/pair?key=<key>&ts=<ts>&nonce=<nonce>&sig=<sig>
+Content-Type: application/json
+
+{"alg":"Ed25519","model":"R1"}
+~~~
+
+It carries no token.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `alg` | string | `Ed25519`. Anything else gets **400** |
+| `model` | string, optional | What kind of Radio this is, 1 to 32 characters, such as `R1` or `puck`, shown to the Admin. Not trusted for anything |
+{: title="/radio/pair request"}
+
+The service registers a key it has not seen, and answers by the key's state.
+While the key waits for an Admin, because it has not been added or is paired with
+no Channels:
+
+~~~ json
+{"state":"waiting","code":"K7P2XM","expires":1764792600000,
+ "qr":"https://popsradio.chrisbarlow.nz/portal/add?code=K7P2XM"}
+~~~
+
+Once it is paired with at least one Channel:
+
+~~~ json
+{"state":"paired","name":"Kitchen R1"}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `state` | string | `waiting` or `paired` |
+| `code` | string | The Pairing code |
+| `expires` | integer | When the code stops working, in milliseconds since 1970-01-01T00:00:00Z |
+| `qr` | string | What the Radio's QR code carries. The Radio encodes it as given |
+| `name` | string | The Radio's name, as the Admin chose it |
+{: title="/radio/pair answer"}
+
+| Status | Meaning |
+|---|---|
+| 200 | One of the answers above |
+| 400 | Bad body, or a signature parameter missing or malformed |
+| 401 | `bad signature`, `clock` or `replayed` ({{signing-a-request}}) |
+| 410 | `removed`: this key was removed. Make a new one and register that |
+| 429 | Too many (below). Carries `Retry-After` in seconds |
+{: title="/radio/pair answers"}
+
+**The Pairing code** is six characters drawn uniformly at random from this
+alphabet of 30:
+
+~~~
+2 3 4 5 6 7 8 9 A B C D E F G H J K M N P Q R S T V W X Y Z
+~~~
+
+~~~ abnf
+pairing-code = 6code-char
+code-char    = %x32-39 / %x41-48 / %x4A-4B / %x4D-4E
+             / %x50-54 / %x56-5A
+               ; 2-9, A-H, J, K, M, N, P-T, V-Z
+~~~
+
+No two live codes are the same. A Radio SHOULD show it as two groups of three,
+`K7P 2XM`, and as a QR code carrying `qr`.
+
+**One code at a time.** A code lasts 10 minutes. While a key's code is live,
+asking again gives the same code and `expires`. Once it has expired, the next
+request gives a new code. A code is used once: an Admin adding the Radio ends
+it. A waiting key is forgotten an hour after its last code expired; a Radio that
+comes back after that is registered again.
+
+**Limits.** The service allows:
+
+- at most 10 new keys an hour from one IP address;
+- at most one `/radio/pair` every 2 seconds per key;
+- at most 100 waiting keys at once. When they are full, a new key still
+  registers, and the service forgets the waiting key registered longest ago.
+
+Over the limit on new keys or on requests per key, the service answers **429**
+with `Retry-After`.
+
+**Adding the Radio.** An Admin enters the code in the Portal, or scans the QR
+code, chooses the Radio's name (1 to 32 characters, no control characters) and
+its Channels in order. The service binds the key to the Admin's Account with that
+name and those Channels. For a paired Radio with no Channels it updates that
+Radio. How the Portal does this is not part of this protocol.
+
+**Learning it was added.** While its pairing screen is up, a Radio sends
+`POST /radio/pair` every **5 seconds**, signed afresh each time. When the answer
+is `paired`, it fetches its Channel list ({{the-channel-list}}) and joins the
+first Channel. A Radio SHOULD stop polling when the person leaves the pairing
+screen and while its screen is off, and poll once as it comes back.
+
+# The Channel List
+
+A paired Radio fetches its Channels from the service. The reasons for the choices
+below are in {{OVERLINE-RFC0004}}.
+
+~~~
+GET /radio/channels?key=<key>&ts=<ts>&nonce=<nonce>&sig=<sig>
+If-None-Match: "7"
+~~~
+
+The request is signed ({{signing-a-request}}). The service answers with the
+Radio's Channels and an `ETag`:
+
+~~~ json
+{"radio":"Kitchen R1",
+ "list":[{"ref":"3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21","name":"kitchen"},
+         {"ref":"a01b6c2d8e9f40718293a4b5c6d7e8f9","name":"family"}]}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `radio` | string | The Radio's name, as the Admin chose it. It is the Member name the Radio joins with |
+| `list` | array of `{"ref":string,"name":string}` | The Radio's Channels, in the order the Radio uses them. The first is where it starts. Archived Channels are left out. Empty if it has none |
+| `ref` | string | The Channel's reference ({{connecting}}) |
+| `name` | string | The Channel name: a label to show, which an Admin may change |
+{: title="/radio/channels answer"}
+
+| Status | Meaning |
+|---|---|
+| 200 | The list, with an `ETag` |
+| 304 | Unchanged since the `ETag` in `If-None-Match`; no body |
+| 400, 401 | A signature problem ({{signing-a-request}}) |
+| 403 | `not paired`: show the pairing screen ({{unknown-and-removed-keys}}) |
+| 410 | `removed`: make a new key and show the pairing screen ({{unknown-and-removed-keys}}) |
+| 429 | Too many: at most one a second per key. Carries `Retry-After` in seconds |
+{: title="/radio/channels answers"}
+
+**The `ETag`** is opaque and strong (Section 8.8.3 of {{RFC9110}}). It changes
+whenever anything in the answer changes: a Channel added, removed, renamed,
+archived or brought back, the order, or the Radio's name. A Radio SHOULD send the
+last one it saw in `If-None-Match`; one that cannot send headers fetches the
+whole list.
+
+**An empty list** means the Radio is paired with no Channels. It shows its
+pairing screen ({{pairing}}), and the code it gets, once an Admin uses it,
+updates this Radio.
+
+**A Radio fetches its list:**
+
+- when it starts, and when it comes back from its pairing screen;
+- after a `channels` message ({{channels}});
+- after a join by reference is refused with 404 ({{connecting}}), or a
+  `/transcribe` or `/transcripts` by reference is ({{transcripts}});
+- after the service closes its connection with the reason `archived` or
+  `deleted` ({{connecting}});
+- at least once an hour while it is running, with `If-None-Match`.
+
+What a Radio does with a new list, such as staying on a renamed Channel, is
+client behaviour and not part of this specification.
 
 # Control Messages
 
@@ -372,6 +722,19 @@ See {{private}}.
 | `who` | integer | The sender id of the Member who flipped it |
 | `name` | string | That Member's name |
 {: title="private (from the service)"}
+
+### channels
+
+Sent when anything in a paired Radio's Channel list changes, on every connection
+that Radio has open by reference with its key, the Channel it was just removed
+from included. It carries nothing more: the Radio fetches its list again
+({{the-channel-list}}). A connection joined by name never gets it. The service
+does not close the connection to a Channel the Radio was removed from: the Radio
+leaves by itself.
+
+~~~ json
+{"t":"channels"}
+~~~
 
 ### pong
 
@@ -522,40 +885,50 @@ When a Turn ends, the **Talker's** Radio POSTs its own recording of the Turn to
 the service, unless the Channel is Private ({{private}}):
 
 ~~~
-POST https://<service host>/transcribe?token=<token>&channel=<channel>
-                                     &who=<sender id>&spurt=<spurt>
+POST https://<service host>/transcribe?token=<token>&ref=<ref>
+                    &who=<sender id>&spurt=<spurt>
+                    &key=<key>&ts=<ts>&nonce=<nonce>&sig=<sig>
 Content-Type: audio/wav
 ~~~
 
-The request target is one line; it is folded above to fit the page.
+The request target is one line; it is folded above to fit the page. A Radio that
+is not paired sends `channel=<channel>` in place of `ref` and does not sign
+({{hack-day-shortcuts}}). A paired Radio MUST send `ref` and sign the request,
+with the WAV as the body it hashes ({{signing-a-request}}).
 
 | Parameter | Meaning |
 |---|---|
 | `token` | The shared test token ({{hack-day-shortcuts}}) |
-| `channel` | The Channel the Turn was on |
+| `ref` | The reference of the Channel the Turn was on ({{connecting}}) |
+| `channel` | Not paired only: the Channel name of the Channel the Turn was on |
 | `who` | The Talker's sender id |
 | `spurt` | The Turn's `spurt` |
+| `key`, `ts`, `nonce`, `sig` | Paired only: the signature ({{signing-a-request}}) |
 {: title="/transcribe parameters"}
 
 The body is a WAV of the Turn's audio as captured, at 16 kHz: mono 16-bit, the
 Pre-roll included, at most 62 seconds. With codec 1 it is made from the audio the
 Talker fed its encoder.
 
-The service transcribes it once. If `who` is on `channel`, the service stores the
+The service transcribes it once. If `who` is on the Channel, the service stores the
 Transcript and sends a `transcript` message ({{transcript}}) to every Member on
 the Channel, the Talker included. `name` is the Talker's name at the time; `at`
 is when the Turn ended. Only one Turn happens at a time, so `at` is unique within
 a Channel. The service answers the POST with `{"text":...}`, the words as a JSON
 string.
 
-Without `channel`, `/transcribe` only answers with the words and sends nothing.
+Without `ref` or `channel`, `/transcribe` only answers with the words and sends
+nothing.
 
 | Status | Meaning |
 |---|---|
 | 200 | Transcribed |
-| 401 | Wrong token |
-| 400 | Not a WAV, or bad parameters |
+| 401 | Wrong token; or `bad signature`, `clock` or `replayed` ({{signing-a-request}}) |
+| 400 | Not a WAV, or bad parameters, such as both `ref` and `channel` or a signature parameter missing or malformed |
+| 403 | `not paired` ({{unknown-and-removed-keys}}) |
+| 404 | `No such Channel`: no Channel has this `ref`, or it was deleted. `The Channel is archived`: it is archived. The Radio fetches its Channel list again ({{the-channel-list}}) |
 | 409 | The Channel is Private ({{private}}) |
+| 410 | `removed` ({{unknown-and-removed-keys}}) |
 | 413 | Too long |
 | 502 | Transcription failed |
 {: title="/transcribe answers"}
@@ -575,11 +948,14 @@ the message ignores it ({{control-messages}}).
 A Radio with room to scroll back fetches older Transcripts over HTTP:
 
 ~~~
-GET https://<service host>/transcripts?token=<token>&channel=<channel>
-                                      &before=<at>
+GET https://<service host>/transcripts?token=<token>&ref=<ref>
+                    &before=<at>
+                    &key=<key>&ts=<ts>&nonce=<nonce>&sig=<sig>
 ~~~
 
-The request target is one line; it is folded above to fit the page.
+The request target is one line; it is folded above to fit the page. As for
+`/transcribe`, a paired Radio MUST send `ref` and sign the request, and a Radio
+that is not paired sends `channel=<channel>` in place of `ref` and does not sign.
 
 The service answers `{"list":[...]}`: up to 20 Transcripts that ended before
 `before`, oldest first, each shaped as in the `transcripts` message. An empty list
@@ -588,8 +964,11 @@ means there are no more.
 | Status | Meaning |
 |---|---|
 | 200 | The list |
-| 401 | Wrong token |
-| 400 | Bad parameters |
+| 401 | Wrong token; or `bad signature`, `clock` or `replayed` ({{signing-a-request}}) |
+| 400 | Bad parameters, such as both `ref` and `channel` or a signature parameter missing or malformed |
+| 403 | `not paired` ({{unknown-and-removed-keys}}) |
+| 404 | `No such Channel` or `The Channel is archived`, as for `/transcribe` |
+| 410 | `removed` ({{unknown-and-removed-keys}}) |
 {: title="/transcripts answers"}
 
 ## Keeping Transcripts
@@ -658,6 +1037,38 @@ A full codec 0 Frame is those 8 bytes followed by 640 bytes of audio, 648 bytes
 in all. A decoder MUST reject 7 bytes, 1,501 bytes, and any Frame whose first
 byte is not `01`.
 
+A signed request ({{signing-a-request}}) with the key of test 1 in Section 7.1 of
+{{RFC8032}} (secret key `9d61b19d...7f60`), so that the signature can be
+reproduced:
+
+~~~
+key   = 11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo
+ts    = 1764792000000
+nonce = AAECAwQFBgcICQoLDA0ODw     (bytes 00 01 ... 0f)
+~~~
+
+The signed text, with each line feed shown as a line break and the fourth line
+folded to fit the page:
+
+~~~
+overline-v1
+GET
+/radio/channels
+key=11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo&ts=1764792000000
+  &nonce=AAECAwQFBgcICQoLDA0ODw
+47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU
+~~~
+
+The signature, one string folded to fit the page:
+
+~~~
+sig = w-YQNopQEVxXJKB3DLP3U9W2cR7Ll32t8K_AAQn3HxX4G9cTpc20Tc4K
+      EoBzcZhDcFivNT5S72M35ywTzh8OAA
+~~~
+
+The request is `GET /radio/channels?`, then the fourth line of the signed text,
+then `&sig=` and the signature.
+
 # Versioning
 
 Version N of Overline is the WebSocket subprotocol `overline.v<N>`, with N a
@@ -677,11 +1088,17 @@ Any change to the wire format MUST bump the version: the subprotocol, the
 `version` byte and the `v` in `joined`. Two changes are exceptions:
 
 - **A new control message.** Radios ignore messages they do not know, so adding
-  one does not bump the version (`transcript`, `transcripts` and `private` were
-  added this way).
+  one does not bump the version (`transcript`, `transcripts`, `private` and
+  `channels` were added this way).
 - **A new codec value.** A codec value added by an RFC does not bump the version,
   provided every conforming Radio is required to decode it (codec 1 was added
   this way).
+- **A new endpoint or query parameter.** A new path or query parameter does not
+  bump the version, provided every request a Radio could already send gets the
+  same answer as before and nothing sent on an open connection changes. A Radio
+  that does not know it never uses it, and a service that does not know it
+  refuses it before any upgrade (signed requests, pairing, the Channel list and
+  joining by reference were added this way).
 
 The service MUST accept every version that has shipped, so a Radio that missed an
 update keeps talking. How Radios of different versions share one Channel is for
@@ -695,13 +1112,15 @@ Wire changes go through a numbered RFC in `docs/rfcs/` of the repository, accept
 by both authors (issue #146). Wording fixes, and the client behaviour in
 {{CLIENT-BEHAVIOUR}}, may be changed by either author.
 
-This version folds in two accepted RFCs: RFC 0001 from issue #149, the
-`overline.v1` subprotocol, and RFC 0002 from issue #54, Opus as codec 1.
+This version folds in four accepted RFCs: RFC 0001 from issue #149, the
+`overline.v1` subprotocol; RFC 0002 from issue #54, Opus as codec 1; RFC 0003
+from issue #201, Radio keys and pairing {{OVERLINE-RFC0003}}; and RFC 0004 from
+issue #202, the Channel list and joining by reference {{OVERLINE-RFC0004}}.
 
 # Security Considerations
 
-To be written (issue #157). This version relies on TLS {{RFC8446}} alone and on a
-shared token; see {{hack-day-shortcuts}}.
+To be written (issue #157). This version relies on TLS {{RFC8446}} alone, and on
+a shared token alongside each Radio's own key ({{hack-day-shortcuts}}).
 
 Points already decided:
 
@@ -717,10 +1136,39 @@ Points already decided:
 - **A decoder parses bytes from other Members.** Radios use a maintained Opus
   decoder and drop a Frame it rejects ({{codec-1}}). The service never parses
   audio.
+- **The private key never leaves the Radio** ({{the-key-pair}}). The service
+  holds only public keys, so a copy of its storage lets no one pose as a Radio.
+- **A signed request cannot be replayed** after 5 minutes (`ts`) or within them
+  (`nonce`), and cannot be moved to another request, since the signed text
+  covers the method, path, query and body ({{signing-a-request}}). It does not
+  cover the host: a key is registered with one service only, and the first line,
+  `overline-v1`, keeps a signature from being used for anything but Overline.
+- **The signature is in the URL,** as the token is, so it may be logged. A
+  logged signature is useless after 5 minutes and already used within them.
+- **A Pairing code is not a secret.** Only an Admin signed in to the Portal can
+  use one to add a Radio. The code needs to be hard to mistype, not hard to
+  guess. Registering needs no secret, so the service limits it ({{pairing}}).
+- **A removed key is refused for good** ({{unknown-and-removed-keys}}), so a lost
+  Radio, once removed, cannot come back with its old key. A Radio that has not
+  been removed is still that Radio.
+- **A reference is not a secret.** It grants nothing: while the shared token
+  lasts the token is the gate. The `channels` message carries no data and goes
+  only to the Radio whose list changed.
 
 # Privacy Considerations
 
 To be written (issue #158).
+
+Points already decided:
+
+- **A public key is a stable identifier for a Radio.** It is sent only to the
+  service and shown to no Member: Members still see each other only by name.
+- **At registration** ({{pairing}}) the service learns a public key, a `model`
+  string, the IP address (for the limit, not kept), and the time. A waiting key
+  is forgotten an hour after its last code expired.
+- **The Channel list** ({{the-channel-list}}) tells a Radio only its own Channels
+  and its own name, and only to the holder of its key. A renamed Channel keeps
+  its reference, so only Radios with it on their list learn the new name.
 
 # IANA Considerations
 
@@ -757,7 +1205,8 @@ issue in the authors' repository where the replacement is decided.
 |---|---|---|
 | The service accepts a Radio that offers no subprotocol, as `overline.v1` ({{subprotocol}}) | The `Sec-WebSocket-Protocol` header is required: a Radio without it gets HTTP 400 `No supported Overline version`. This happens once every Radio offers it and the service's `no subprotocol` log has been empty for 7 days | #149 |
 | TLS only; the service can hear audio | End-to-end sealing with XChaCha20-Poly1305 and the Channel key. The header stays readable and becomes the associated data, with the Channel bound in | #156 |
-| Shared test token in the URL | Each Radio signs a challenge with its own key pair | #153 |
+| Shared test token in the URL | Each Radio signs its requests with its own key pair ({{radio-keys}}); only a Member of a Channel may join it | #153 |
+| A Radio may join, and send Transcripts, by Channel name, resolved within the one Account ({{connecting}}) | Joining by reference only ({{OVERLINE-RFC0004}}). The name URL and `channel` go once both R1s and the puck are paired and join by reference, talk.html joins by reference (which waits for browsers to sign in, so this document is not submitted before then), and the service's `joined by name` log has been empty for 7 days; the service then answers them 404. The service logs `joined by name`, with the Member name and the Channel name, for each join by name | #202 |
 | The service hands out sender ids from 1 and reuses them after someone leaves | Ids fixed to each device's key, because the sealing nonce includes the sender | #156 |
 | Kept Transcripts are readable with the shared token, and nothing clears them | Decided access to kept Transcripts, and a way to clear them | #154 |
 | No missed-message replay | The service keeps the last Turn for 24 hours | |
@@ -774,11 +1223,12 @@ RFC ({{changing-this-specification}}).
    spending header bytes on every Frame.
 2. **Joining is in the URL, not a message.** The service has to know the Channel
    before it can hand the connection to the right per-Channel state, so the
-   Channel must be in the URL anyway. Putting the name there too means the
+   Channel must be in the URL anyway. Putting the rest there too means the
    connection is usable as soon as it opens, one round trip sooner.
 3. **A `spurt` field.** Added so receivers can tell Turns apart, and because the
    planned sealing nonce is (sender, spurt, Frame).
-4. **The service assigns sender ids,** until key pairs exist.
+4. **The service assigns sender ids,** until sealing fixes them to a Radio's
+   key.
 5. **Beyond the core turn-taking messages:** `joined`, `member`, the `reason` on
    `end`, `ping` and `pong`, `transcript`, `transcripts` and `private`.
 6. **The version is in the subprotocol.** The handshake says "this is Overline"
@@ -803,6 +1253,11 @@ RFC ({{changing-this-specification}}).
    and, in a long pause, risking the silence rule.
 10. **No codec negotiation.** Every Radio decodes both codecs, so a Talker never
     needs to know what each Member decodes.
+11. **Radio keys, pairing, the Channel list and joining by reference.** Ed25519,
+    a timestamp and nonce rather than a challenge, polling to learn a Radio was
+    added, the `channels` message, the `/ref/<ref>/ws` path, and staying
+    `overline.v1`: the reasons and the alternatives are in {{OVERLINE-RFC0003}}
+    and {{OVERLINE-RFC0004}}.
 
 # Implementation Notes
 {: removeInRFC="true"}

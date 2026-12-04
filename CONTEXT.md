@@ -70,6 +70,10 @@ _Avoid_: tenant, organisation, household, workspace
 The short code a Radio that hasn't been added shows, as six characters and as a QR code, so an Admin can add it in the Portal. It proves the Radio's own key and lasts ten minutes.
 _Avoid_: activation code, PIN, invite
 
+**Radio key**:
+The key pair a Radio makes for itself and signs its requests with. The private half never leaves the Radio; the Channel service knows the Radio by the public half. A removed Radio makes a new one.
+_Avoid_: device key, credential, identity
+
 **Admin**:
 A person who signs in to the Portal and manages an Account. For now a few named people manage the one Account.
 _Avoid_: user, operator, superuser
