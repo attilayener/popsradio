@@ -1,12 +1,11 @@
 // An Admin changes a paired Radio's Channels, renames it, or removes it (#280): the
 // routes, over the real Account register (on Node's SQLite) and its record of changes.
 //
-// TEMPORARY(#206, #207): the Radio records are a stand-in store for #206's, and the
-// Radio's connections stand-ins that note what they were asked: `changed` for #207's
-// changed() (which sends {"t":"channels"} to each Radio whose list it altered), and
-// `close` for closing a removed Radio on every Channel. When both land, these run over
-// theirs, and the list's ETag, the `channels` message on a real connection, the 410 and
-// the closed connection are checked end to end.
+// The Radio records are a stand-in store (TEMPORARY(#206)), and the Radio's connections
+// stand-ins that note what they were asked: `changed` as #207's changed() (each Radio
+// whose record the change altered is told), `close`, and `on`. The list's ETag, the
+// `channels` message on a real connection, the 410 and the closed connection are in
+// radio-admin-world.test.mjs, over #207's real list, joins and changed().
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import "./fake-channel.mjs"; // lets Node load the service's .ts files

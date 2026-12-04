@@ -193,10 +193,11 @@ A Change is `{"at", "admin", "action", "ref", "name"}`, and sometimes `from` or 
 
 - `at`: when, as an ISO time (`2026-12-05T01:02:03.456Z`)
 - `admin`: who. The email from Access's token; `service:<client id>` for an Access service token, which has no email; or `local` for `/admin/channels`
-- `action`: `created`, `renamed`, `reordered`, `archived`, `brought back` or `deleted`
+- `action`: `created`, `renamed`, `reordered`, `archived`, `brought back` or `deleted`; for a Radio (#280), `paired`, `channels changed`, `renamed` or `removed`
 - `ref` and `name`: the Channel, by its reference and its name after the change (on `deleted`, its name when it was deleted)
 - `from`: on `renamed` only, its name before
 - `order`: on `reordered` only, every Channel's name in the new order. A reorder is one entry about every Channel, so its `ref` and `name` are `null`
+- `radio`: `true` on an entry about a Radio. Its `ref` and `name` are then the Radio's, and on `paired` and `channels changed` its `order` is the Radio's Channels' names in its order (empty when it's on none)
 
 **`/admin/channels` is for local checks.** It answers only when the `ADMIN_PLACEHOLDER` var is `on`, and then only with the test token as `?token=`. Otherwise it answers 404 for everything, as if it weren't there. `wrangler.jsonc` never sets the var, so a deploy has it off. Set it for `wrangler dev` only, with `--var ADMIN_PLACEHOLDER:on` (CI does) or a line in `.dev.vars`. Under `wrangler dev`, the request's host is the deployed domain, so the service can't use the host to tell this laptop from production.
 
@@ -230,6 +231,30 @@ curl -X DELETE 'http://127.0.0.1:8787/admin/radios/<key>?token=<token>'
 ```
 
 The smoke checks pair their scripted Radio this way, but sign every request properly (`test/radio-signing.mjs`), so they hold once #206's check replaces the stand-in: only the `pairAs` step changes, to pair through `/radio/pair` and the Portal's claim.
+
+## An Admin's changes to a paired Radio, and a Channel's Members (#280)
+
+In `src/radios.ts`, behind the same Access check as the Channels (and under `/admin`, local only, by the same rule). A Radio is named by its own reference, never its key, and answered as `{"ref", "name", "model", "channels"}`, `channels` being its Channels' references in the order it uses them: its wheel, starting on the first.
+
+| Request | Does |
+|---|---|
+| `GET /portal/api/radios` | `{"list": [Radio, …]}`: every paired Radio, by name. Removed ones are left out |
+| `PATCH /portal/api/radios/<ref>` `{"channels": [ref, …]}` | Its Channels, in order. Each must be one of the Account's, once; an archived one only if it's on it already. `[]` leaves it paired with none, so it shows its pairing screen |
+| `PATCH /portal/api/radios/<ref>` `{"name"}` | Renames it: a Member name, 1 to 32 characters with no control characters, which no other Radio in the Account has (409). It joins by that name next |
+| `DELETE /portal/api/radios/<ref>` | 204. Removed for good: its key is answered 410 `removed` from then on (RFC 0003), and its connections are closed on every Channel in use, with the reason `removed` |
+| `GET /portal/api/channels/<ref>/members` | `{"list": [{"ref", "name", "model", "on"}, …]}`: the paired Radios with this Channel on their wheel, by name; `on` if it's on the Channel now |
+| `PUT /portal/api/channels/<ref>/members/<radio ref>` | Adds the Radio: the Channel goes last on its wheel. Answered with the Radio |
+| `DELETE /portal/api/channels/<ref>/members/<radio ref>` | Takes it off its wheel, the rest in order. Answered with the Radio |
+
+Adding a Member is the same change as `PATCH` with `channels`. A new wheel or name changes the Radio's Channel list, so through `changed()` it hears `{"t":"channels"}` and fetches it again. 400 for a bad body or Channels, 404 for no such Radio or Channel, 409 for a taken name. Each change writes one entry in the record of changes; a refused one, or one that changes nothing, writes none and tells no Radio.
+
+**Until #206 lands** (`TEMPORARY(#206)`): the Account's Radios are `radioStore` in `src/account.ts`, which is empty, so on the deployed service and under `wrangler dev` the list is `[]` and every change is 404. The stand-in Radios made by key above live in the Worker, not the Account, so these routes don't see them. The unit tests (`test/radios.test.mjs`, `test/radio-admin-world.test.mjs`) run the routes over the real Account and Channel objects, #207's list, joins by reference and `changed()`, with a stand-in store over the same records as the pairing stand-in. When #206 lands, `radioStore` is its store (by reference and by name, `save`, and the paired Radios), and the smoke checks pair a scripted Radio, change its Channels, rename it and remove it end to end.
+
+```
+curl 'http://127.0.0.1:8787/admin/radios?token=<token>'
+curl -X PATCH -d '{"channels":["<ref>","<ref>"]}' 'http://127.0.0.1:8787/admin/radios/<radio ref>?token=<token>'
+curl 'http://127.0.0.1:8787/admin/channels/<ref>/members?token=<token>'
+```
 
 ## Checked by hand with websocat (29 November 2026)
 
