@@ -27,13 +27,28 @@ The case comes two ways, and other shapes we looked at:
 
 ## Where it's at
 
-This is a family project. The design is decided, in [Design Decisions](docs/Design%20Decisions.md). The radio itself isn't built yet. Stage 1a is done: the two R1s are ready, and the Zello fallback works. Stage 1b is done too: the channel service is live at `pops-api.chrisbarlow.nz`, and our app on both R1s already takes turns through it, with no audio yet. Stage 1c is the 4 December [hack day](docs/Hack%20Day%20Action%20Plan.md): real audio, so the two R1s actually talk through our own app.
+This is a family project. The design is decided, in [Design Decisions](docs/Design%20Decisions.md). The radio itself isn't built yet, but its service, its protocol and three stand-in Radios are, and they talk to each other.
+
+**What works today:**
+
+- **Hold to talk between Radios** on a shared Channel, one Talker at a time, with the chirp, busy tone and roger beep. A Radio today is a reflashed Rabbit R1 running our app, a browser on [talk.html](https://popsradio.chrisbarlow.nz/talk.html), or an ESP32 puck with a round touch screen.
+- **The Channel service** is live at `pops-api.chrisbarlow.nz`.
+- **Transcripts.** Each Turn's words appear on every Radio on the Channel, and a Radio coming on gets the last 20. Any Member can turn the Channel Private, which stops them.
+- **[Overline](docs/protocol.md),** the protocol every Radio speaks, is written up as an Internet-Draft, and changes to it go through [RFCs](docs/rfcs/README.md).
+
+**Not as designed yet:**
+
+- **Sign-in.** Every Radio uses one shared test token, so we can't let other people on yet. Pairing a Radio to a family's Account comes next.
+- **Encryption.** The design seals messages on the radio so the server can't open them. Today they are protected on the way to the service and no further, and the service reads each Turn to write its Transcript unless the Channel is Private.
+- **Audio.** Radios send uncompressed audio unless switched to Opus, which is new.
+
+What happened when is in the [changelog](CHANGELOG.md). Each day's changes, with pictures, are in the [changes view](https://popsradio.chrisbarlow.nz/tools/changes.html).
 
 | Stage | What | Status |
 | --- | --- | --- |
 | 1a | Get two Rabbit R1s ready: reflashed, rooted, the side button as push-to-talk, and Zello as a fallback. Plus the protocol spec v0.1 draft | Done, 28 November |
 | 1b | Before the hack day: the channel service built, deployed and checked, and our app on both R1s, talking R1 to R1 through it (side button included, no audio yet) | Done, 29 November |
-| 1c | [Hack day](docs/Hack%20Day%20Action%20Plan.md), 4 December: real audio. Capture, playback and sounds in our app, a dry run on the phone hotspot, and the delay measured. Zello is the fallback demo | 4 December |
+| 1c | [Hack day](docs/Hack%20Day%20Action%20Plan.md): real audio. Capture, playback and sounds in our app, so the two R1s talk through it | Done, 4 December. The delay is still to be measured |
 | 2a | Build the radio from modules: three knobs, a 2.4 inch screen, FM and the mesh radio, about NZ$61 in parts | Next |
 | 2b | Put it on one custom board that opens up for plug-in cards: 10 boards, then 100 base kits at about NZ$44 each to make | After 2a |
 | 3 | A family app for iOS and Android, to talk to Pop's radio from a phone | Later |
@@ -78,15 +93,17 @@ It is not an emergency alarm. In an emergency, call 111.
 
 | Folder | What's in it |
 | --- | --- |
-| The top level | The site (`index.html`, `tinker.html`, `build.html`, `site.css`), this README and the licences. The site files stay here so GitHub Pages can serve them |
+| The top level | The site (`index.html`, `tinker.html`, `build.html`, `site.css`), the browser Radio (`talk.html` and the `talk-*` files), this README, the changelog and the licences. The site files stay here so GitHub Pages can serve them |
 | [`docs/`](docs) | The design: decisions, the platform brief, the service design, the hardware research and the hack day plan |
 | [`reports/`](reports) | Research reports, each answering one question |
 | [`research_notes/`](research_notes) | The working notes behind two of the reports |
 | [`prompts/`](prompts) | The prompts used to make the pictures |
 | [`images/`](images) | The pictures and drawings |
 | [`models/`](models) | 3D models of the radio: the Blender file and an STL export |
-| [`service/`](service) | The channel service: a Cloudflare Worker with one Durable Object per channel, live at `pops-api.chrisbarlow.nz`. It implements protocol v0.1 and passes its 37 checks |
-| [`android/`](android) | The R1 app: the radio screen (state word, side button and on-screen talk button) and a two-button home screen, talking protocol v0.1 to the channel service. Kotlin, no Android Studio needed |
+| [`service/`](service) | The Channel service: a Cloudflare Worker with one Durable Object per Channel, live at `pops-api.chrisbarlow.nz`. It implements Overline and makes the Transcripts |
+| [`android/`](android) | The R1 app: the radio screen (state word, side button and on-screen talk button, Transcripts and the Private chip) and a two-button home screen. Kotlin, no Android Studio needed |
+| [`core/`](core) | The plain C that an ESP32 Radio shares with any other C build: Frames, turn-taking, the playout buffer and the Radio sounds. It needs no hardware to test |
+| [`firmware/`](firmware) | The ESP32 puck: a Radio on a Waveshare ESP32-S3 board with a round touch screen |
 | [`tools/`](tools) | Scripts for the build. `tools/r1/` backs up, unlocks, reflashes and roots the R1s, remaps the side button, installs our app, and shows progress live |
 
 | File | What it is |
@@ -102,7 +119,8 @@ It is not an emergency alarm. In an emergency, call 111.
 | [R1 Zello Smoke Test](docs/R1%20Zello%20Smoke%20Test.md) | The hack-day fallback (not our app), and it works: both R1s talk over Wi-Fi through Zello, with the side button as the talk button, about 0.5 s delay |
 | [Overline](docs/protocol.md) | The protocol spec, as an Internet-Draft in kramdown-rfc: the WebSocket messages and the audio frame shared by R1s, ESP32 radios and phones |
 | [Client behaviour](docs/client-behaviour.md) | What every Radio shows and plays: states, sounds, colours, Transcripts and the Private chip. Not part of the wire spec |
-| [Hack Day Action Plan](docs/Hack%20Day%20Action%20Plan.md) | Getting the two R1s talking at the 4 December hack day: what to do beforehand, and how to spend the day |
+| [Hack Day Action Plan](docs/Hack%20Day%20Action%20Plan.md) | The plan for getting the two R1s talking at the 4 December hack day: what to do beforehand, and how to spend the day |
+| [Changelog](CHANGELOG.md) | What the project could do, and when: one entry for each day something changed |
 | [Walkie talkie without central relay](reports/Walkie%20talkie%20without%20central%20relay.md) | Research on running without a central relay, and the recommendation adopted |
 | [NZ addressable market and opportunities](reports/NZ%20addressable%20market%20and%20opportunities.md) | Research on the size of the New Zealand market, for families and for rest homes, hospitals and other organisations, by category and region |
 | [Similar products and competitors](reports/Similar%20products%20and%20competitors.md) | Research on products like Pop's Radio around the world, what they cost, and what that means for the plan |
