@@ -18,11 +18,18 @@ export PUCK_PORT ESPPORT="$PUCK_PORT"
 if [ "$1" = log ]; then
     set -- python3 -c '
 import os, sys, time, serial
-s = serial.Serial(os.environ["PUCK_PORT"], 115200, timeout=0.5)
 end = time.time() + float(sys.argv[1])
+s = None
 while time.time() < end:
-    try: sys.stdout.write(s.read(4096).decode("utf-8", "replace")); sys.stdout.flush()
-    except serial.SerialException: time.sleep(0.2)  # the puck resetting
+    try:
+        # A reset or a pulled cable takes the port away, and the old handle never reads again:
+        # open it afresh once it is back.
+        s = s or serial.Serial(os.environ["PUCK_PORT"], 115200, timeout=0.5)
+        sys.stdout.write(s.read(4096).decode("utf-8", "replace")); sys.stdout.flush()
+    except (serial.SerialException, OSError):
+        if s: s.close()
+        s = None
+        time.sleep(0.5)
 ' "${2:-15}"
 fi
 
