@@ -304,8 +304,9 @@ static void ctl_row(lv_obj_t *screen, control which, lv_align_t align, int y) {
         lv_obj_set_style_shadow_width(button, 0, 0);
         lv_obj_set_style_radius(button, LV_RADIUS_CIRCLE, 0);
         void *step = (void *)&CTL_STEPS[which * 2 + (i == 2)];
+        /* Taps only. Holding a button used to repeat, and a thumb resting on minus took the
+         * speaker to silent in two seconds. */
         lv_obj_add_event_cb(button, on_ctl, LV_EVENT_SHORT_CLICKED, step);
-        lv_obj_add_event_cb(button, on_ctl, LV_EVENT_LONG_PRESSED_REPEAT, step);
         lv_obj_t *sign = lv_label_create(button);
         lv_obj_set_style_text_font(sign, &lv_font_montserrat_20, 0);
         lv_label_set_text_static(sign, i == 2 ? LV_SYMBOL_PLUS : LV_SYMBOL_MINUS);

@@ -34,6 +34,15 @@ static pr_playout s_playout;
 
 static atomic_int s_volume = CONFIG_PR_SPEAKER_VOLUME, s_mic_gain = CONFIG_PR_MIC_GAIN_DB;
 
+static int clamp(int v, int lo, int hi) {
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+/* The lowest the buttons go. Under these the puck is as good as silent or deaf, and nobody can
+ * tell why: volume 40 was already too quiet to hear on the puck's speaker. */
+#define VOLUME_MIN 50
+#define MIC_GAIN_MIN 18
+
 static void levels_load(void) {
     static bool loaded;
     if (loaded) return;
@@ -41,8 +50,9 @@ static void levels_load(void) {
     nvs_handle_t nvs;
     if (nvs_open("radio", NVS_READONLY, &nvs) != ESP_OK) return; /* nothing kept yet */
     int32_t v;
-    if (nvs_get_i32(nvs, "volume", &v) == ESP_OK) atomic_store(&s_volume, (int)v);
-    if (nvs_get_i32(nvs, "mic_gain", &v) == ESP_OK) atomic_store(&s_mic_gain, (int)v);
+    /* Clamped, so a value kept before there was a floor can't leave the puck silent. */
+    if (nvs_get_i32(nvs, "volume", &v) == ESP_OK) atomic_store(&s_volume, clamp((int)v, VOLUME_MIN, 100));
+    if (nvs_get_i32(nvs, "mic_gain", &v) == ESP_OK) atomic_store(&s_mic_gain, clamp((int)v, MIC_GAIN_MIN, 37));
     nvs_close(nvs);
 }
 
@@ -52,10 +62,6 @@ static void level_keep(const char *key, int value) {
     nvs_set_i32(nvs, key, value);
     nvs_commit(nvs);
     nvs_close(nvs);
-}
-
-static int clamp(int v, int lo, int hi) {
-    return v < lo ? lo : v > hi ? hi : v;
 }
 
 int audio_volume(void) {
@@ -69,7 +75,7 @@ int audio_mic_gain(void) {
 }
 
 void audio_set_volume(int volume) {
-    volume = clamp(volume, 0, 100);
+    volume = clamp(volume, VOLUME_MIN, 100);
     atomic_store(&s_volume, volume);
     if (s_speaker) esp_codec_dev_set_out_vol(s_speaker, volume);
     level_keep("volume", volume);
@@ -77,7 +83,7 @@ void audio_set_volume(int volume) {
 }
 
 void audio_set_mic_gain(int db) {
-    db = clamp(db, 0, 37);
+    db = clamp(db, MIC_GAIN_MIN, 37);
     atomic_store(&s_mic_gain, db);
     if (s_mic) esp_codec_dev_set_in_gain(s_mic, db);
     level_keep("mic_gain", db);
@@ -245,7 +251,7 @@ static void selftest(void) {
     int bytes = (int)(s_sounds[PR_SOUND_CHIRP].samples * sizeof(int16_t));
     int err = esp_codec_dev_write(s_speaker, (void *)s_sounds[PR_SOUND_CHIRP].pcm, bytes);
     ESP_LOGI(TAG, "selftest speaker: chirp, %d bytes at volume %d, the codec answered %d (0 is accepted)", bytes,
-             CONFIG_PR_SPEAKER_VOLUME, err);
+             audio_volume(), err);
     if (!s_mic) return;
     mic_level(20, &peak, &loudest);
     ESP_LOGI(TAG, "selftest loopback: while the chirp played the microphone's loudest 20 ms was rms %d, peak %d", loudest, peak);
