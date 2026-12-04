@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en-NZ">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pop's Radio: Portal</title>
+<meta name="description" content="The Portal: where an Admin manages the Account's Channels.">
+<meta name="robots" content="noindex">
+<link rel="icon" type="image/svg+xml" href="/images/favicon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Fraunces:ital,opsz,wght@0,9..144,600;0,9..144,800;1,9..144,600&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
+<!-- The Portal (#205), behind Cloudflare Access on /portal. It uses the admin API at
+     /portal/api/channels, at this origin, behind the same sign-in.
+     ?v=: bump when portal.css or the scripts change (GitHub Pages caches 10 min). -->
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/portal/portal.css?v=205">
+<script type="module" src="/portal/page.js?v=205"></script>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="mark" href="/"><svg viewBox="0 0 64 64" aria-hidden="true"><g class="cap"><path d="M13 44V20a4 4 0 0 1 4-4h30a4 4 0 0 1 4 4v24z" fill="#ea6a1f"/><path d="M13 36h38v8H13z" fill="#b84d10"/></g><rect x="4" y="42" width="56" height="14" rx="2" fill="#1d1d1d"/></svg>Pop's Radio</a>
+    <span class="tag">Portal</span>
+  </div>
+</header>
+
+<main class="wrap portal">
+  <h1>Channels</h1>
+  <p class="muted">The Account's Channels, in order. Each one's link opens talk.html on that Channel; it grants nothing.</p>
+
+  <form id="add" class="add" novalidate>
+    <label for="new-name">New Channel name</label>
+    <div class="row">
+      <input id="new-name" name="name" maxlength="32" autocomplete="off" spellcheck="false" pattern="[a-z0-9\-]{1,32}" required>
+      <button class="btn primary" type="submit">Add Channel</button>
+    </div>
+    <p class="small muted">1 to 32 of a-z, 0-9 and -.</p>
+  </form>
+
+  <p id="status" class="status" role="status" aria-live="polite" hidden></p>
+
+  <ol id="live" class="channels" aria-label="Channels"></ol>
+  <p id="none" class="muted" hidden>No Channels yet. Add one above.</p>
+
+  <div id="archived-part" hidden>
+    <h2>Archived</h2>
+    <p class="muted">An archived Channel is off every Radio and keeps its Transcripts. Bring it back, or delete it for good.</p>
+    <ol id="archived" class="channels" aria-label="Archived Channels"></ol>
+  </div>
+</main>
+
+<dialog id="confirm" aria-labelledby="confirm-text">
+  <form method="dialog">
+    <p id="confirm-text"></p>
+    <div class="row">
+      <button class="btn" value="cancel" autofocus>Keep it</button>
+      <button class="btn danger" value="delete">Delete</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

@@ -1,0 +1,39 @@
+/* The Portal (#205): site.css's colours, fonts and buttons, laid out for managing Channels. */
+.portal { max-width: 46rem; padding-top: 36px; padding-bottom: 72px; }
+.portal h1 { font-size: clamp(2rem, 5vw, 3rem); }
+.portal h2 { font-size: 1.5rem; margin-top: 40px; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+
+.add { margin: 24px 0 8px; }
+.add label { display: block; font-weight: 700; margin-bottom: 6px; }
+.add p { margin: 6px 0 0; }
+input {
+  font: 600 1rem "IBM Plex Mono", monospace; color: var(--ink); background: var(--panel);
+  border: 1.5px solid var(--line); border-radius: 12px; padding: 10px 14px; min-height: 48px; flex: 1; min-width: 10rem;
+}
+input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+
+.btn { min-height: 44px; padding: 8px 18px; }
+.btn.small { font-size: 0.85rem; padding: 6px 14px; min-height: 40px; }
+.btn.danger { background: var(--bad); border-color: var(--bad); color: var(--bg); }
+.btn:disabled { opacity: 0.45; cursor: default; }
+.btn.icon-only { padding: 6px 0; width: 40px; justify-content: center; }
+
+.status { padding: 10px 14px; border-radius: 12px; border: 1.5px solid var(--good); margin: 16px 0; }
+.status.error { border-color: var(--bad); color: var(--bad); font-weight: 700; }
+
+.channels { list-style: none; padding: 0; margin: 20px 0 0; display: grid; gap: 12px; }
+.channels li { background: var(--panel); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 14px 18px; display: grid; gap: 8px; }
+.channels .head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.channels .name { font: 600 1.25rem "IBM Plex Mono", monospace; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.channels .pos { font: 600 0.85rem "IBM Plex Mono", monospace; color: var(--muted); min-width: 1.6em; }
+.channels .link { font: 500 0.85rem "IBM Plex Mono", monospace; overflow-wrap: anywhere; }
+.channels .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.channels .rename { display: flex; gap: 8px; flex-wrap: wrap; flex: 1; }
+#archived li { border-style: dashed; }
+#archived .name { color: var(--muted); }
+
+dialog { background: var(--panel); color: var(--ink); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 22px; max-width: 28rem; }
+dialog::backdrop { background: rgb(0 0 0 / 0.5); }
+dialog p { font-weight: 700; }
+dialog .row { justify-content: flex-end; }
