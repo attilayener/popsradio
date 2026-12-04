@@ -60,6 +60,8 @@ class ChannelClient(
     private var running = false
     private var backoffMs = 1_000L
     private var you = 0
+    /** What the 101 said about the subprotocol (#151), checked against `joined`'s `v`. */
+    private var agreed: Subprotocol.Answer = Subprotocol.check(null)
 
     private var framesSent = 0 // in this Turn, for the log
 
@@ -144,7 +146,9 @@ class ChannelClient(
         Log.i(TAG, "Connecting to #$channel as $name")
         events.onConnecting()
         val url = "$baseUrl/channel/$channel/ws?token=${enc(token)}&name=${enc(name)}"
-        socket = http.newWebSocket(Request.Builder().url(url).build(), Listener())
+        // RFC 0001: offer overline.v1. OkHttp sends the header but doesn't check the answer, so onOpen does.
+        val request = Request.Builder().url(url).header(Subprotocol.HEADER, Subprotocol.OFFER).build()
+        socket = http.newWebSocket(request, Listener())
     }
 
     private fun scheduleReconnect(why: String) {
@@ -181,7 +185,16 @@ class ChannelClient(
     private inner class Listener : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) = main.post {
             if (webSocket !== socket) return@post
-            backoffMs = 1_000L
+            val answer = Subprotocol.check(response.header(Subprotocol.HEADER))
+            if (answer is Subprotocol.Answer.Fail) {
+                // Fail the connection (RFC 6455 4.1, protocol.md "When they disagree"): not connected.
+                Log.w(TAG, "Subprotocol: ${answer.why}; failing the connection")
+                webSocket.cancel()
+                scheduleReconnect("bad subprotocol")
+                return@post
+            }
+            agreed = answer
+            Log.i(TAG, "Subprotocol: offered ${Subprotocol.OFFER}, the service answered ${response.header(Subprotocol.HEADER) ?: "nothing"}")
             main.removeCallbacks(ping)
             main.postDelayed(ping, PING_MS)
         }.let { }
@@ -228,8 +241,17 @@ class ChannelClient(
         when (m.optString("t")) {
             "pong" -> main.removeCallbacks(pongMissed)
             "joined" -> {
+                val v = if (m.has("v")) m.optInt("v") else null
+                Subprotocol.checkJoined(agreed, v)?.let { why ->
+                    // A service fault, not something to work round (protocol.md "When they disagree").
+                    Log.w(TAG, "Protocol error: $why; closing with ${Subprotocol.PROTOCOL_ERROR}")
+                    socket?.close(Subprotocol.PROTOCOL_ERROR, "version mismatch")
+                    scheduleReconnect("protocol error")
+                    return
+                }
+                backoffMs = 1_000L // only a good join resets the backoff, so a faulty service isn't hammered
                 you = m.optInt("you")
-                Log.i(TAG, "Joined #$channel as id $you")
+                Log.i(TAG, "Joined #$channel as id $you, Overline v$v")
                 turn.you = you
                 val members = mutableMapOf<Int, String>()
                 val arr = m.optJSONArray("members")
