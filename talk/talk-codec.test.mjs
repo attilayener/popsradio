@@ -1,6 +1,6 @@
 // Codec 1 (Opus) on the browser Radio, at its pure seams (#56; docs/protocol.md "Codecs").
 // The real WebCodecs encoder and decoder are swapped for fakes here.
-// Run: node --test talk-codec.test.mjs
+// Run: node --test talk/talk-codec.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chooseSendCodec, toPcm16, Receiver, codecSource } from "./talk-codec.js";

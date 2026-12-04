@@ -1,4 +1,4 @@
-// Tests for the browser Radio's Transcripts (talk-transcript.js). Run: node --test talk-transcript.test.mjs
+// Tests for the browser Radio's Transcripts (talk-transcript.js). Run: node --test talk/talk-transcript.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { wav, turnWav, transcribeUrl, sendTurn, MAX_TURN_FRAMES } from "./talk-transcript.js";

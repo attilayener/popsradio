@@ -219,7 +219,7 @@ curl -X POST --data-binary @turn.wav -H 'Content-Type: audio/wav' "http://127.0.
 - **Other answers:** 400 if the body isn't a WAV or a parameter is bad, 409 while the Channel is Private (below), 413 over 60 s of audio, 405 for anything but POST and OPTIONS, and 502 if Whisper fails.
 - **CORS** allows `https://popsradio.chrisbarlow.nz`, and `localhost` or `127.0.0.1` on any port for testing.
 - **Workers AI runs on Cloudflare even under `wrangler dev`,** so a local check makes real, small calls on the account. The binding is `"ai"` in `wrangler.jsonc`.
-- **The contract** is checked by `talk-transcribe.test.mjs` at the repo root: `BASE=http://127.0.0.1:8787 node --test talk-transcribe.test.mjs`. Add `WAV=<file>` for one real Whisper call.
+- **The contract** is checked by `talk/talk-transcribe.test.mjs`: from the repo root, `BASE=http://127.0.0.1:8787 node --test talk/talk-transcribe.test.mjs`. Add `WAV=<file>` for one real Whisper call.
 
 ### No speech, no Transcript (#164)
 

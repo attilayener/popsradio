@@ -1,4 +1,4 @@
-// The note under the state word when a Turn ends. Run: node --test talk-end-note.test.mjs
+// The note under the state word when a Turn ends. Run: node --test talk/talk-end-note.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { endNote } from "./talk-radio.js";

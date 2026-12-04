@@ -96,7 +96,7 @@ It is not an emergency alarm. In an emergency, call 111.
 
 | Folder | What's in it |
 | --- | --- |
-| The top level | The site (`index.html`, `tinker.html`, `build.html`, `site.css`), the browser Radio (`talk.html` and the `talk-*` files), this README, the changelog and the licences. The site files stay here so GitHub Pages can serve them |
+| The top level | The site (`index.html`, `tinker.html`, `build.html`, `site.css`), the browser Radio's page (`talk.html`, whose files are in [`talk/`](talk)), this README, the changelog and the licences. The site files stay here so GitHub Pages can serve them |
 | [`docs/`](docs) | The design: decisions, the platform brief, the service design, the hardware research and the hack day plan |
 | [`reports/`](reports) | Research reports, each answering one question |
 | [`research_notes/`](research_notes) | The working notes behind two of the reports |

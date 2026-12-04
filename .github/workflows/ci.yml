@@ -76,7 +76,7 @@ jobs:
       # talk.html's tests (#137) use the same local service, and read the token from service/.dev.vars.
       - name: Web tests (talk.html and the Portal)
         working-directory: .
-        run: node --test talk*.test.mjs portal/*.test.mjs
+        run: node --test talk/*.test.mjs portal/*.test.mjs
 
       - name: wrangler dev log
         if: always()

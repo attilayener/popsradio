@@ -1,4 +1,4 @@
-// Tests for the browser Radio's pure modules (talk.html). Run: node --test talk.test.mjs
+// Tests for the browser Radio's pure modules (talk.html). Run: node --test talk/talk.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { writeFrame, readFrame, channelUrl, backoffMs, PCM_BYTES, FRAME_BYTES } from "./talk-wire.js";

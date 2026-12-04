@@ -1,7 +1,7 @@
 // The /transcribe HTTP contract (seam 2 of spec #61), as talk.html uses it.
 // Needs the Channel service running (cd service && npx wrangler dev):
-//   BASE=http://127.0.0.1:8787 node --test talk-transcribe.test.mjs
-//   WAV=turn.wav BASE=… node --test talk-transcribe.test.mjs   # also one real Whisper call
+//   BASE=http://127.0.0.1:8787 node --test talk/talk-transcribe.test.mjs
+//   WAV=turn.wav BASE=… node --test talk/talk-transcribe.test.mjs   # also one real Whisper call
 // The token comes from $TOKEN, or TEST_TOKEN in service/.dev.vars.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -11,7 +11,7 @@ import { wav, transcribeUrl } from "./talk-transcript.js";
 const BASE = process.env.BASE ?? "http://127.0.0.1:8787";
 const TOKEN =
   process.env.TOKEN ??
-  readFileSync(new URL("./service/.dev.vars", import.meta.url), "utf8").match(/^TEST_TOKEN=(.*)$/m)?.[1];
+  readFileSync(new URL("../service/.dev.vars", import.meta.url), "utf8").match(/^TEST_TOKEN=(.*)$/m)?.[1];
 const reachable = await fetch(BASE).then(() => true, () => false);
 const skip = !reachable && `no service at ${BASE}`;
 const SITE = "https://popsradio.chrisbarlow.nz";
