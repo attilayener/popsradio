@@ -172,7 +172,7 @@ test("My Channels: a plain Person's role, Channels in the Account's order, and R
   assert.deepEqual(r.body.channels, [{ ref: s.kitchen.ref, name: "kitchen" }, { ref: s.hall.ref, name: "hall" }]);
   assert.deepEqual(r.body.radios.map((x) => [x.ref, x.name, x.channels.map((c) => c.name)]), [
     [s.patsR1.ref, "Pat's R1", ["kitchen", "hall"]],
-    [s.patsPhone.ref, "Pat's phone", ["hall"]],
+    [s.patsPhone.ref, "Pat's phone", ["kitchen", "hall"]], // linked, it follows Pat's Channels (#340)
   ]);
   for (const x of r.body.radios) assert.equal(x.key, undefined, "never a key");
 

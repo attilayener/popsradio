@@ -47,7 +47,8 @@ export type Resolved = { object: string; ref: string } | "unknown" | "archived";
  * role, and a Person leaving the Account (#337); an Admin adding or removing a Radio (#206),
  * and renaming one or changing its Channels (#280); an Owner or Admin adding a Person, and an
  * Invite made, sent, revoked or used (#338); an Owner or Admin removing a Person, and a
- * Person signing one of their Radios out (#339).
+ * Person signing one of their Radios out (#339); an Owner or Admin linking a Radio to a
+ * Person or unlinking it, and setting a Person's Channels (#340).
  */
 export type Action =
   | "created"
@@ -61,6 +62,7 @@ export type Action =
   | "role changed"
   | "left"
   | "removed"
+  | "changed Person Channels"
   | RadioAction
   | InviteAction;
 
@@ -101,6 +103,11 @@ export interface PersonEntry {
  * `removed` (#339) has `name` the Person an Owner or Admin removed and `role` the role
  * they had. A Radio linked to a Person names them in `person`: `removed Radio` when it
  * went with its Person (removed, or left), and `signed out Radio`, by the Person.
+ *
+ * `linked Radio` (#340) names the Person in `person`, and has `order` the names of the
+ * Channels the Person was given with it (empty for none); `unlinked Radio` names the
+ * Person it followed. `changed Person Channels` has `ref` null, `name` the Person, and
+ * `order` the names of their Channels now, in the Account's order.
  */
 export interface ChangeEntry {
   at: string; // ISO time
@@ -119,6 +126,14 @@ export type Change = ChannelEntry | "taken" | "unknown" | "not archived" | "bad 
 
 /** Why a change to a Person was refused (#337): not in the Account, or the Account's last Owner. */
 export type PersonRefusal = "no person" | "last owner";
+
+/**
+ * Linking a Radio to a Person was refused (#340) because it would give them Channels
+ * they don't have: these, for an Admin to confirm.
+ */
+export interface LinkExtra {
+  extra: { ref: string; name: string }[];
+}
 
 /** A Person's own view of the Account (#339, "My Channels"): their role, their Channels in use, and their Radios. */
 export interface Mine {
@@ -448,6 +463,57 @@ export class Account extends DurableObject<Env> {
     this.sql.exec("DELETE FROM person_channels WHERE who = ?", who);
     this.record(by, by === who ? "left" : "removed", by === who ? { name: who } : { name: who, role: was });
     return { radios: this.radios.removeOf(who, by) };
+  }
+
+  /**
+   * Links the paired Radio `ref` to `who` (#340), for `by`: it follows their Channels from
+   * now on. Its Channels the Person (with no role) doesn't have are refused as `extra`,
+   * unless `confirm`; confirmed, the Person is given them, in the same step as the link and
+   * its one entry. Linking it to the Person it follows already changes nothing.
+   */
+  linkRadio(ref: string, who: string, confirm: boolean, by: string): RadioEntry | LinkExtra | "unknown" | "no person" {
+    who = who.toLowerCase();
+    const has = this.radios.channelsOf(ref);
+    if (has === "unknown") return has;
+    const role = this.roleOf(who);
+    if (role === null) return "no person";
+    if (this.radios.personOf(ref) === who) return this.radios.of(who).find((r) => r.ref === ref)!;
+    const theirs = new Set(this.channelsOf(who));
+    const extra = role === "none" ? has.filter((c) => !theirs.has(c)).map((c) => ({ ref: c, name: this.byRef(c)!.name })) : [];
+    if (extra.length > 0 && !confirm) return { extra };
+    for (const c of extra) this.sql.exec("INSERT OR IGNORE INTO person_channels (who, ref) VALUES (?, ?)", who, c.ref);
+    return this.radios.link(ref, who, by, extra.map((c) => c.name)) as RadioEntry;
+  }
+
+  /** Unlinks the paired Radio `ref` from its Person (#340): it keeps the Channels it has. */
+  unlinkRadio(ref: string, by: string): RadioEntry | "unknown" | "not linked" {
+    return this.radios.unlink(ref, by);
+  }
+
+  /** Whether the paired Radio `ref` follows a Person's Channels (#340), and whose. */
+  radioPerson(ref: string): string | null | "unknown" {
+    return this.radios.personOf(ref);
+  }
+
+  /**
+   * Sets a Person with no role's Channels (#340), for `by`: live Channels of the Account,
+   * each once. One `changed Person Channels` entry, or none if they're the same. Every
+   * Radio linked to them follows. An Owner or Admin has every Channel: "every one".
+   */
+  setPersonChannels(who: string, refs: string[], by: string): PersonEntry | "no person" | "every one" | "bad channels" {
+    who = who.toLowerCase();
+    const role = this.roleOf(who);
+    if (role === null) return "no person";
+    if (role !== "none") return "every one";
+    if (new Set(refs).size !== refs.length || this.stillHere(refs).length !== refs.length) return "bad channels";
+    const was = this.channelsOf(who);
+    const want = new Set(refs);
+    if (was.length === want.size && was.every((c) => want.has(c))) return { who, role, channels: was };
+    this.sql.exec("DELETE FROM person_channels WHERE who = ?", who);
+    for (const ref of refs) this.sql.exec("INSERT INTO person_channels (who, ref) VALUES (?, ?)", who, ref);
+    const now = this.channelsOf(who);
+    this.record(by, "changed Person Channels", { name: who, order: now.map((c) => this.byRef(c)!.name) });
+    return { who, role, channels: now };
   }
 
   /** `person` signs one of their own Radios out (#339): removed as removeRadio() does. "unknown" for any Radio not theirs. */

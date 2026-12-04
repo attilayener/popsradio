@@ -94,6 +94,22 @@
 //   PUT    /channels/<ref>/members/<radio ref>  adds the Radio to the Channel → Radio            Owner, Admin
 //   DELETE /channels/<ref>/members/<radio ref>  takes the Radio off the Channel → Radio          Owner, Admin
 //
+// Linking a paired Radio to a Person (#340, spec #327 "Linking paired Radios to Persons"):
+//
+//   PUT    /radios/<ref>/person    {"who", "confirm"?} → Radio: from now on it follows the        Owner, Admin
+//                                  Person's Channels, live. 409 {"error", "extra": [{"ref",
+//                                  "name"}, …]} if that gives a Person with no role Channels
+//                                  they don't have, unless "confirm": true, which gives them
+//                                  those too. 404 for no such Radio or Person
+//   DELETE /radios/<ref>/person    → Radio: unlinked. It keeps the Channels it has. 409 if it      Owner, Admin
+//                                  follows no one
+//   PUT    /people/<who>/channels  {"channels": [ref, …]} → {"who", "role", "channels"}: a Person  Owner, Admin
+//                                  with no role's Channels, live ones each once. 409 for an Owner
+//                                  or Admin, who has every Channel. Their linked Radios follow
+//
+// A linked Radio's own Channels can't be set (PATCH /radios/<ref> with channels, or a
+// Channel's members): 409. Renaming it is as for any Radio.
+//
 // A Radio's Channels are Channels in use, each once, and may be none (then it shows a
 // Pairing code again, as #206 has it); 400 otherwise. They are kept in the Account's
 // order, which is the order on the Radio (RFC 0004). An archived Channel it was on stays
@@ -103,7 +119,7 @@
 // Radio's connections by reference, within the Account (#207, RFC 0004; see src/channel-list.ts).
 //
 // A Radio is {"ref", "name", "model", "channels": [{"ref", "name"}, …], "addedBy", "addedAt",
-// "person"}: `person` is the Person it is linked to (#339), or null.
+// "person"}: `person` is the Person it is linked to (#339), whose Channels it follows (#340), or null.
 // A code may be typed in either case, with spaces or hyphens; a character outside its
 // alphabet is 400. A key waiting for an Admin is in no Account: it waits in the directory
 // (src/directory.ts). Adding it moves it into the Account the request is in, and from then
@@ -236,6 +252,9 @@ export const ROUTES: readonly Route[] = [
   { method: "DELETE", path: new RegExp(`^/radios/${REF}$`), roles: ADMINS, run: removeRadio },
   { method: "POST", path: /^\/radios\/forget-waiting$/, roles: ADMINS, run: forgetWaiting },
   { method: "PATCH", path: new RegExp(`^/radios/${REF}$`), roles: ADMINS, run: editRadio },
+  { method: "PUT", path: new RegExp(`^/radios/${REF}/person$`), roles: ADMINS, run: linkRadio },
+  { method: "DELETE", path: new RegExp(`^/radios/${REF}/person$`), roles: ADMINS, run: unlinkRadio },
+  { method: "PUT", path: /^\/people\/([^/]+)\/channels$/, roles: ADMINS, run: setPersonChannels },
   { method: "GET", path: new RegExp(`^/channels/${REF}/members$`), roles: ADMINS, run: members },
   { method: "PUT", path: new RegExp(`^/channels/${REF}/members/${REF}$`), roles: ADMINS, run: (c, m) => setMember(c, m, true) },
   { method: "DELETE", path: new RegExp(`^/channels/${REF}/members/${REF}$`), roles: ADMINS, run: (c, m) => setMember(c, m, false) },
@@ -291,6 +310,7 @@ async function accounts(env: Env, who: string): Promise<Response> {
 }
 
 const RADIO_REFUSED: Record<Refused | "bad edit", [number, string]> = {
+  linked: [409, "This Radio follows its Person's Channels: change theirs, or unlink it"],
   "bad edit": [400, "Give Channels in use in the Account, each once"],
   "bad code": [400, "Check the code: six of 2-9 and A-Z, without 0 O 1 I L U"],
   "no code": [404, "No Radio is waiting with that code. It may have run out: the Radio shows a new one"],
@@ -394,6 +414,45 @@ async function editRadio(c: Ctx, [, ref]: RegExpExecArray): Promise<Response> {
   if (!Array.isArray(b.channels) || !b.channels.every((x) => typeof x === "string")) return json({ error: "Give channels: a list of Channel refs" }, 400);
   const done = await c.reg.editRadio(ref, { channels: b.channels }, c.by);
   return typeof done === "string" ? refusedRadio(done === "bad channels" ? "bad edit" : done) : json(done);
+}
+
+/**
+ * An Owner or Admin links a paired Radio to a Person (#340). If that would give a Person
+ * with no role Channels they don't have, it is refused with them, writing nothing, until
+ * the Admin confirms. Linked, its list changes to the Person's, and serve()'s changed()
+ * tells it.
+ */
+async function linkRadio(c: Ctx, [, ref]: RegExpExecArray): Promise<Response> {
+  const b = await body(c.request);
+  if (typeof b?.who !== "string" || (b.confirm !== undefined && typeof b.confirm !== "boolean")) {
+    return json({ error: "Give who: the Person's email, and confirm: true to give them the Radio's Channels" }, 400);
+  }
+  const done = await c.reg.linkRadio(ref, b.who, b.confirm === true, c.by);
+  if (done === "unknown") return refusedRadio("unknown");
+  if (done === "no person") return refused("no person");
+  if ("extra" in done) {
+    return json({ error: "Linking gives them Channels they don't have: confirm to give them these too", extra: done.extra }, 409);
+  }
+  return json(done);
+}
+
+/** An Owner or Admin unlinks a Radio from its Person (#340): it keeps the Channels it has. */
+async function unlinkRadio(c: Ctx, [, ref]: RegExpExecArray): Promise<Response> {
+  const done = await c.reg.unlinkRadio(ref, c.by);
+  if (done === "unknown") return refusedRadio("unknown");
+  if (done === "not linked") return json({ error: "This Radio follows no one's Channels" }, 409);
+  return json(done);
+}
+
+/** An Owner or Admin sets a Person with no role's Channels (#340); their linked Radios follow, and hear it. */
+async function setPersonChannels(c: Ctx, [, encoded]: RegExpExecArray): Promise<Response> {
+  const who = person(encoded);
+  const b = await body(c.request);
+  const chosen = b?.channels;
+  if (who === null || !Array.isArray(chosen) || !chosen.every((r) => typeof r === "string" && REF_RE.test(r))) return refused("bad channels");
+  const done = await c.reg.setPersonChannels(who, chosen, c.by);
+  if (done === "every one") return json({ error: "Owners and Admins have every Channel" }, 409);
+  return typeof done === "string" ? refused(done) : json(done);
 }
 
 /** A Channel's Members (#280): the paired Radios with it, and which are on it now. */
