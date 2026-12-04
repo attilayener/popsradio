@@ -21,11 +21,12 @@ normative:
   RFC3986:
   RFC5234:
   RFC6455:
+  RFC6716:
   RFC8259:
   RFC9110:
 
 informative:
-  RFC6716:
+  RFC6562:
   RFC8446:
   CLIENT-BEHAVIOUR:
     title: "Overline client behaviour"
@@ -52,19 +53,20 @@ small embedded radio, or a web browser.
 In outline:
 
 - **One WebSocket per Radio per Channel,** over TLS on port 443, to the Channel
-  service.
+  service, with the subprotocol `overline.v1` naming the version.
 - **JSON text messages for control, binary messages for audio.** The control
   messages `floor`, `granted`, `denied`, `talking` and `end` carry the
   turn-taking, and `joined` and `member` say who is on the Channel.
 - **An 8-byte header on every audio Frame,** readable by the service, followed by
-  the audio.
+  the audio: one 20 ms Opus packet, or 20 ms of raw samples.
 - **The service enforces the Floor:** one Talker at a time, and it drops audio
   from anyone else. It passes audio on byte for byte and never changes it.
 
-This version carries some shortcuts taken for early testing: raw 16 kHz audio
-instead of Opus, TLS only with no end-to-end sealing, and a shared test token
-instead of per-Radio sign-in. {{hack-day-shortcuts}} lists each one and what
-replaces it. They must all be replaced before this document is submitted.
+This version carries some shortcuts taken for early testing: TLS only with no
+end-to-end sealing, a shared test token instead of per-Radio sign-in, and
+accepting a Radio that offers no subprotocol. Each is listed, with what replaces
+it, in {{hack-day-shortcuts}}. They must all be replaced before this document is
+submitted.
 
 What a Radio shows on its screen and which sounds it plays are not part of this
 specification. They are described in {{CLIENT-BEHAVIOUR}}.
@@ -143,15 +145,70 @@ channel = 1*32( %x61-7A / DIGIT / "-" )
 ~~~
 
 The service MUST answer before the upgrade with HTTP {{RFC9110}} status **401**
-for a wrong token, **400** for a bad channel or name, and **409** when ten
-Members are already on the Channel. (A browser cannot see these codes, only that
-the connection failed.)
+for a wrong token, **400** for a bad channel or name or for no supported Overline
+version ({{subprotocol}}), and **409** when ten Members are already on the
+Channel. (A browser cannot see these codes, only that the connection failed.)
 
 **One connection is one Channel.** To change Channel, a Radio closes its
 connection and opens a new one. A Channel holds up to ten Members.
 
 There is no client "join" message: the Channel and name in the URL do that job,
 and `joined` ({{joined}}) is the answer.
+
+## Subprotocol
+
+The WebSocket subprotocol {{RFC6455}} agrees the connection's Overline version
+before either side sends anything. Version N of Overline is the subprotocol
+`overline.v<N>` ({{versioning}}); this document is `overline.v1`.
+
+**The Radio offers.** A Radio MUST send `Sec-WebSocket-Protocol: overline.v1` in
+its opening handshake (Section 4.1 of {{RFC6455}}). A Radio that speaks several
+versions lists them all, newest first, for example `overline.v2, overline.v1`.
+The URL and its query are the same as without it. The token never goes in
+`Sec-WebSocket-Protocol`.
+
+**The service selects.** The service picks the highest version it speaks from
+those offered and sends it back in the 101 response, as in
+`Sec-WebSocket-Protocol: overline.v1` (Section 4.2.2 of {{RFC6455}}). It ignores
+offered values it does not know.
+
+**Nothing it knows.** If the Radio offered one or more subprotocols and none is an
+`overline.v<N>` the service speaks, the service MUST refuse before the upgrade
+with HTTP status **400** and the body `No supported Overline version`. It MUST NOT
+accept the connection without a subprotocol: a browser fails that connection
+anyway, and other Radios would connect speaking a version the service does not.
+
+**Offered nothing.** If the Radio sends no `Sec-WebSocket-Protocol` header, the
+service accepts it as `overline.v1`, sends no subprotocol back, and logs
+`no subprotocol` with the Radio's name. This is a temporary fallback
+({{hack-day-shortcuts}}).
+
+~~~
+GET /channel/kitchen/ws?token=...&name=Bob HTTP/1.1
+Upgrade: websocket
+Sec-WebSocket-Protocol: overline.v1
+
+HTTP/1.1 101 Switching Protocols
+Sec-WebSocket-Protocol: overline.v1
+~~~
+{: title="A Radio offers overline.v1 and the service selects it"}
+
+~~~
+GET /channel/kitchen/ws?token=...&name=Bob HTTP/1.1
+Sec-WebSocket-Protocol: overline.v9
+
+HTTP/1.1 400 Bad Request
+
+No supported Overline version
+~~~
+{: title="A Radio offers only a version the service does not speak"}
+
+**When they disagree.** If a Radio gets back a subprotocol it did not offer, it
+fails the connection (Section 4.1 of {{RFC6455}}). If `joined`'s `v` ({{joined}})
+is not the selected N, the Radio closes the connection with status code 1002
+(protocol error), logs it, and reconnects with its usual backoff
+({{reconnecting}}): it is a service fault, not something to work round. A Radio
+that sent no subprotocol takes `joined`'s `v` as its version.
 
 ## Keeping the Connection Alive
 
@@ -195,7 +252,7 @@ Sent to the new Radio straight after it connects.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `v` | integer | The protocol version: 1 for this document |
+| `v` | integer | The connection's version N, which MUST equal the N of the selected subprotocol `overline.v<N>` ({{subprotocol}}): 1 for this document |
 | `you` | integer | This Radio's sender id |
 | `members` | array of `{"id":integer,"name":string}` | The Members on the Channel now, this Radio included |
 | `talking` | integer or `null` | The sender id of whoever holds the Floor, or `null` |
@@ -355,8 +412,8 @@ audio. All header fields are unsigned integers in network byte order
 
 | Offset | Size | Field | Meaning |
 |---|---|---|---|
-| 0 | 1 | `version` | 1 for this document |
-| 1 | 1 | `codec` | 0 = raw PCM ({{codec-0}}). 1 = Opus {{RFC6716}}, reserved for a later version |
+| 0 | 1 | `version` | The connection's version N ({{subprotocol}}): 1 for this document. Every Frame on a connection, in both directions, MUST carry it |
+| 1 | 1 | `codec` | 0 = raw PCM ({{codec-0}}). 1 = Opus ({{codec-1}}) |
 | 2 | 2 | `sender` | The sender's id from `joined` |
 | 4 | 2 | `spurt` | The sender's Turn number. The Radio adds one each time it sends `floor`. Wraps from 65535 to 0 |
 | 6 | 2 | `seq` | Frame number within the Turn, from 0, one per Frame |
@@ -364,16 +421,50 @@ audio. All header fields are unsigned integers in network byte order
 
 A Frame MUST NOT be larger than 1,500 bytes.
 
+## Codecs
+
+Every Radio MUST decode codec 0 and codec 1, and SHOULD send codec 1. A Radio MAY
+send codec 0. There is no codec negotiation on the wire: since every Radio decodes
+both, a sender need not know what each Member decodes.
+
 ## Codec 0
 
 Codec 0 is mono, 16,000 samples a second, signed 16-bit little-endian, 20 ms per
 Frame. That is 320 samples, a 640-byte payload and a 648-byte message, 50 a
 second: about 260 kbit/s each way while talking.
 
+## Codec 1
+
+A codec 1 Frame is the 8-byte header with `codec` = 1, then exactly one Opus
+packet (Section 3 of {{RFC6716}}) holding 20 ms of audio. There is no Ogg or
+other container and no length prefix: the WebSocket message length is the packet
+length. At 24 kbit/s that is a 60-byte payload and a 68-byte message, 50 a
+second: about 27 kbit/s each way while talking.
+
+| Setting | Rule |
+|---|---|
+| Channels | Mono. A receiver MAY drop a stereo packet |
+| Duration | Each packet MUST hold 20 ms of audio, so that `seq` stays one per 20 ms and 50 Frames a second, as for codec 0. A receiver MAY drop a packet of any other duration |
+| Payload | 1 to 1,275 bytes, the largest Opus packet for one 20 ms frame. The 1,500-byte Frame limit is never reached |
+| Encoder input rate | 16 kHz SHOULD be used, which caps the audio at wideband (8 kHz audio bandwidth). Opus packets carry no sample rate, so a decoder MAY output any rate, such as 48 kHz |
+| Bitrate | 24 kbit/s constant bitrate (CBR) SHOULD be used. A sender MAY go down to 16 kbit/s, a 48-byte message |
+| Application | The encoder's VoIP application (`OPUS_APPLICATION_VOIP` in libopus) SHOULD be used. The audio application is allowed |
+| Complexity | The sender's choice. It changes nothing on the wire |
+| In-band FEC | SHOULD be off, with expected packet loss 0% |
+| DTX | MUST be off: a Frame every 20 ms while the talk button is held ({{the-silence-rule-counts-frames}}) |
+{: title="Codec 1 settings"}
+
+**Each Turn is its own Opus stream.** A Talker starts a fresh encoder (or resets
+its encoder) at each press of the talk button, and encodes as it captures. A
+receiver resets its decoder whenever `sender` or `spurt` changes.
+
+**Decoders parse other Members' bytes.** A Radio MUST use a maintained Opus
+decoder, and MUST drop a Frame its decoder rejects.
+
 ## What the Service Does with a Frame
 
 The service MUST drop a Frame, without telling anyone, if the header is short or
-the wrong version, if the Frame is over 1,500 bytes, if `sender` is not the
+a `version` other than the connection's N ({{versioning}}), if the Frame is over 1,500 bytes, if `sender` is not the
 connection's own sender id, or if the sender does not hold the Floor. Otherwise it
 MUST forward the exact bytes to every other Member on the Channel, in the order
 received. The Talker never gets their own audio back.
@@ -381,7 +472,10 @@ received. The Talker never gets their own audio back.
 ## Receiving Frames
 
 A receiver knows a new Turn has started when `sender` or `spurt` changes. Gaps in
-`seq` mean lost or dropped Frames; the receiver plays silence for them.
+`seq` mean lost or dropped Frames. For codec 0 the receiver plays silence for
+them. For codec 1 it SHOULD run its decoder's packet loss concealment for 20 ms
+for each missing `seq`, and MAY play silence instead where its decoder offers no
+concealment.
 
 # Turn-Taking
 
@@ -404,8 +498,9 @@ A receiver knows a new Turn has started when `sender` or `spurt` changes. Gaps i
 
 A Radio starts capturing the moment the talk button goes down, before `granted`
 arrives, so that the first word is never clipped. It keeps up to 1 second (50
-Frames) and, once granted, sends them in order from `seq` 0 and carries on live.
-If denied, it MUST discard them. If the button comes up before `granted` arrives,
+Frames, as encoded Frames in the codec it sends) and, once granted, sends them in
+order from `seq` 0 and carries on live. If denied, it MUST discard them, and with
+codec 1 its encoder state too. If the button comes up before `granted` arrives,
 it still sends what it captured, then `end`.
 
 ## The Silence Rule Counts Frames
@@ -442,8 +537,9 @@ The request target is one line; it is folded above to fit the page.
 | `spurt` | The Turn's `spurt` |
 {: title="/transcribe parameters"}
 
-The body is a WAV of the Turn as sent: 16 kHz mono 16-bit, the Pre-roll
-included, at most 62 seconds.
+The body is a WAV of the Turn's audio as captured, at 16 kHz: mono 16-bit, the
+Pre-roll included, at most 62 seconds. With codec 1 it is made from the audio the
+Talker fed its encoder.
 
 The service transcribes it once. If `who` is on `channel`, the service stores the
 Transcript and sends a `transcript` message ({{transcript}}) to every Member on
@@ -555,6 +651,7 @@ Radios cannot drift apart.
 |---|---|
 | codec 0, sender 1, spurt 0, seq 0 | `01 00 00 01 00 00 00 00` |
 | codec 0, sender 3, spurt 65535, seq 49 | `01 00 00 03 ff ff 00 31` |
+| codec 1, sender 2, spurt 7, seq 0 | `01 01 00 02 00 07 00 00` |
 {: title="Frame header test vectors"}
 
 A full codec 0 Frame is those 8 bytes followed by 640 bytes of audio, 648 bytes
@@ -563,11 +660,32 @@ byte is not `01`.
 
 # Versioning
 
-Any change to the wire format MUST bump the `version` byte and the `v` in
-`joined`. A new control message is the exception: Radios ignore messages they do
-not know, so adding one does not bump the version (`transcript`, `transcripts`
-and `private` were added this way). The service MUST accept every version that
-has shipped, so a Radio that missed an update keeps talking.
+Version N of Overline is the WebSocket subprotocol `overline.v<N>`, with N a
+decimal integer and no leading zeros:
+
+~~~ abnf
+overline-subprotocol = "overline.v" %x31-39 *DIGIT
+~~~
+
+The subprotocol the service selected ({{subprotocol}}) is the connection's
+version. `joined`'s `v` MUST equal N, and every Frame on that connection, in both
+directions, MUST carry `version` = N. The subprotocol wins because it is agreed
+first, before either side sends anything. The service drops a Frame whose
+`version` is not its connection's N ({{what-the-service-does-with-a-frame}}).
+
+Any change to the wire format MUST bump the version: the subprotocol, the
+`version` byte and the `v` in `joined`. Two changes are exceptions:
+
+- **A new control message.** Radios ignore messages they do not know, so adding
+  one does not bump the version (`transcript`, `transcripts` and `private` were
+  added this way).
+- **A new codec value.** A codec value added by an RFC does not bump the version,
+  provided every conforming Radio is required to decode it (codec 1 was added
+  this way).
+
+The service MUST accept every version that has shipped, so a Radio that missed an
+update keeps talking. How Radios of different versions share one Channel is for
+the version that brings `overline.v2` to settle.
 
 # Changing This Specification
 
@@ -577,10 +695,28 @@ Wire changes go through a numbered RFC in `docs/rfcs/` of the repository, accept
 by both authors (issue #146). Wording fixes, and the client behaviour in
 {{CLIENT-BEHAVIOUR}}, may be changed by either author.
 
+This version folds in two accepted RFCs: RFC 0001 from issue #149, the
+`overline.v1` subprotocol, and RFC 0002 from issue #54, Opus as codec 1.
+
 # Security Considerations
 
 To be written (issue #157). This version relies on TLS {{RFC8446}} alone and on a
 shared token; see {{hack-day-shortcuts}}.
+
+Points already decided:
+
+- **The subprotocol carries no secret.** It names the protocol and version,
+  nothing about the Member. Refusing an unknown version before the upgrade costs
+  the service no Member slot. The token is never put in
+  `Sec-WebSocket-Protocol`, since subprotocol values are logged as ordinary
+  headers.
+- **Constant bitrate hides the shape of speech.** With variable bitrate, packet
+  sizes follow the speech, and phrases have been recovered from packet lengths
+  alone, even through encryption {{RFC6562}}. Codec 1's constant bitrate
+  ({{codec-1}}) keeps every Frame the same size.
+- **A decoder parses bytes from other Members.** Radios use a maintained Opus
+  decoder and drop a Frame it rejects ({{codec-1}}). The service never parses
+  audio.
 
 # Privacy Considerations
 
@@ -588,9 +724,26 @@ To be written (issue #158).
 
 # IANA Considerations
 
-To be written (issue #159). This document will register the WebSocket
-subprotocol name `overline.v1` (RFC 0001, issue #149). Until then it has no IANA
-actions.
+This document asks IANA to register the following in the WebSocket
+Subprotocol Name Registry established by {{RFC6455}}:
+
+Subprotocol Identifier:
+: `overline.v1`
+
+Subprotocol Common Name:
+: Overline, version 1
+
+Subprotocol Definition:
+: This document
+
+Reference:
+: This document
+
+Change Controller:
+: The authors, Chris Barlow and Richard Fortune
+
+Later versions of Overline register their own names (`overline.v2` and so on) in
+the documents that define them.
 
 --- back
 
@@ -602,7 +755,7 @@ issue in the authors' repository where the replacement is decided.
 
 | Shortcut | Replaced by | Issue |
 |---|---|---|
-| Raw 16 kHz PCM (codec 0) | Opus, codec 1: 20 ms Frames, 16 to 24 kbit/s, in-band FEC | #155 |
+| The service accepts a Radio that offers no subprotocol, as `overline.v1` ({{subprotocol}}) | The `Sec-WebSocket-Protocol` header is required: a Radio without it gets HTTP 400 `No supported Overline version`. This happens once every Radio offers it and the service's `no subprotocol` log has been empty for 7 days | #149 |
 | TLS only; the service can hear audio | End-to-end sealing with XChaCha20-Poly1305 and the Channel key. The header stays readable and becomes the associated data, with the Channel bound in | #156 |
 | Shared test token in the URL | Each Radio signs a challenge with its own key pair | #153 |
 | The service hands out sender ids from 1 and reuses them after someone leaves | Ids fixed to each device's key, because the sealing nonce includes the sender | #156 |
@@ -628,6 +781,28 @@ RFC ({{changing-this-specification}}).
 4. **The service assigns sender ids,** until key pairs exist.
 5. **Beyond the core turn-taking messages:** `joined`, `member`, the `reason` on
    `end`, `ping` and `pong`, `transcript`, `transcripts` and `private`.
+6. **The version is in the subprotocol.** The handshake says "this is Overline"
+   and which version, so the service can refuse a version it cannot serve before
+   the connection takes a Member slot, and several versions can be offered side
+   by side. One name, `overline`, with the version only in `joined` and the
+   Frame, would leave the service learning the version too late. An unknown
+   version gets HTTP 400 rather than 426, which asks for a different protocol
+   rather than a different version.
+7. **Opus at 16 kHz, 20 ms, 24 kbit/s CBR.** Wideband is enough for speech at this
+   bitrate and matches capture, Pre-roll and transcription, all at 16 kHz.
+   20 ms Frames keep `seq` at one per 20 ms and the header overhead at 8 bytes in
+   68. Constant bitrate does not leak the shape of speech
+   ({{security-considerations}}).
+8. **No in-band FEC.** In-band FEC puts a low-bitrate copy of Frame N inside Frame
+   N+1. Overline runs over one WebSocket on TCP, which delivers in order or not at
+   all, so whenever N+1 arrives, N has already arrived, and the copy is never
+   used. If Overline ever runs over a lossy transport, a later RFC can turn it
+   on; decoders that ignore FEC still play such packets.
+9. **No DTX.** The service ends a Turn after 1.5 seconds without a Frame. With DTX
+   an encoder may skip Frames in pauses, leaving `seq` gaps that look like loss
+   and, in a long pause, risking the silence rule.
+10. **No codec negotiation.** Every Radio decodes both codecs, so a Talker never
+    needs to know what each Member decodes.
 
 # Implementation Notes
 {: removeInRFC="true"}
@@ -636,3 +811,7 @@ The reference service runs on Cloudflare Workers with one Durable Object per
 Channel, and transcribes with Workers AI Whisper. The reference Radios are an
 Android app, a web page, and a shared C core for embedded builds. All live at
 <https://github.com/cgbarlow/popsradio>.
+
+Some WebSocket client libraries do not check the subprotocol in the server's
+answer (OkHttp and Espressif's `esp_websocket_client` among them). A Radio built
+on one checks it itself, or relies on `joined`'s `v` ({{subprotocol}}).
