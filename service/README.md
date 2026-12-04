@@ -32,7 +32,7 @@ The shared test token isn't in the repo. Ask Chris for it.
 
 ## Setup (task 5, done 29 November 2026)
 
-You need Node 22.12 or later. Wrangler is installed here, pinned in `package.json`, rather than globally, so everyone gets the same version.
+You need Node 22.18 or later (the tests load `src/*.ts` with Node's own type stripping). Wrangler is installed here, pinned in `package.json`, rather than globally, so everyone gets the same version.
 
 ```
 cd service

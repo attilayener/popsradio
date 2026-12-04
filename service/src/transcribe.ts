@@ -75,7 +75,7 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
 
   let text: string;
   try {
-    text = await words(body, env);
+    text = await turnWords(body, whisperFor(env));
   } catch (e) {
     console.error("transcribe failed", e);
     return json({ error: "Transcription failed" }, 502, request);
@@ -101,9 +101,8 @@ export async function transcripts(request: Request, env: Env, url: URL): Promise
   return json({ list: await channel.transcripts(query.before) }, 200, request);
 }
 
-/** The model: Workers AI Whisper, or FAKE_TRANSCRIPT's words under `wrangler dev --local`. */
-function words(wav: Uint8Array, env: Env): Promise<string> {
+/** The model: Workers AI Whisper, or FAKE_TRANSCRIPT's words for every ask under `wrangler dev --local`. */
+function whisperFor(env: Env): Whisper {
   const fake = (env as Env & { FAKE_TRANSCRIPT?: string }).FAKE_TRANSCRIPT;
-  const whisper: Whisper = fake !== undefined ? async () => ({ text: fake }) : (ask) => env.AI.run(MODEL, ask);
-  return turnWords(wav, whisper);
+  return fake !== undefined ? async () => ({ text: fake }) : (ask) => env.AI.run(MODEL, ask);
 }

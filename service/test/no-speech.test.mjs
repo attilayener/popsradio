@@ -115,6 +115,12 @@ test("the model's answer is trimmed, and only white space counts as empty", asyn
   assert.deepEqual(blank.sent, []);
 });
 
+test("words with no audio left after the filter count as none", async () => {
+  const r = await post(fixture("synth-hum"), { answer: () => ({ text: "Thank you.", transcription_info: { duration_after_vad: 0 } }) });
+  assert.equal(r.text, "");
+  assert.deepEqual(r.sent, []);
+});
+
 test("FAKE_TRANSCRIPT still stands in for the model under wrangler dev --local", async () => {
   const r = await post(fixture("tts-hello"), { fake: "Dinner's at six" });
   assert.equal(r.text, "Dinner's at six");

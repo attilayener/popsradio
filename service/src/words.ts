@@ -3,14 +3,15 @@
 // its training ("Thank you.", "You", "We'll be right back."), so:
 //
 // - #170: the model is asked with its voice-activity filter (`vad_filter`). On the
-//   Turns measured in #169 it empties every noise Turn, and keeps 12 of 13 speech
-//   Turns. The model's own no-speech score isn't used: Workers AI gives 0 for every
-//   segment, speech or noise.
+//   Turns measured in #169 it empties all 14 noise Turns, and keeps 11 of the 12
+//   speech Turns. The model's own no-speech score isn't used: Workers AI gives 0
+//   for every segment, speech or noise.
 // - The filter also dropped one loud, clear word ("Chris?" through an R1's mic). So
 //   when it empties a Turn that is loud (peak at least -10 dBFS) with at least
 //   0.3 s of speech by level, the model is asked again without it. No noise Turn
 //   measured in #169 is that loud for that long: a click or a tap is loud but short,
-//   and loud room noise peaked at -15 dBFS.
+//   and loud room noise peaked at -15 dBFS. The risk accepted: noise louder than
+//   that, for longer, gets the plain answer, stock phrase and all (#172's case).
 
 import { measure, readWav, type Level } from "./turn-level";
 
@@ -26,6 +27,7 @@ export interface WhisperAsk {
 }
 export interface WhisperAnswer {
   text?: string;
+  transcription_info?: { duration_after_vad?: number };
 }
 export type Whisper = (ask: WhisperAsk) => Promise<WhisperAnswer>;
 
@@ -41,7 +43,8 @@ export async function turnWords(wav: Uint8Array, whisper: Whisper): Promise<stri
   return "";
 }
 
-const textOf = (answer: WhisperAnswer) => (answer.text ?? "").trim();
+/** The answer's words, or "" when the filter left no audio at all. */
+const textOf = (answer: WhisperAnswer) => (answer.transcription_info?.duration_after_vad === 0 ? "" : (answer.text ?? "").trim());
 
 /** The Turn's level, or null for a WAV that isn't 16-bit mono PCM, which the model may still read. */
 function levelOf(wav: Uint8Array): Level | null {
