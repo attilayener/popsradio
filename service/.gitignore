@@ -4,3 +4,4 @@ node_modules/
 worker-configuration.d.ts
 recordings/
 .cf-access-token
+.portal-service-token
