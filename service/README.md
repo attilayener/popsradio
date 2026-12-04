@@ -23,6 +23,7 @@ The shared test token isn't in the repo. Ask Chris for it.
 | `test/tone-talker-check.mjs` | Checks the tone talker from a second Member (`npm run check:tone`) |
 | `test/recorder.mjs` | The laptop recorder: a listening Member that saves each Turn as a WAV file, to test any Radio's capture. See [Laptop test tools](#laptop-test-tools) |
 | `test/recorder-check.mjs` | Checks the recorder with a clean Turn and a Turn with Frames missing (`npm run check:recorder`) |
+| `test/radio-check.mjs` | The laptop Radio check: a listening Member that checks one Radio's Turns against Overline, the Radio half of the conformance checks (#215). See [Laptop test tools](#laptop-test-tools) |
 | `test/fixtures/turns/` | Noise and short-speech Turns as WAVs, each with Whisper's full answer saved beside it (#169, for #164). Where each one came from is in its [README](test/fixtures/turns/README.md) |
 | `test/whisper-probe.mjs` | Sends each Turn WAV to Workers AI Whisper from this laptop, in four ways (as the service does now, with `vad_filter`, and each of those in English). It saves the answers and prints a table of length, level and words. It uses `test/workers-ai.mjs`, which needs a `wrangler login` or `CLOUDFLARE_API_TOKEN` |
 | `test/turn-level.mjs` | `src/turn-level.ts` for the laptop tools and tests |
@@ -94,6 +95,27 @@ R1 B, spurt 3: 148 Frames, 1 gap(s), 2 Frame(s) missing, 3.00 s, peak -6.2 dBFS,
 ```
 
 Without `--turns` it records until Ctrl+C. A Turn ends on `end`, or when a Frame with a new sender or `spurt` arrives. If a file name is already taken (a Radio that reconnected starts again at `spurt` 0), it adds `-2`, `-3` and so on. A peak near 0 dBFS means the capture is clipping, and an RMS near `-inf` means it's silent.
+
+**Radio check** tests that a Radio follows Overline. `test/smoke.mjs` checks the Channel service; this checks a Radio, such as the R1, talk.html or the ESP32. It joins a Channel as a listening Member and watches the Radio named by `--name`. Start it, then hold that Radio's talk button `--turns` times:
+
+```
+node test/radio-check.mjs --name <the Radio's name> [--channel test] [--turns 3] [--stay 90] [--as "Radio check"]
+npm run check:radio -- --name Puck --channel family    # the same, through npm
+```
+
+For each Turn it prints one `ok` or `FAIL` line per check: every Frame has version 1, codec 0 or 1, the Radio's own sender id and the right size; `spurt` stays the same through the Turn and moves on from the last one; `seq` starts at 0 and never repeats or goes backwards; and the Turn ends with `end`, reason `end`. `note` lines report what the spec allows but is worth knowing: skipped spurts (a press that was denied), missing Frames, and codec 1 Frames of different sizes (constant bitrate is a SHOULD). After the Turns it waits until the Radio has been on the Channel for `--stay` seconds. The service drops a Member that sends nothing for 75 s, so staying on shows that the Radio pings. `--stay 0` skips that, for a talker that leaves after each Turn, such as the tone talker.
+
+```
+Turn 2 of 3: spurt 1, 75 Frames (1.50 s), codec 1
+  ok   spurt moved on from the last Turn (0 to 1)
+  ok   seq starts at 0 (got 0)
+  ok   the Turn ends with end, reason end (got end)
+  ...
+  ok   the Radio stays on the Channel for 90 s, so it pings
+30 passed, 0 failed
+```
+
+It exits 0 if every check passed, 1 if any failed or it was stopped early, and 2 if it can't join. It can't see everything. The service drops a Frame with the wrong version, the wrong sender or over 1,500 bytes before any Member hears it, so a Radio that sends those shows up as missing Frames or a Turn that ends on `silence`. The Radio's subprotocol offer and its pings go to the service only: with `wrangler dev`, the service's log shows `no subprotocol <name>` for a Radio that offers none.
 
 ## Deploy
 
