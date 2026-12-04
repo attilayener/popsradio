@@ -424,6 +424,37 @@ check(anew.ref !== k.ref && (await kept(pantry)).list?.length === 0, "a new Chan
 await adminApi(`/${anew.ref}`, "PATCH", { archived: true });
 await adminApi(`/${anew.ref}`, "DELETE");
 
+console.log("\nThe record of Admins' changes (#252)");
+const changes = (q = "", token = TOKEN) => fetch(`${BASE}/admin/changes?token=${encodeURIComponent(token ?? "")}${q}`);
+const record = await changes("&limit=500").then((r) => (r.status === 200 ? r.json() : { status: r.status }));
+const entries = record.list ?? [];
+check(entries.length > 0 && entries.every((e) => e.admin === "local"), `GET /admin/changes lists the changes, each by the Admin local (${entries.length})`);
+check(entries.every((e, i) => typeof e.at === "string" && !isNaN(Date.parse(e.at)) && (i === 0 || Date.parse(e.at) <= Date.parse(entries[i - 1].at))), "newest first, each at an ISO time");
+const told = (e) => [e.action, e.name, e.from].filter((x) => x !== undefined).join(" ");
+const ofK = entries.filter((e) => e.ref === k.ref).reverse().map(told);
+check(
+  ofK.join(", ") === `created ${kitchen}, renamed ${pantry} ${kitchen}, archived ${pantry}, brought back ${pantry}, archived ${pantry}, deleted ${pantry}`,
+  `each change to it is one entry, and the refused ones (409, 400, 404) none: ${ofK.join(", ")}`,
+);
+const ofNew = entries.filter((e) => e.ref === anew.ref).reverse().map(told);
+check(ofNew.join(", ") === `created ${pantry}, archived ${pantry}, deleted ${pantry}`, `a deleted Channel keeps its entries, by its last name (${ofNew.join(", ")})`);
+const renamedAt = entries.findIndex((e) => e.ref === k.ref && e.action === "renamed");
+const archivedAt = entries.findLastIndex((e) => e.ref === k.ref && e.action === "archived");
+const reorders = entries.slice(archivedAt + 1, renamedAt).filter((e) => e.action === "reordered");
+check(reorders.length === 1 && reorders[0].ref === null && reorders[0].order?.[0] === pantry, "a reorder is one entry, with the new order of names");
+check(entries.filter((e) => e.action === "created" && e.name === kitchen).length === 1, "creating a name in use writes nothing");
+const two = await changes("&limit=2").then((r) => r.json());
+check(two.list?.length === 2 && two.list.map(told).join(", ") === `deleted ${pantry}, archived ${pantry}`, "limit=2 gives the newest two");
+const byDefault = await changes().then((r) => r.json());
+check(byDefault.list?.length === Math.min(50, entries.length), `with no limit, the newest 50 at most (${byDefault.list?.length})`);
+const badLimit = await Promise.all(["&limit=0", "&limit=abc", "&limit=-1", "&limit=1.5"].map((q) => changes(q).then((r) => r.status)));
+check(badLimit.every((s) => s === 400), `a bad limit is 400 (${badLimit.join(", ")})`);
+check((await changes("&limit=501")).status === 200, "a limit over 500 gives 500 at most");
+check((await changes("", "wrong")).status === 404, "/admin/changes with a wrong token is 404, as the admin API");
+check((await fetch(`${BASE}/portal/api/changes`)).status === 401, "GET /portal/api/changes without an Access token is 401");
+const loggedChange = await logHas(`portal change: local renamed ${k.ref} ${kitchen} -> ${pantry}`);
+if (loggedChange !== null) check(loggedChange, "the Worker logs each change");
+
 console.log(`\nA Member that goes silent (no pings, no close; dropped after ${STALE_MS / 1000} s)`);
 check(ghostOpened && ghostJoined?.you === 2, "Ghost joins as 2, after Watcher");
 const gone = await watcher.waitFor((m) => m.t === "member" && m.id === 2 && m.present === false, STALE_MS + 15_000 - (Date.now() - ghostAt));

@@ -33,11 +33,11 @@ const good = { aud: [AUD], iss: ISSUER, email: "admin@example.com", iat: NOW - 6
 const opts = { aud: AUD, issuer: ISSUER, keys, now: NOW };
 
 test("a token Access signed for the Portal app: let in, with the Admin's email", async () => {
-  assert.deepEqual(await verifyAccess(await sign(good), opts), { email: "admin@example.com" });
+  assert.deepEqual(await verifyAccess(await sign(good), opts), { admin: "admin@example.com" });
 });
 
 test("aud as a plain string is accepted too", async () => {
-  assert.deepEqual(await verifyAccess(await sign({ ...good, aud: AUD }), opts), { email: "admin@example.com" });
+  assert.deepEqual(await verifyAccess(await sign({ ...good, aud: AUD }), opts), { admin: "admin@example.com" });
 });
 
 test("no token, or not a token: refused", async () => {
@@ -76,4 +76,10 @@ test("expired, or not yet valid (past a minute of clock skew): refused", async (
 test("no audience or issuer set up: everything refused", async () => {
   assert.equal(await verifyAccess(await sign(good), { ...opts, aud: "" }), "not set up");
   assert.equal(await verifyAccess(await sign(good), { ...opts, issuer: "" }), "not set up");
+});
+
+test("an Access service token (no email, its client ID as common_name): let in as service:<client id>", async () => {
+  const { email, ...service } = good;
+  assert.deepEqual(await verifyAccess(await sign({ ...service, common_name: "abc123.access" }), opts), { admin: "service:abc123.access" });
+  assert.deepEqual(await verifyAccess(await sign({ ...service, email: "", common_name: "abc123.access" }), opts), { admin: "service:abc123.access" });
 });

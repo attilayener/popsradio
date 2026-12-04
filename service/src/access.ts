@@ -45,8 +45,8 @@ function parse(s: string): Record<string, unknown> | null {
   }
 }
 
-/** The Admin's email if `jwt` is a good Access token for the Portal app, else why not. */
-export async function verifyAccess(jwt: string | null, o: VerifyOpts): Promise<{ email: string } | Refusal> {
+/** The Admin if `jwt` is a good Access token for the Portal app, else why not. */
+export async function verifyAccess(jwt: string | null, o: VerifyOpts): Promise<{ admin: string } | Refusal> {
   if (!o.aud || !o.issuer) return "not set up";
   if (!jwt) return "missing";
   const parts = jwt.split(".");
@@ -72,7 +72,18 @@ export async function verifyAccess(jwt: string | null, o: VerifyOpts): Promise<{
   if (claims.iss !== o.issuer) return "wrong issuer";
   if (typeof claims.exp !== "number" || claims.exp + SKEW <= o.now) return "expired";
   if (typeof claims.nbf === "number" && claims.nbf - SKEW > o.now) return "not yet valid";
-  return { email: typeof claims.email === "string" ? claims.email : "" };
+  return { admin: adminOf(claims) };
+}
+
+/**
+ * Who the token is for, as the record of changes names them (#252): the person's email,
+ * or `service:<client id>` for an Access service token, which has no email but carries
+ * its client ID as common_name. `admin` if it has neither.
+ */
+function adminOf(claims: Record<string, unknown>): string {
+  if (typeof claims.email === "string" && claims.email) return claims.email;
+  if (typeof claims.common_name === "string" && claims.common_name) return `service:${claims.common_name}`;
+  return "admin";
 }
 
 // The team's public keys, fetched once and kept for ten minutes. Access rotates
@@ -92,7 +103,7 @@ async function teamKeys(issuer: string, fresh: boolean): Promise<JsonWebKey[]> {
 
 type AccessEnv = Env & { ACCESS_AUD?: string; ACCESS_TEAM_DOMAIN?: string };
 
-/** The Admin's email if the request came through Access for the Portal app, else null. */
+/** The Admin (email, or service:<client id>) if the request came through Access for the Portal app, else null. */
 export async function accessAdmin(request: Request, env: Env): Promise<string | null> {
   const { ACCESS_AUD: aud = "", ACCESS_TEAM_DOMAIN: team = "" } = env as AccessEnv;
   const issuer = team ? `https://${team}` : "";
@@ -105,7 +116,7 @@ export async function accessAdmin(request: Request, env: Env): Promise<string | 
       console.log(`portal api refused: ${got}`);
       return null;
     }
-    return got.email || "admin";
+    return got.admin;
   } catch (e) {
     console.log(`portal api refused: ${e}`);
     return null;
