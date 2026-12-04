@@ -1,0 +1,29 @@
+menu "OLED panel"
+
+    config OLED_PIN_SCLK
+        int "SCK pin"
+        default 12
+
+    config OLED_PIN_MOSI
+        int "SDA (MOSI) pin"
+        default 11
+
+    config OLED_PIN_CS
+        int "CS pin"
+        default 10
+
+    config OLED_PIN_DC
+        int "DC pin"
+        default 9
+
+    config OLED_PIN_RST
+        int "RES pin"
+        default 8
+
+    config OLED_FLIP
+        bool "Turn the picture upside down"
+        default n
+        help
+            For a panel mounted with its pins at the bottom.
+
+endmenu
