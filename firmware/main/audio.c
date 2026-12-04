@@ -169,6 +169,21 @@ static bool next_frame(int16_t *out, typeof(s_turn) *done) {
     return finished;
 }
 
+static atomic_int s_level;
+
+int audio_level(void) {
+    return atomic_load(&s_level);
+}
+
+static int peak_of(const int16_t *samples) {
+    int peak = 0;
+    for (int i = 0; i < PR_PCM16_SAMPLES; i++) {
+        int v = samples[i] < 0 ? -samples[i] : samples[i];
+        if (v > peak) peak = v;
+    }
+    return peak;
+}
+
 static void player_task(void *arg) {
     static int16_t out[PR_PCM16_SAMPLES];
     typeof(s_turn) done;
@@ -177,6 +192,7 @@ static void player_task(void *arg) {
             ESP_LOGI(TAG, "played Turn from %u, spurt %u: %u Frames in, %u played, %u lost (silence), %u steps dry, %u dropped in bursts",
                      done.sender, done.spurt, done.in, done.played, done.lost, done.dry, (unsigned)done.dropped_before);
         }
+        if (!atomic_load(&s_capturing)) atomic_store(&s_level, peak_of(out));
         if (esp_codec_dev_write(s_speaker, out, sizeof out) != ESP_CODEC_DEV_OK) {
             ESP_LOGE(TAG, "the speaker refused a Frame");
             vTaskDelay(pdMS_TO_TICKS(20));
@@ -192,6 +208,7 @@ static void capture_task(void *arg) {
             ESP_LOGE(TAG, "the microphone gave no Frame");
             vTaskDelay(pdMS_TO_TICKS(20));
         } else if (atomic_load(&s_capturing)) {
+            atomic_store(&s_level, peak_of(in));
             session_send_pcm(in, PR_PCM16_SAMPLES);
         }
     }

@@ -31,6 +31,10 @@ void audio_set_volume(int volume);
 int audio_mic_gain(void);
 void audio_set_mic_gain(int db);
 
+/* The peak, 0 to 32767, of the last 20 ms: the microphone's while capturing, else the speaker's.
+ * For a meter on the screen. */
+int audio_level(void);
+
 /* Plays over whatever is heard. PR_SOUND_ROGER waits until the heard Turn has played out. */
 void audio_sound(pr_sound sound);
 

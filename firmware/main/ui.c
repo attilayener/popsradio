@@ -1,5 +1,6 @@
 #include "ui.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -14,24 +15,48 @@
 
 static const char *TAG = "ui";
 
-typedef enum { DETAIL_NONE, DETAIL_LINK, DETAIL_CHANNEL, DETAIL_TALKER, DETAIL_TALKER_IS_TALKING } detail_kind;
+typedef enum { DETAIL_NONE, DETAIL_LINK, DETAIL_PRESS_AGAIN, DETAIL_CHANNEL, DETAIL_TALKER, DETAIL_TALKER_IS_TALKING } detail_kind;
 
-/* The same words and colours as the R1 app's State enum (android MainActivity.kt). The built-in
- * Montserrat has no ellipsis and no middle dot, so three full stops and a bullet stand in. */
+/* The words, colours and rules of docs/client-behaviour.md ("The same on every Radio"), as the R1
+ * app's State enum has them (android MainActivity.kt). White on the amber is only about 3:1, so
+ * NOT CONNECTED and WAIT take dark text. The built-in Montserrat has no ellipsis and no middle
+ * dot, so three full stops and a bullet stand in. */
 #define SCREEN_CONNECTING (PR_LISTENING + 1)
+#define AMBER 0xC77C02
+#define DARK_TEXT 0x1C1C1C
+#define DROP_GRACE_MS 2000 /* a drop keeps the screen this long while the Radio rejoins */
 static const struct {
     const char *word;
     uint32_t colour;
     detail_kind detail;
+    bool dark;
+    bool spinner; /* an arc circles the rim: the puck is still trying */
+    bool meter;   /* the voice meter: the microphone is picking the Talker up */
 } SCREENS[] = {
-    [PR_NO_LINK] = {"NOT\nCONNECTED", 0xC77C02, DETAIL_LINK},
+    [PR_NO_LINK] = {"NOT\nCONNECTED", AMBER, DETAIL_PRESS_AGAIN, true},
     [PR_READY] = {"READY", 0x4A4A4A, DETAIL_CHANNEL},
     [PR_REQUESTING] = {"...", 0x6A6A6A, DETAIL_NONE},
-    [PR_TALKING] = {"TALKING", 0xC62828, DETAIL_NONE},
-    [PR_WAIT] = {"WAIT", 0xC77C02, DETAIL_TALKER_IS_TALKING},
+    [PR_TALKING] = {"TALKING", 0xC62828, DETAIL_NONE, .meter = true},
+    [PR_WAIT] = {"WAIT", AMBER, DETAIL_TALKER_IS_TALKING, true},
     [PR_LISTENING] = {"LISTENING", 0x2E7D32, DETAIL_TALKER},
-    [SCREEN_CONNECTING] = {"CONNECTING", 0x555555, DETAIL_LINK},
+    [SCREEN_CONNECTING] = {"CONNECTING", 0x555555, DETAIL_LINK, .spinner = true},
 };
+
+/* The screen is one colour, one big word and one line under it, and it stays still. Two things
+ * move, each on one screen only: the spinner on CONNECTING and the voice meter on TALKING. They
+ * step this often, and each step redraws just the part that changed. PERFORMANCE: if a Turn's
+ * audio ever breaks up, raise this first. */
+#define ANIMATE_MS 50
+#define SPIN_MS 1400  /* once round, while CONNECTING */
+#define SPIN_DEGREES 80
+#define SPIN_WIDTH 6
+
+/* The voice meter: the last second or so of the microphone's loudness, newest on the right. */
+#define VU_BARS 17
+#define VU_BAR_WIDTH 8
+#define VU_BAR_GAP 6
+#define VU_HEIGHT 44
+#define VU_FLOOR_DB (-42.0f) /* this quiet or quieter is a dot */
 
 /* What to show next. Other tasks only write here, under s_lock, and the LVGL task picks it up on
  * a timer: a full-screen redraw holds the LVGL lock for tens of milliseconds, and the session task
@@ -40,20 +65,70 @@ static SemaphoreHandle_t s_lock;
 static session_view s_view = {.state = PR_NO_LINK};
 static bool s_wifi_up, s_changed = true;
 
-static lv_obj_t *s_word, *s_detail;
+static lv_obj_t *s_word, *s_detail, *s_version, *s_private, *s_spinner, *s_vu, *s_bar[VU_BARS], *s_ctl_button[4];
 static void (*s_on_touch)(bool down);
 
+/* The screen that is up, and when it came up. */
+static int s_shown = -1;
+static uint32_t s_shown_at;
+static uint8_t s_vu_height[VU_BARS];
+
+static void vu_draw(void) {
+    for (int i = 0; i < VU_BARS; i++) {
+        lv_obj_set_height(s_bar[i], s_vu_height[i]);
+        lv_obj_set_y(s_bar[i], (VU_HEIGHT - s_vu_height[i]) / 2);
+    }
+}
+
+/* Steps the spinner or the voice meter, whichever the screen has. */
+static void animate(lv_timer_t *timer) {
+    if (s_shown < 0) return;
+    if (SCREENS[s_shown].spinner) {
+        int at = (int)(lv_tick_elaps(s_shown_at) % SPIN_MS * 360 / SPIN_MS);
+        lv_arc_set_angles(s_spinner, at, at + SPIN_DEGREES);
+    }
+    if (!SCREENS[s_shown].meter) return;
+
+    int peak = audio_level();
+    float loud = peak > 0 ? 1.0f - 20.0f * log10f((float)peak / 32767.0f) / VU_FLOOR_DB : 0.0f;
+    if (loud < 0.0f) loud = 0.0f;
+    memmove(s_vu_height, s_vu_height + 1, VU_BARS - 1);
+    s_vu_height[VU_BARS - 1] = (uint8_t)(VU_BAR_WIDTH + (VU_HEIGHT - VU_BAR_WIDTH) * loud);
+    vu_draw();
+}
+
 static void render(lv_timer_t *timer) {
-    static bool ever_linked;
+    static bool was_on, was_held, pressed_off, in_grace;
+    static uint32_t dropped_at;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     bool changed = s_changed, wifi_up = s_wifi_up;
     const session_view view = s_view;
     s_changed = false;
     xSemaphoreGive(s_lock);
-    if (!changed) return;
 
-    if (view.state != PR_NO_LINK) ever_linked = true;
-    int screen = view.state == PR_NO_LINK && !ever_linked ? SCREEN_CONNECTING : (int)view.state;
+    /* Off the Channel, as the R1's OnChannel.kt has it: grey CONNECTING; amber NOT CONNECTED only
+     * while a press made off the Channel is held; and a drop from being on keeps the screen for
+     * DROP_GRACE_MS first. */
+    bool on = view.state != PR_NO_LINK;
+    if (on) {
+        in_grace = false;
+    } else if (was_on) {
+        in_grace = true;
+        dropped_at = lv_tick_get();
+    }
+    if (on || !view.held) pressed_off = false;
+    else if (!was_held) pressed_off = true;
+    was_on = on;
+    was_held = view.held;
+
+    int screen = (int)view.state;
+    if (!on && !pressed_off) {
+        if (in_grace && lv_tick_elaps(dropped_at) < DROP_GRACE_MS) return;
+        changed = changed || in_grace; /* the grace just ran out: draw CONNECTING now */
+        in_grace = false;
+        screen = SCREEN_CONNECTING;
+    }
+    if (!changed) return;
 
     char detail[80] = "";
     switch (SCREENS[screen].detail) {
@@ -61,6 +136,9 @@ static void render(lv_timer_t *timer) {
         break;
     case DETAIL_LINK:
         strlcpy(detail, wifi_up ? view.detail : "Wi-Fi...", sizeof detail);
+        break;
+    case DETAIL_PRESS_AGAIN:
+        strlcpy(detail, "Press again once connected", sizeof detail);
         break;
     case DETAIL_CHANNEL:
         snprintf(detail, sizeof detail, "#%s \xE2\x80\xA2 %s", CONFIG_PR_CHANNEL, CONFIG_PR_NAME);
@@ -73,16 +151,39 @@ static void render(lv_timer_t *timer) {
         break;
     }
 
-    lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(SCREENS[screen].colour), 0);
+    /* Every label takes the screen's text colour; the rest carry their own. */
+    lv_obj_t *glass = lv_screen_active();
+    lv_color_t ink = SCREENS[screen].dark ? lv_color_hex(DARK_TEXT) : lv_color_white();
+    lv_obj_set_style_bg_color(glass, lv_color_hex(SCREENS[screen].colour), 0);
+    lv_obj_set_style_text_color(glass, ink, 0);
+    for (int i = 0; i < 4; i++) {
+        lv_obj_set_style_bg_color(s_ctl_button[i], ink, 0);
+        lv_obj_set_style_text_color(s_ctl_button[i], ink, 0);
+    }
+    for (int i = 0; i < VU_BARS; i++) lv_obj_set_style_bg_color(s_bar[i], ink, 0);
+    lv_obj_set_style_arc_color(s_spinner, ink, LV_PART_INDICATOR);
+
+    if (screen != s_shown) {
+        s_shown = screen;
+        s_shown_at = lv_tick_get();
+        memset(s_vu_height, VU_BAR_WIDTH, sizeof s_vu_height);
+        vu_draw();
+    }
     lv_label_set_text(s_word, SCREENS[screen].word);
     lv_label_set_text(s_detail, detail);
+    lv_obj_set_hidden(s_detail, !detail[0]);
+    lv_obj_set_hidden(s_vu, !SCREENS[screen].meter);
+    lv_obj_set_hidden(s_spinner, !SCREENS[screen].spinner);
+    lv_obj_set_hidden(s_version, screen != SCREEN_CONNECTING);
+    lv_obj_set_hidden(s_private, !on || !view.private_on);
+    animate(NULL);
 
     char word[16];
     strlcpy(word, SCREENS[screen].word, sizeof word);
     for (char *c = word; *c; c++) {
         if (*c == '\n') *c = ' ';
     }
-    ESP_LOGI(TAG, "screen: %s %s", word, detail);
+    ESP_LOGI(TAG, "screen: %s %s%s", word, detail, on && view.private_on ? " (Private)" : "");
 }
 
 void ui_show(const session_view *view) {
@@ -106,8 +207,10 @@ static void on_press(lv_event_t *e) {
 }
 
 /* ---- volume and microphone gain: a row of minus, value, plus near the top and the bottom of the
- * circle. The buttons take their own touches, so they never press the talk button; everywhere
- * else on the screen still does. */
+ * circle. Each row is a band right across the screen that takes its own touches, so a finger on or
+ * near a control never presses the talk button; the screen between the two bands still does. */
+#define CTL_BAND_HEIGHT 96
+#define CTL_BUTTON 56
 
 typedef enum { CTL_VOLUME, CTL_MIC } control;
 static const struct {
@@ -117,8 +220,8 @@ static const struct {
 static lv_obj_t *s_ctl_value[2];
 
 static void ctl_show(control which) {
-    if (which == CTL_VOLUME) lv_label_set_text_fmt(s_ctl_value[which], "Vol %d", audio_volume());
-    else lv_label_set_text_fmt(s_ctl_value[which], "Mic %d", audio_mic_gain());
+    if (which == CTL_VOLUME) lv_label_set_text_fmt(s_ctl_value[which], "VOL %d", audio_volume());
+    else lv_label_set_text_fmt(s_ctl_value[which], "MIC %d", audio_mic_gain());
 }
 
 static void on_ctl(lv_event_t *e) {
@@ -135,36 +238,69 @@ static void on_ctl(lv_event_t *e) {
 static void ctl_row(lv_obj_t *screen, control which, lv_align_t align, int y) {
     lv_obj_t *row = lv_obj_create(screen);
     lv_obj_remove_style_all(row);
-    lv_obj_add_flag(row, LV_OBJ_FLAG_FLOATING);
-    lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE); /* between the buttons is still the talk button */
-    lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_floating(row, true);
+    lv_obj_set_size(row, LV_PCT(100), CTL_BAND_HEIGHT);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     for (int i = 0; i < 3; i++) {
         if (i == 1) {
             s_ctl_value[which] = lv_label_create(row);
-            lv_obj_set_width(s_ctl_value[which], 110);
+            lv_obj_set_width(s_ctl_value[which], 116);
             lv_obj_set_style_text_font(s_ctl_value[which], &lv_font_montserrat_20, 0);
-            lv_obj_set_style_text_color(s_ctl_value[which], lv_color_white(), 0);
+            lv_obj_set_style_text_letter_space(s_ctl_value[which], 2, 0);
+            lv_obj_set_style_text_opa(s_ctl_value[which], LV_OPA_80, 0);
             lv_obj_set_style_text_align(s_ctl_value[which], LV_TEXT_ALIGN_CENTER, 0);
             ctl_show(which);
             continue;
         }
         lv_obj_t *button = lv_button_create(row);
-        lv_obj_set_size(button, 64, 56);
-        lv_obj_set_style_bg_color(button, lv_color_white(), 0);
-        lv_obj_set_style_bg_opa(button, LV_OPA_30, 0);
+        s_ctl_button[which * 2 + (i == 2)] = button;
+        lv_obj_set_size(button, CTL_BUTTON, CTL_BUTTON);
+        lv_obj_set_style_bg_opa(button, LV_OPA_20, 0);
+        lv_obj_set_style_bg_opa(button, LV_OPA_50, LV_STATE_PRESSED);
         lv_obj_set_style_shadow_width(button, 0, 0);
-        lv_obj_set_style_radius(button, 16, 0);
+        lv_obj_set_style_radius(button, LV_RADIUS_CIRCLE, 0);
         void *step = (void *)&CTL_STEPS[which * 2 + (i == 2)];
         lv_obj_add_event_cb(button, on_ctl, LV_EVENT_SHORT_CLICKED, step);
         lv_obj_add_event_cb(button, on_ctl, LV_EVENT_LONG_PRESSED_REPEAT, step);
         lv_obj_t *sign = lv_label_create(button);
-        lv_obj_set_style_text_font(sign, &lv_font_montserrat_28, 0);
-        lv_label_set_text_static(sign, i == 2 ? "+" : "-");
+        lv_obj_set_style_text_font(sign, &lv_font_montserrat_20, 0);
+        lv_label_set_text_static(sign, i == 2 ? LV_SYMBOL_PLUS : LV_SYMBOL_MINUS);
         lv_obj_center(sign);
     }
     lv_obj_align(row, align, 0, y);
+}
+
+/* ---- the spinner: an arc at the rim that animate() moves round. It sits on top of everything and
+ * takes no touches, so the talk button and the control bands under it work as if it were not
+ * there. */
+static void spinner_create(lv_obj_t *screen) {
+    s_spinner = lv_arc_create(screen);
+    lv_obj_remove_style_all(s_spinner);
+    lv_obj_set_floating(s_spinner, true);
+    lv_obj_set_clickable(s_spinner, false);
+    lv_obj_set_size(s_spinner, BSP_LCD_H_RES, BSP_LCD_V_RES);
+    lv_obj_center(s_spinner);
+    lv_arc_set_rotation(s_spinner, 270);
+    lv_arc_set_bg_angles(s_spinner, 0, 360);
+    lv_obj_set_style_arc_width(s_spinner, SPIN_WIDTH, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(s_spinner, true, LV_PART_INDICATOR);
+}
+
+static void vu_create(lv_obj_t *screen) {
+    s_vu = lv_obj_create(screen);
+    lv_obj_remove_style_all(s_vu);
+    lv_obj_set_clickable(s_vu, false);
+    lv_obj_set_size(s_vu, VU_BARS * (VU_BAR_WIDTH + VU_BAR_GAP) - VU_BAR_GAP, VU_HEIGHT);
+    for (int i = 0; i < VU_BARS; i++) {
+        s_bar[i] = lv_obj_create(s_vu);
+        lv_obj_remove_style_all(s_bar[i]);
+        lv_obj_set_clickable(s_bar[i], false);
+        lv_obj_set_width(s_bar[i], VU_BAR_WIDTH);
+        lv_obj_set_x(s_bar[i], i * (VU_BAR_WIDTH + VU_BAR_GAP));
+        lv_obj_set_style_radius(s_bar[i], LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_opa(s_bar[i], LV_OPA_COVER, 0);
+    }
 }
 
 /* The BSP leaves the AXP2101 power chip alone, so the panel only lights if its rails are already
@@ -220,44 +356,46 @@ void ui_start(void (*on_touch)(bool down)) {
     lv_obj_t *screen = lv_screen_active();
     lv_obj_set_flex_flow(screen, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(screen, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(screen, 18, 0);
+    lv_obj_set_style_pad_row(screen, 14, 0);
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
     lv_obj_set_scrollable(screen, false);
     lv_obj_add_event_cb(screen, on_press, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(screen, on_press, LV_EVENT_RELEASED, NULL);
 
-    /* Widths keep both lines inside the 466-pixel circle when they sit near its middle. */
+    /* The column in the middle of the glass, top to bottom: the word, the voice meter, the line
+     * under it, the Private marker, and which build this is. render() hides what a screen does
+     * not use. Widths keep each inside the 466-pixel circle between the two control bands. */
     s_word = lv_label_create(screen);
     lv_obj_set_width(s_word, 380);
     lv_obj_set_style_text_font(s_word, &lv_font_montserrat_48, 0);
+    vu_create(screen);
     s_detail = lv_label_create(screen);
     lv_obj_set_width(s_detail, 340);
     lv_obj_set_style_text_font(s_detail, &lv_font_montserrat_28, 0);
-    lv_obj_t *labels[] = {s_word, s_detail};
-    for (int i = 0; i < 2; i++) {
-        lv_obj_set_style_text_color(labels[i], lv_color_white(), 0);
-        lv_obj_set_style_text_align(labels[i], LV_TEXT_ALIGN_CENTER, 0);
-        lv_label_set_long_mode(labels[i], LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_style_text_opa(s_detail, LV_OPA_90, 0);
+    s_private = lv_label_create(screen);
+    lv_obj_set_style_text_font(s_private, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_opa(s_private, LV_OPA_80, 0);
+    lv_label_set_text_static(s_private, "Private"); /* plain words: nothing here is a button */
+    s_version = lv_label_create(screen);
+    lv_obj_set_width(s_version, 300);
+    lv_obj_set_style_text_font(s_version, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_opa(s_version, LV_OPA_60, 0);
+    lv_label_set_text_static(s_version, PR_VERSION);
+    lv_obj_t *lines[] = {s_word, s_detail, s_version};
+    for (int i = 0; i < 3; i++) {
+        lv_obj_set_style_text_align(lines[i], LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_long_mode(lines[i], LV_LABEL_LONG_MODE_WRAP);
     }
 
-    /* Which build this is, small and dim at the foot of the circle. It floats, so the two lines
-     * above stay centred. */
-    lv_obj_t *version = lv_label_create(screen);
-    lv_obj_add_flag(version, LV_OBJ_FLAG_FLOATING);
-    lv_obj_set_width(version, 240);
-    lv_obj_set_style_text_font(version, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(version, lv_color_white(), 0);
-    lv_obj_set_style_text_opa(version, LV_OPA_60, 0);
-    lv_obj_set_style_text_align(version, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(version, LV_LABEL_LONG_MODE_WRAP);
-    lv_label_set_text_static(version, PR_VERSION);
-    lv_obj_align(version, LV_ALIGN_BOTTOM_MID, 0, -30);
-
-    /* Rows this far in from the edge fit inside the circle. */
-    ctl_row(screen, CTL_VOLUME, LV_ALIGN_TOP_MID, 56);
-    ctl_row(screen, CTL_MIC, LV_ALIGN_BOTTOM_MID, -56);
+    /* Bands this far in from the edge put the buttons where they fit inside the circle. */
+    int band_inset = 56 - (CTL_BAND_HEIGHT - CTL_BUTTON) / 2;
+    ctl_row(screen, CTL_VOLUME, LV_ALIGN_TOP_MID, band_inset);
+    ctl_row(screen, CTL_MIC, LV_ALIGN_BOTTOM_MID, -band_inset);
+    spinner_create(screen);
 
     render(NULL);
     lv_timer_create(render, 20, NULL);
+    lv_timer_create(animate, ANIMATE_MS, NULL);
     bsp_display_unlock();
 }

@@ -296,7 +296,7 @@ static const char *name_of(int id) {
     for (int i = 0; i < MAX_MEMBERS; i++) {
         if (s.members[i].id == id && id != 0) return s.members[i].name;
     }
-    return "?";
+    return "Someone"; /* docs/client-behaviour.md: the name for a Member this Radio never saw one for */
 }
 
 static void member_set(int id, const char *name, bool present) {
@@ -517,6 +517,7 @@ static void publish_view(void) {
     memset(&v, 0, sizeof v); /* padding too: the comparison below is bytewise */
     v.state = s.ptt.state;
     v.held = s.ptt.held;
+    v.private_on = s.private_on;
     if (s.ptt.other_talking) strlcpy(v.talker, name_of(s.talker), sizeof v.talker);
     if (v.state == PR_NO_LINK) strlcpy(v.detail, s.link_note, sizeof v.detail);
     if (memcmp(&v, &shown, sizeof v) == 0) return;
