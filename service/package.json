@@ -13,7 +13,8 @@
     "tone": "node test/tone-talker.mjs",
     "check:tone": "node test/tone-talker-check.mjs",
     "record": "node test/recorder.mjs",
-    "check:recorder": "node test/recorder-check.mjs"
+    "check:recorder": "node test/recorder-check.mjs",
+    "check:radio": "node test/radio-check.mjs"
   },
   "engines": {
     "node": ">=22.18.0"
