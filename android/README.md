@@ -98,6 +98,37 @@ adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es name "'R1 A'" 
 
 The R1 needs Wi-Fi first. To add a network without the password passing through adb, open the Wi-Fi settings on its screen with `adb shell am start -a android.settings.WIFI_SETTINGS`, then type the password on the R1.
 
+## Update an R1 over Wi-Fi
+
+An R1's USB port and cables are unreliable (R1 B's own cable only charges), so each R1 can also take adb over Wi-Fi. Switch it on once, while the R1 is on USB:
+
+```
+adb -s <serial> shell su -c "'setprop persist.adb.tcp.port 5555'"   # kept across restarts
+adb -s <serial> tcpip 5555                                          # listen now, without a restart
+```
+
+There's no switch for it in Settings: the R1's Developer options page is hidden and won't scroll, and its adb was turned on at setup rather than there. So the first time needs a cable that carries data.
+
+From then on, with the R1 and the laptop on **the same network** (an R1 on a phone's hotspot can't be reached from the home network), connect and install by address:
+
+```
+adb connect <ip>:5555
+adb -s <ip>:5555 install -r -g app/build/outputs/apk/debug/app-debug.apk
+```
+
+To find an R1 whose address you don't know, look for the port on the network, then check which R1 answered:
+
+```
+for i in $(seq 1 254); do (timeout 1 bash -c "</dev/tcp/192.168.178.$i/5555" 2>/dev/null && echo 192.168.178.$i) & done; wait
+adb -s <ip>:5555 shell getprop ro.serialno
+```
+
+A reserved address for each R1 in the router saves the search.
+
+**The trade-off:** anyone on the same network can reach the R1's adb, which has root. That's acceptable on a home network. On a network you don't trust, switch it off with `adb shell su -c "'setprop persist.adb.tcp.port \"\"'"` and restart the R1.
+
+Checked on 4 December 2026: R1 A, set up over USB, then reached and checked at `192.168.178.81:5555` with no cable.
+
 ## Checked on 29 November 2026
 
 - **Side button to the laptop.** A laptop client listened on `#family` while R1 "A"'s side button was held for 2 s. The press was injected at the kernel with `sendevent`, so it went through the Magisk remap. The laptop got:
