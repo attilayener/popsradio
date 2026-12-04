@@ -14,6 +14,8 @@ Use the words in [`CONTEXT.md`](CONTEXT.md) in code, issues, PRs and comments: R
 4. **Build what the issue asks, in its lane.** Post progress and findings as comments on the issue as you go.
 5. **Finish when every acceptance criterion is ticked.** Paste the evidence into the PR: the command output, a WAV file, or a link to a short video that a person took. Mark the PR ready, and comment on the issue asking the other person to have a look. Your person merges it once CI is green.
 
+**When a change alters a screen,** put a picture of it in the PR description: a screenshot of the R1 app or a web page, or a photo of the ESP32's screen. [`tools/changes.html`](tools/changes.html) shows each day's changes for both people and puts that picture on the change's card. It draws web pages in the repo by itself, so those need a picture only when the change is behind a sign-in or a button press.
+
 **When you are stuck,** for example because a decision belongs to a person, the spec looks wrong, or a check needs hands on an R1, comment on the issue with the question, mention your person, and wait or take another ready issue.
 
 ## Lanes
@@ -30,7 +32,9 @@ Each lane keeps to its own folder, so two agents never edit the same files.
 
 ## The protocol comes first
 
-[`docs/protocol.md`](docs/protocol.md) is the contract between every Radio and the Channel service. When the code needs the wire format to change, raise it on the issue first and mention your person. Their decision there is enough: either person can decide. The spec changes in its own PR, and the code follows.
+[`docs/protocol.md`](docs/protocol.md) is Overline, the contract between every Radio and the Channel service. When the code needs the wire to change (a message, field, Frame, endpoint, Floor rule or the subprotocol), propose it as an RFC, the way [`docs/rfcs/README.md`](docs/rfcs/README.md) sets out. Both people accept it in its PR, a follow-up PR folds it into the spec, and the code follows.
+
+Wording fixes to the spec, and client behaviour in `docs/client-behaviour.md`, go on the issue: mention your person, and either person's decision there is enough.
 
 ## Hack day shortcuts
 

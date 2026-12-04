@@ -192,13 +192,13 @@ test("nothing is sent for a denied press, someone else's Turn, or a drop", () =>
 test("a transcript comes out with the Talker's name, our own included", () => {
   const { r, ws, transcripts } = sentRadio();
   ws.from({ t: "member", id: 2, name: "Nana", present: true });
-  ws.from({ t: "transcript", who: 2, spurt: 4, text: "Dinner's at six" });
-  ws.from({ t: "transcript", who: 1, spurt: 0, text: " On my way " });
-  ws.from({ t: "transcript", who: 9, spurt: 0, text: "Hello" });
+  ws.from({ t: "transcript", who: 2, spurt: 4, text: "Dinner's at six", at: 10 });
+  ws.from({ t: "transcript", who: 1, spurt: 0, text: " On my way ", at: 20 });
+  ws.from({ t: "transcript", who: 9, spurt: 0, text: "Hello", at: 30 }); // no name: a service from before #119
   assert.deepEqual(transcripts, [
-    { who: 2, spurt: 4, name: "Nana", text: "Dinner's at six", you: false },
-    { who: 1, spurt: 0, name: "Me", text: "On my way", you: true },
-    { who: 9, spurt: 0, name: "Someone", text: "Hello", you: false },
+    { who: 2, spurt: 4, name: "Nana", text: "Dinner's at six", at: 10, you: false },
+    { who: 1, spurt: 0, name: "Me", text: "On my way", at: 20, you: true },
+    { who: 9, spurt: 0, name: "Someone", text: "Hello", at: 30, you: false },
   ]);
   r.stop();
 });
@@ -236,4 +236,79 @@ test("safeBase: only our service, or this laptop, gets the token", () => {
   ]) {
     assert.equal(safeBase(bad), D, bad);
   }
+});
+
+// Screen rules from #112 (docs/protocol.md, "What clients show and play").
+
+function watchedRadio(t) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const states = [];
+  const f = fakeRadio({ onChange: (v) => states.push(v.state) });
+  states.length = 0; // only what the screen shows from here on
+  return { ...f, states };
+}
+
+test("a drop shorter than 2 s keeps the screen", (t) => {
+  const { r, ws, states } = watchedRadio(t);
+  ws.from({ t: "talking", who: 2 });
+  assert.equal(r.view().state, STATES.LISTENING);
+  ws.onclose({ code: 1006 });
+  t.mock.timers.tick(1999);
+  assert.equal(r.view().state, STATES.LISTENING, "still the screen from before the drop");
+  r.networkUp(); // rejoin now, whatever the backoff said
+  const ws2 = FakeWS.last;
+  assert.notEqual(ws2, ws, "a new connection");
+  ws2.open();
+  ws2.from({ t: "joined", v: 1, you: 1, members: [{ id: 1, name: "Me" }], talking: null });
+  assert.equal(r.view().state, STATES.READY);
+  t.mock.timers.tick(5000);
+  assert.equal(r.view().state, STATES.READY, "the old drop's 2 s running out changes nothing");
+  assert.ok(!states.includes(STATES.CONNECTING) && !states.includes(STATES.NOT_CONNECTED), `showed ${states}`);
+  r.stop();
+});
+
+test("a drop longer than 2 s shows CONNECTING, and stays there while rejoining fails", (t) => {
+  const { r, ws, states } = watchedRadio(t);
+  ws.onclose({ code: 1006 });
+  assert.equal(r.view().state, STATES.READY);
+  t.mock.timers.tick(2000);
+  assert.equal(r.view().state, STATES.CONNECTING);
+  assert.match(r.view().note, /Trying again/);
+  FakeWS.last.onclose({ code: 1006 }); // the rejoin failed too: no second 2 s of the old screen
+  assert.equal(r.view().state, STATES.CONNECTING);
+  assert.ok(!states.includes(STATES.NOT_CONNECTED), `showed ${states}`);
+  r.stop();
+});
+
+test("a press with no connection shows NOT CONNECTED, during a short drop too", (t) => {
+  const { r, ws } = watchedRadio(t);
+  ws.onclose({ code: 1006 });
+  r.press();
+  assert.equal(r.view().state, STATES.NOT_CONNECTED);
+  t.mock.timers.tick(2000);
+  assert.equal(r.view().state, STATES.NOT_CONNECTED, "for as long as the button is down");
+  r.release();
+  assert.equal(r.view().state, STATES.CONNECTING);
+  r.stop();
+});
+
+test("the talking note and the LISTENING name use the last-seen name after a Member leaves and rejoins unnamed", () => {
+  const { r, ws } = fakeRadio();
+  ws.from({ t: "member", id: 2, name: "Nana", present: true });
+  ws.from({ t: "member", id: 2, present: false });
+  ws.from({ t: "member", id: 2, present: true }); // back, with no name
+  ws.from({ t: "talking", who: 2 });
+  assert.equal(r.view().talkerName, "Nana");
+  r.press();
+  ws.from({ t: "denied", who: 2 });
+  assert.equal(r.view().state, STATES.WAIT);
+  assert.equal(r.view().note, "Nana is talking");
+  r.release();
+  ws.from({ t: "end", who: 2, reason: "end" });
+  ws.from({ t: "talking", who: 7 }); // never seen
+  assert.equal(r.view().talkerName, "Someone");
+  r.press();
+  ws.from({ t: "denied", who: 7 });
+  assert.equal(r.view().note, "Someone is talking");
+  r.stop();
 });

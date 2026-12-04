@@ -5,6 +5,9 @@
 // the spurt. The service transcribes it once and sends a `transcript` to every
 // Member, us included. Heard Turns are not sent: their Talker does it. While the
 // Channel is Private, no Turn is sent (protocol, "Private").
+//
+// The service keeps every Transcript. A Radio coming on the Channel gets the last 20
+// in `transcripts`, and the page asks /transcripts for older ones, 20 at a time.
 
 import { PCM_BYTES, SAMPLE_RATE } from "./talk-wire.js";
 
@@ -59,4 +62,28 @@ export async function sendTurn(base, token, channel, { who, spurt, frames }, fet
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const { text } = await r.json();
   return (text ?? "").trim();
+}
+
+/**
+ * The entries of a `transcripts` message or a /transcripts answer, oldest first as sent:
+ * { who, spurt, name, text, at }. `name` is the Talker's name at the time, which is not
+ * who holds that sender id now. An entry without words or a time is left out.
+ */
+export function keptList(list) {
+  return (Array.isArray(list) ? list : [])
+    .filter((e) => typeof e?.text === "string" && Number.isFinite(e.at))
+    .map(({ who, spurt, name, text, at }) => ({ who, spurt, name: name || "Someone", text: text.trim(), at }));
+}
+
+/** /transcripts on the service: the Channel's 20 Transcripts before the time `before`. */
+export function transcriptsUrl(base, token, channel, before) {
+  // TEMPORARY(hack day): the shared test token, as on the Channel route.
+  return `${base.replace(/\/+$/, "")}/transcripts?token=${encodeURIComponent(token)}&channel=${encodeURIComponent(channel)}&before=${before}`;
+}
+
+/** The Channel's Transcripts before `before`, up to 20, oldest first. An empty list means there are no more. */
+export async function olderTranscripts(base, token, channel, before, fetchImpl = globalThis.fetch) {
+  const r = await fetchImpl(transcriptsUrl(base, token, channel, before));
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return keptList((await r.json()).list);
 }

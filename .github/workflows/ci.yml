@@ -72,6 +72,11 @@ jobs:
             echo "No test:unit script yet"
           fi
 
+      # talk.html's tests (#137) use the same local service, and read the token from service/.dev.vars.
+      - name: Web tests (talk.html)
+        working-directory: .
+        run: node --test talk*.test.mjs
+
       - name: wrangler dev log
         if: always()
         run: cat wrangler-dev.log || true

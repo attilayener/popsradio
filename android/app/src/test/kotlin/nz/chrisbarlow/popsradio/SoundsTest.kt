@@ -13,6 +13,7 @@ class SoundsTest {
     private val all = mapOf(
         "chirp" to Sounds.chirp(), "buzz" to Sounds.buzz(), "busy" to Sounds.busy(),
         "kerchunk" to Sounds.kerchunk(), "roger" to Sounds.roger(), "tick" to Sounds.tick(),
+        "chime private" to Sounds.chime(private = true), "chime transcribe" to Sounds.chime(private = false),
     )
 
     private fun ms(s: ShortArray) = s.size * 1000 / Sounds.RATE
@@ -102,6 +103,30 @@ class SoundsTest {
         // A beep puts its power in one pitch; a click spreads it across many.
         for (f in listOf(500.0, 1_000.0, 2_000.0, 2_500.0, 3_000.0, 4_000.0))
             assertTrue("no pitch at $f Hz", share(s, f, 0, 8) < 0.3)
+    }
+
+    /**
+     * The mode chime (#124, docs/protocol.md "Private"): two short notes, falling for
+     * Private, rising for Transcribe, quieter than the chirp.
+     */
+    @Test fun theChimeFallsForPrivateAndRisesForTranscribe() {
+        val hi = Sounds.CHIME_HIGH_HZ; val lo = Sounds.CHIME_LOW_HZ
+        val down = Sounds.chime(private = true)
+        val n = Sounds.CHIME_NOTE_MS; val second = n + Sounds.CHIME_GAP_MS
+        assertTrue("Private starts high", share(down, hi, 20, n - 20) > 0.5)
+        assertTrue("and ends low", share(down, lo, second + 20, second + n - 20) > 0.5)
+        val up = Sounds.chime(private = false)
+        assertTrue("Transcribe starts low", share(up, lo, 20, n - 20) > 0.5)
+        assertTrue("and ends high", share(up, hi, second + 20, second + n - 20) > 0.5)
+        assertTrue("a gap between the notes", rms(down, n + 5, second - 5) < 100)
+    }
+
+    @Test fun theChimeIsShortAndQuiet() {
+        val s = Sounds.chime(private = true)
+        assertTrue("short: ${ms(s)} ms", ms(s) <= 400)
+        val chime = rms(s, 0, ms(s)); val chirp = rms(Sounds.chirp(), 0, ms(Sounds.chirp()))
+        assertTrue("quieter than the chirp: $chime vs $chirp", chime < chirp)
+        assertTrue("not the roger beep's pitch", share(s, Sounds.ROGER_HZ, 20, Sounds.CHIME_NOTE_MS - 20) < 0.1)
     }
 
     @Test fun pcmBytesAreLittleEndian() {
