@@ -20,6 +20,19 @@
 //   GET    /portal/api/changes?limit=N  {"list": [ChangeEntry, …]} newest first; N 1 to 500, default 50
 //   GET    /admin/changes?limit=N       the same, under the local-only rule below
 //
+// And the Account's Radios (#206, RFC 0003, "The Admin's claim"):
+//
+//   GET    /portal/api/radios                 {"list": [Radio, …]} the paired Radios, by name
+//   GET    /portal/api/radios/code/<code>     {"model", "name", "registered"}: what a live Pairing code belongs to
+//   POST   /portal/api/radios                 {"code", "name", "channels": [ref, …]} → 201 Radio. 404 for an
+//                                             unknown or expired code; 409 if a Radio has the name
+//   DELETE /portal/api/radios/<ref>           204: removed, and its key refused for good. 404 if unknown
+//   POST   /portal/api/radios/forget-waiting  {"forgot": n}: every Radio still waiting for an Admin
+//
+// A Radio is {"ref", "name", "model", "channels": [{"ref", "name"}, …], "addedBy", "addedAt"}.
+// A code may be typed in either case, with spaces or hyphens; a character outside its
+// alphabet is 400. The same routes are under /admin/radios, by the local-only rule below.
+//
 // ChangeEntry is in src/account.ts. The Admin is the email from Access's token,
 // `service:<client id>` for an Access service token, or `local` for /admin/channels.
 //
@@ -31,6 +44,7 @@
 // domain, so the host can't tell this laptop from production.)
 
 import type { Change } from "./account.ts";
+import type { Refused } from "./radios.ts";
 import { account, CHANNEL_RE } from "./params.ts";
 import { hasTestToken, identify } from "./identity.ts";
 
@@ -69,6 +83,7 @@ export async function admin(request: Request, env: Env, url: URL): Promise<Respo
   const on = (env as Env & { ADMIN_PLACEHOLDER?: string }).ADMIN_PLACEHOLDER === "on";
   if (!on || !hasTestToken(await identify(request, env))) return new Response("Not found\n", { status: 404 });
   if (url.pathname === "/admin/changes") return changes(request, env, url);
+  if (url.pathname.startsWith("/admin/radios")) return radios(request, env, url.pathname.replace(/^\/admin\/radios/, ""), "local");
   return channels(request, env, url.pathname.replace(/^\/admin\/channels/, ""), "local");
 }
 
@@ -78,7 +93,47 @@ export async function portalApi(request: Request, env: Env, url: URL): Promise<R
   if (who.kind !== "person" && who.kind !== "steward") return json({ error: "Sign in through the Portal" }, 401);
   const by = who.who;
   if (url.pathname === "/portal/api/changes") return changes(request, env, url);
+  if (url.pathname.startsWith("/portal/api/radios")) return radios(request, env, url.pathname.replace(/^\/portal\/api\/radios/, ""), by);
   return channels(request, env, url.pathname.replace(/^\/portal\/api\/channels/, ""), by);
+}
+
+const RADIO_REFUSED: Record<Refused, [number, string]> = {
+  "bad code": [400, "Check the code: six of 2-9 and A-Z, without 0 O 1 I L U"],
+  "no code": [404, "No Radio is waiting with that code. It may have run out: the Radio shows a new one"],
+  "bad name": [400, "Give a name: 1 to 32 characters"],
+  taken: [409, "A Radio in the Account has that name"],
+  "bad channels": [400, "Tick at least one Channel, each once, none archived"],
+  unknown: [404, "No such Radio"],
+};
+
+const refusedRadio = (why: Refused) => json({ error: RADIO_REFUSED[why][1] }, RADIO_REFUSED[why][0]);
+
+/** The routes, given the path after .../radios, for the Admin `by`. */
+async function radios(request: Request, env: Env, path: string, by: string): Promise<Response> {
+  const reg = account(env);
+  const method = request.method;
+  if (path === "" && method === "GET") return json({ list: await reg.listRadios() });
+  if (path === "" && method === "POST") {
+    const b = await body(request);
+    const chosen = b?.channels;
+    if (typeof b?.code !== "string" || typeof b.name !== "string" || !Array.isArray(chosen) || !chosen.every((c) => typeof c === "string")) {
+      return json({ error: "Give code, name and channels: a list of Channel refs" }, 400);
+    }
+    const added = await reg.addRadio(b.code, b.name, chosen, by);
+    return typeof added === "string" ? refusedRadio(added) : json(added, 201);
+  }
+  if (path === "/forget-waiting" && method === "POST") return json({ forgot: await reg.forgetWaiting() });
+  const code = /^\/code\/([^/]{1,32})$/.exec(path)?.[1];
+  if (code !== undefined && method === "GET") {
+    const found = await reg.peekCode(decodeURIComponent(code));
+    return typeof found === "string" ? refusedRadio(found) : json(found);
+  }
+  const ref = /^\/([0-9a-f]{32})$/.exec(path)?.[1];
+  if (ref && method === "DELETE") {
+    const gone = await reg.removeRadio(ref, by);
+    return gone === true ? json(null, 204) : refusedRadio(gone);
+  }
+  return json({ error: "No such admin route" }, 404);
 }
 
 /** The record of changes, newest first: `limit` of them, 50 unless it says, 500 at most. */
