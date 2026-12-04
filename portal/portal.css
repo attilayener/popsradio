@@ -20,6 +20,7 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 .btn.icon-only { padding: 6px 0; width: 40px; justify-content: center; }
 
 .status { padding: 10px 14px; border-radius: 12px; border: 1.5px solid var(--good); margin: 16px 0; }
+.problem { color: var(--bad); font-weight: 700; margin: 6px 0 0; flex-basis: 100%; }
 .status.error { border-color: var(--bad); color: var(--bad); font-weight: 700; }
 
 .channels { list-style: none; padding: 0; margin: 20px 0 0; display: grid; gap: 12px; }

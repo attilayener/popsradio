@@ -1,6 +1,6 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=253";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=253";
 import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=253";
 
 const api = portalApi();
@@ -16,6 +16,27 @@ function say(text, error = false) {
   s.textContent = text;
   s.classList.toggle("error", error);
   s.hidden = !text;
+}
+
+/** Shows a name's problem by its field (or clears it), so the Admin sees it where they're typing. */
+function fieldProblem(input, problem, text) {
+  problem.textContent = text ?? "";
+  problem.hidden = !text;
+  if (text) input.setAttribute("aria-invalid", "true");
+  else input.removeAttribute("aria-invalid");
+}
+
+/** Channel names are lower case (#267): turn capitals to lower case as the Admin types. */
+function nameField(input, problem) {
+  input.addEventListener("input", () => {
+    const { selectionStart: from, selectionEnd: to } = input;
+    const lower = input.value.toLowerCase();
+    if (lower !== input.value) {
+      input.value = lower;
+      input.setSelectionRange(from, to);
+    }
+    fieldProblem(input, problem, null);
+  });
 }
 
 function el(tag, props = {}, ...kids) {
@@ -109,16 +130,21 @@ function archivedItem(c) {
 function startRename(li, c) {
   say("");
   const input = el("input", { value: c.name, maxLength: 32, autocomplete: "off", spellcheck: false });
+  const problemEl = el("p", { id: `rename-problem-${c.ref}`, className: "problem", hidden: true });
   input.setAttribute("aria-label", `New name for ${c.name}`);
+  input.setAttribute("aria-describedby", problemEl.id);
+  nameField(input, problemEl);
   const form = el("form", { className: "rename" }, input,
     el("button", { type: "submit", className: "btn small primary", textContent: "Save" }),
-    button("Cancel", () => { say(""); draw(); }));
+    button("Cancel", () => { say(""); draw(); }),
+    problemEl);
   form.onsubmit = (e) => {
     e.preventDefault();
-    const name = input.value.trim();
+    const name = asName(input.value);
     if (name === c.name) return draw();
     const problem = nameProblem(name);
-    if (problem) return say(problem, true);
+    fieldProblem(input, problemEl, problem);
+    if (problem) return input.focus();
     act(() => api.rename(c.ref, name), `Renamed ${c.name} to ${name}. Its Transcripts and Radios stay with it.`);
   };
   li.querySelector(".head").replaceWith(form);
@@ -149,13 +175,15 @@ function draw() {
 $("add").onsubmit = (e) => {
   e.preventDefault();
   const input = $("new-name");
-  const name = input.value.trim();
+  const name = asName(input.value);
   const problem = nameProblem(name);
-  if (problem) return say(problem, true);
+  fieldProblem(input, $("new-name-problem"), problem);
+  if (problem) return input.focus();
   act(async () => {
     await api.create(name);
     input.value = "";
   }, `Added ${name}.`);
 };
 
+nameField($("new-name"), $("new-name-problem"));
 act(() => api.list());
