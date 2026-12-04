@@ -14,8 +14,8 @@
      /portal/api/channels, at this origin, behind the same sign-in.
      ?v=: bump when portal.css or the scripts change (GitHub Pages caches 10 min). -->
 <link rel="stylesheet" href="/site.css">
-<link rel="stylesheet" href="/portal/portal.css?v=267">
-<script type="module" src="/portal/page.js?v=267"></script>
+<link rel="stylesheet" href="/portal/portal.css?v=253">
+<script type="module" src="/portal/page.js?v=253"></script>
 </head>
 <body>
 <header class="top">
@@ -48,6 +48,14 @@
     <h2>Archived</h2>
     <p class="muted">An archived Channel is off every Radio and keeps its Transcripts. Bring it back, or delete it for good.</p>
     <ol id="archived" class="channels" aria-label="Archived Channels"></ol>
+  </div>
+
+  <div id="changes-part" role="region" aria-labelledby="changes-title">
+    <h2 id="changes-title">Recent changes</h2>
+    <p class="muted">Who changed which Channel, and when, newest first.</p>
+    <ol id="changes" class="changes" aria-label="Recent changes"></ol>
+    <p id="changes-note" class="muted" hidden></p>
+    <button id="more-changes" class="btn small" type="button" hidden>Show more</button>
   </div>
 </main>
 

@@ -6,6 +6,7 @@
 // so there's no token and no CORS. Every answer is JSON; an error is {"error": "..."}.
 
 const API = "/portal/api/channels";
+const CHANGES = "/portal/api/changes"; // the record of Admins' changes (#252)
 const NAME_RE = /^[a-z0-9-]{1,32}$/;
 
 /** What the Admin is told when Access's sign-in has run out. */
@@ -21,10 +22,10 @@ export class PortalError extends Error {
 
 /** The admin API's calls. Each gives the answer's JSON, or throws a PortalError. */
 export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis)) {
-  async function call(method, path = "", body) {
+  async function call(method, path = "", body, base = API) {
     let res;
     try {
-      res = await fetchImpl(API + path, {
+      res = await fetchImpl(base + path, {
         method,
         credentials: "same-origin",
         headers: body === undefined ? {} : { "Content-Type": "application/json" },
@@ -51,6 +52,7 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis)) {
     archive: (ref, archived) => call("PATCH", `/${ref}`, { archived }),
     reorder: async (refs) => (await call("PUT", "/order", { refs })).list,
     remove: (ref) => call("DELETE", `/${ref}`),
+    changes: async (limit) => (await call("GET", `?limit=${limit}`, undefined, CHANGES)).list,
   };
 }
 
@@ -98,4 +100,62 @@ export function moved(list, ref, step) {
 /** The words of the delete confirm: what goes, for good. */
 export function deleteWarning(name) {
   return `Delete ${name}? The Channel and all its Transcripts go for good. This can't be undone.`;
+}
+
+// The recent changes (#253): GET /portal/api/changes gives entries newest first, each
+// {at, admin, action, ref, name, from?, order?} (service/README.md, "The record of changes").
+
+/** How many changes the page shows first. */
+export const CHANGES_FIRST = 20;
+const CHANGES_MAX = 500; // the most the service gives
+
+/** The limit for "Show more", or null if there's no more: the last page wasn't full, or it's at the most. */
+export function moreLimit(limit, got) {
+  if (got < limit || limit >= CHANGES_MAX) return null;
+  return Math.min(limit + CHANGES_FIRST, CHANGES_MAX);
+}
+
+/** What the Admin did, as words and Channel names ({name}), so the page can set the names apart. */
+export function changeParts(e) {
+  const name = { name: e.name };
+  switch (e.action) {
+    case "renamed":
+      return ["renamed ", { name: e.from }, " to ", name];
+    case "reordered": {
+      if (!e.order?.length) return ["put the Channels in a new order"];
+      const names = e.order.flatMap((n, i) => (i ? [", ", { name: n }] : [{ name: n }]));
+      return ["put the Channels in the order ", ...names];
+    }
+    default: // created, archived, brought back, deleted, and anything newer
+      return [`${e.action} `, name];
+  }
+}
+
+/** The change as plain words. */
+export function changeText(e) {
+  return changeParts(e).map((p) => (typeof p === "string" ? p : p.name)).join("");
+}
+
+/** Who made the change: an Admin's email, a script with an Access service token, or a local test. */
+export function adminText(admin = "") {
+  if (admin === "local") return "a local test";
+  if (admin.startsWith("service:")) return `a script (${admin.slice("service:".length)})`;
+  return admin;
+}
+
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** When, in the browser's own time: "Today, 2:02 pm", "Yesterday, …", "Thu 3 Dec, …", with the year if it isn't this one. */
+export function whenText(iso, now = new Date()) {
+  const t = new Date(iso);
+  if (isNaN(t)) return iso;
+  const h = t.getHours();
+  const time = `${h % 12 || 12}:${String(t.getMinutes()).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`;
+  const dayOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
+  if (dayOf(t) === dayOf(now)) return `Today, ${time}`;
+  if (dayOf(t) === yesterday) return `Yesterday, ${time}`;
+  const year = t.getFullYear() === now.getFullYear() ? "" : ` ${t.getFullYear()}`;
+  return `${DAYS[t.getDay()]} ${t.getDate()} ${MONTHS[t.getMonth()]}${year}, ${time}`;
 }

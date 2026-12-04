@@ -34,6 +34,15 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 #archived li { border-style: dashed; }
 #archived .name { color: var(--muted); }
 
+/* Recent changes (#253): a plain list, quieter than the Channels above. */
+.changes { list-style: none; padding: 0; margin: 16px 0 12px; border-top: 1.5px solid var(--line); }
+.changes li { padding: 10px 2px; border-bottom: 1.5px solid var(--line); display: grid; gap: 2px; }
+.changes .meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 0.85rem; color: var(--muted); }
+.changes time { font: 500 0.85rem "IBM Plex Mono", monospace; }
+.changes .by { overflow-wrap: anywhere; }
+.changes .what { overflow-wrap: anywhere; }
+.changes .name { font: 600 0.95rem "IBM Plex Mono", monospace; }
+
 dialog { background: var(--panel); color: var(--ink); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 22px; max-width: 28rem; }
 dialog::backdrop { background: rgb(0 0 0 / 0.5); }
 dialog p { font-weight: 700; }

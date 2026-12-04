@@ -1,12 +1,15 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=267";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=253";
+import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=253";
 
 const api = portalApi();
 const $ = (id) => document.getElementById(id);
 let channels = [];
 let busy = false;
 let loaded = false;
+let changesLimit = CHANGES_FIRST; // how many recent changes to show (#253)
+let changesGot = 0;
 
 function say(text, error = false) {
   const s = $("status");
@@ -64,8 +67,41 @@ async function act(change, done) {
   } finally {
     busy = false;
     draw();
+    loadChanges(); // the change just made, or anyone else's
   }
 }
+
+/** The recent changes (#253), newest first, from GET /portal/api/changes. */
+async function loadChanges() {
+  const note = $("changes-note");
+  try {
+    const list = await api.changes(changesLimit);
+    changesGot = list.length;
+    $("changes").replaceChildren(...list.map(changeItem));
+    note.textContent = list.length ? "" : "No changes yet.";
+  } catch (e) {
+    changesGot = 0;
+    note.textContent = `Couldn't load the recent changes. ${e.message}`;
+  }
+  note.hidden = !note.textContent;
+  $("more-changes").hidden = moreLimit(changesLimit, changesGot) === null;
+}
+
+function changeItem(e) {
+  const what = changeParts(e).map((p) => (typeof p === "string" ? p : el("span", { className: "name", textContent: p.name })));
+  const when = el("time", { dateTime: e.at, textContent: whenText(e.at) });
+  when.title = new Date(e.at).toLocaleString();
+  return el("li", {},
+    el("div", { className: "meta" }, when, el("span", { className: "by", textContent: adminText(e.admin) })),
+    el("div", { className: "what" }, ...what));
+}
+
+$("more-changes").onclick = () => {
+  const next = moreLimit(changesLimit, changesGot);
+  if (next === null) return;
+  changesLimit = next;
+  loadChanges();
+};
 
 function liveItem(c, i, count) {
   const head = el("div", { className: "head" },
