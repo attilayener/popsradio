@@ -582,7 +582,7 @@ updates this Radio.
 - at least once an hour while it is running, with `If-None-Match`.
 
 What a Radio does with a new list, such as staying on a renamed Channel, is
-client behaviour and not part of this specification.
+client behaviour and not part of this specification. It is in {{CLIENT-BEHAVIOUR}}.
 
 # Control Messages
 
