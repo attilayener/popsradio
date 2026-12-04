@@ -2,6 +2,23 @@
 .portal { max-width: 46rem; padding-top: 36px; padding-bottom: 72px; }
 .portal h1 { font-size: clamp(2rem, 5vw, 3rem); }
 
+/* site.css gives .btn a display, which would beat the hidden attribute (Show more). */
+.portal [hidden] { display: none !important; }
+
+/* The Account switcher (#337): which Account, and the Person's role in it. */
+.account-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 20px 0 0; }
+.account-bar label { font-weight: 700; }
+.account-bar select {
+  font: 700 1rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel);
+  border: 1.5px solid var(--line); border-radius: 12px; padding: 8px 12px; min-height: 44px; max-width: 100%;
+}
+.account-bar select:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+.account-bar .account-name { font: 700 1.1rem "Atkinson Hyperlegible", sans-serif; }
+.role { font: 700 0.8rem/1.2 "Atkinson Hyperlegible", sans-serif; border: 1.5px solid var(--muted); color: var(--muted); border-radius: 999px; padding: 4px 10px; }
+.role[data-role="owner"] { border-color: var(--accent); color: var(--accent); }
+.role[data-role="admin"] { border-color: var(--ink); color: var(--ink); }
+.note { padding: 12px 16px; border-radius: 12px; border: 1.5px dashed var(--line); background: var(--panel); margin: 16px 0; }
+
 /* The menu (#253): plain tabs on a rule, the chosen one underlined in the accent. */
 .menu { margin: 24px 0 20px; border-bottom: 1.5px solid var(--line); }
 .menu [role="tablist"] { display: flex; flex-wrap: wrap; gap: 0 4px; }
@@ -62,6 +79,7 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 .changes .by { overflow-wrap: anywhere; }
 .changes .what { overflow-wrap: anywhere; }
 .changes .name { font: 600 0.95rem "IBM Plex Mono", monospace; }
+.changes .person { font-weight: 700; overflow-wrap: anywhere; }
 
 dialog { background: var(--panel); color: var(--ink); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 22px; max-width: 28rem; }
 dialog::backdrop { background: rgb(0 0 0 / 0.5); }

@@ -15,7 +15,7 @@ export { Directory } from "./directory";
 
 /** One of the service's routes: its path, the methods it answers, and what answers it. */
 export interface Route {
-  /** The path, with `:ref` for a Channel's reference and `:channel` for a Channel's name. */
+  /** The path, with `:ref` for a Channel's reference, `:channel` for a Channel's name, and `:who` for a Person's URL-encoded email. */
   path: string;
   methods: string[];
   handle: (request: Request, env: Env, url: URL) => Promise<Response> | Response;
@@ -27,6 +27,10 @@ export interface Route {
  * route added here without one fails the build, and one added anywhere else isn't
  * reachable. A method not listed is still handed to the route, which refuses it (404 or
  * 405); the isolation suite checks that each one does.
+ *
+ * The Portal's rows (/portal/api/…) say only which paths reach portalApi. Who may use
+ * each is its role rule, in admin.ts's own ROUTES (#337); the isolation suite checks
+ * that the two tables list the same Portal routes.
  */
 export const ROUTES: Route[] = [
   { path: "/", methods: ["GET", "HEAD"], handle: home },
@@ -41,10 +45,13 @@ export const ROUTES: Route[] = [
   { path: "/portal/api/channels/order", methods: ["PUT"], handle: portalApi },
   { path: "/portal/api/channels/:ref", methods: ["PATCH", "DELETE"], handle: portalApi },
   { path: "/portal/api/changes", methods: ["GET"], handle: portalApi },
+  { path: "/portal/api/accounts", methods: ["GET"], handle: portalApi },
+  { path: "/portal/api/people", methods: ["GET"], handle: portalApi },
+  { path: "/portal/api/people/:who", methods: ["PATCH", "DELETE"], handle: portalApi },
 ];
 
 /** What each `:part` of a route's path matches. */
-const PART: Record<string, string> = { ":ref": "[0-9a-f]{32}", ":channel": "[^/]+" };
+const PART: Record<string, string> = { ":ref": "[0-9a-f]{32}", ":channel": "[^/]+", ":who": "[^/]+" };
 /** Each route, with the pattern its path matches. */
 const MATCHES = ROUTES.map((r) => ({ route: r, re: new RegExp(`^${r.path.split("/").map((p) => PART[p] ?? p).join("/")}$`) }));
 

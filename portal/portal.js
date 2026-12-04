@@ -7,6 +7,9 @@
 
 const API = "/portal/api/channels";
 const CHANGES = "/portal/api/changes"; // the record of Admins' changes (#252)
+const ACCOUNTS = "/portal/api/accounts"; // the Accounts the Person is in, with their role in each (#337)
+/** The header each call names the chosen Account in (#337). */
+export const ACCOUNT_HEADER = "Pops-Account";
 const NAME_RE = /^[a-z0-9-]{1,32}$/;
 
 /** What the Admin is told when Access's sign-in has run out. */
@@ -20,15 +23,21 @@ export class PortalError extends Error {
   }
 }
 
-/** The admin API's calls. Each gives the answer's JSON, or throws a PortalError. */
-export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis)) {
+/**
+ * The admin API's calls. Each gives the answer's JSON, or throws a PortalError. Each
+ * but accounts() names the Account `account()` gives, if it gives one (#337).
+ */
+export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account = () => null) {
   async function call(method, path = "", body, base = API) {
+    const headers = body === undefined ? {} : { "Content-Type": "application/json" };
+    const named = base === ACCOUNTS ? null : account();
+    if (named) headers[ACCOUNT_HEADER] = named;
     let res;
     try {
       res = await fetchImpl(base + path, {
         method,
         credentials: "same-origin",
-        headers: body === undefined ? {} : { "Content-Type": "application/json" },
+        headers,
         body: body === undefined ? undefined : JSON.stringify(body),
       });
     } catch {
@@ -53,7 +62,44 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis)) {
     reorder: async (refs) => (await call("PUT", "/order", { refs })).list,
     remove: (ref) => call("DELETE", `/${ref}`),
     changes: async (limit) => (await call("GET", `?limit=${limit}`, undefined, CHANGES)).list,
+    accounts: () => call("GET", "", undefined, ACCOUNTS),
   };
+}
+
+// The Account switcher (#337): GET /portal/api/accounts gives {who, list}, each
+// {account, name, role}, oldest first; every other call names the chosen one.
+
+/** Where the browser keeps the chosen Account, so a reload opens it. */
+export const ACCOUNT_KEY = "portal.account";
+
+/** The Account to show: `saved` if the Person is still in it, otherwise their first; null in none. */
+export function chooseAccount(list, saved) {
+  return list.some((a) => a.account === saved) ? saved : (list[0]?.account ?? null);
+}
+
+/** A role as the Portal says it. */
+export function roleText(role) {
+  return { owner: "Owner", admin: "Admin" }[role] ?? "No role";
+}
+
+/** An Account's name, or its place in the list until it has one. */
+export function accountLabel(a, i) {
+  return a.name ?? `Account ${i + 1}`;
+}
+
+/** The switcher's choices: each Account and the Person's role in it. */
+export function switcherOptions(list) {
+  return list.map((a, i) => ({ value: a.account, text: `${accountLabel(a, i)} (${roleText(a.role)})` }));
+}
+
+/** Whether `role` manages the Account's Channels: Owners and Admins do. */
+export function canManage(role) {
+  return role === "owner" || role === "admin";
+}
+
+/** What a Person with no role in the Account sees in place of its Channels. */
+export function noRoleNote(label) {
+  return `You have no role in ${label}, so you can't change its Channels. Its Owners and Admins can.`;
 }
 
 /** What the Admin typed, as a Channel name: names are lower case, so a capital never fails one. */
@@ -115,10 +161,21 @@ export function moreLimit(limit, got) {
   return Math.min(limit + CHANGES_FIRST, CHANGES_MAX);
 }
 
-/** What the Admin did, as words and Channel names ({name}), so the page can set the names apart. */
+const ROLE_GIVEN = { owner: " an Owner", admin: " an Admin" };
+
+/** What the Admin did, as words, Channel names ({name}) and Persons ({person}), so the page can set those apart. */
 export function changeParts(e) {
   const name = { name: e.name };
+  const person = { person: e.name };
   switch (e.action) {
+    case "role changed":
+      return ROLE_GIVEN[e.role] ? ["made ", person, ROLE_GIVEN[e.role]] : ["took ", person, "'s role away"];
+    case "left":
+      return ["left the Account"];
+    case "added":
+      return ["added ", person];
+    case "moved in":
+      return ["moved the Account in"];
     case "renamed":
       return ["renamed ", { name: e.from }, " to ", name];
     case "reordered": {
@@ -133,7 +190,7 @@ export function changeParts(e) {
 
 /** The change as plain words. */
 export function changeText(e) {
-  return changeParts(e).map((p) => (typeof p === "string" ? p : p.name)).join("");
+  return changeParts(e).map((p) => (typeof p === "string" ? p : (p.name ?? p.person))).join("");
 }
 
 /** Who made the change: an Admin's email, a script with an Access service token, or a local test. */

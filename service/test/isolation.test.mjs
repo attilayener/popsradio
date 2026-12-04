@@ -64,6 +64,8 @@ async function twoAccounts() {
   dir.exec("INSERT INTO radio_keys (key, account) VALUES ('bea-radio-key', ?)", B);
   const b = w.register(B);
   b.addPerson("bea@example.com", "owner");
+  b.addPerson("bo@example.com", "admin");
+  dir.exec("INSERT INTO persons (who, account, role) VALUES ('bo@example.com', ?, 'admin')", B);
   const garden = b.create("garden", "bea@example.com");
   const shed = b.create("shed", "bea@example.com");
   for (const c of [garden, shed]) w.transcripts.set(b.resolve(c.name).object, [{ who: 1, name: "Bea", spurt: 2, text: `secret in ${c.name}`, at: 1000 }]);
@@ -77,8 +79,11 @@ async function twoAccounts() {
     targets: [garden, shed].map((c) => ({ ref: c.ref, name: c.name })),
     /** A Channel that is in no Account. */
     nowhere: { ref: "0123456789abcdef0123456789abcdef", name: "nowhere" },
+    /** B's Persons as A might aim at them, by email, and a Person in no Account. */
+    people: [{ who: "bea@example.com" }, { who: "bo@example.com" }],
+    nobody: { who: "nobody@example.com" },
     /** What only B has, none of which an answer to A may contain. */
-    secrets: ["garden", "shed", "secret in", "bea@example.com", garden.ref, shed.ref, B],
+    secrets: ["garden", "shed", "secret in", "bea@example.com", "bo@example.com", garden.ref, shed.ref, B],
   };
 }
 
@@ -103,7 +108,7 @@ function state(w) {
  * What every route answers to A aimed at B's things, by `${method} ${path}`.
  *
  * `aimed(t, ctx)` gives the requests aimed at Channel `t` ({ref, name}): B's, or one in no
- * Account. `refused[credential]` is the answer's status, the same for both: 404 where
+ * Account. With `on: "people"`, `t` is a Person ({who}) instead: B's, or one in no Account. `refused[credential]` is the answer's status, the same for both: 404 where
  * the route looks a reference up, the protocol's 400 `No such Channel` where a Radio
  * names a Channel (docs/protocol.md), 400 for an order naming a ref not in the Account,
  * and 401 (or the local-only route's 404) for a credential the route doesn't take at all.
@@ -111,7 +116,8 @@ function state(w) {
  * `implicit(ctx)` gives the requests for a route that names nothing: the Account is the
  * credential's alone. Its answer must hold nothing of B's, and B must be unchanged.
  */
-const portalOnly = (status) => ({ owner: status, admin: status, person: status, "service token": status, "radio key": 401, "test token": 401 });
+// A Person with no role (Pat) is refused by the role rule (#337), 403, before any ref is looked up.
+const portalOnly = (status) => ({ owner: status, admin: status, person: 403, "service token": status, "radio key": 401, "test token": 401 });
 const radioOnly = (status) => ({ owner: 401, admin: 401, person: 401, "service token": 401, "radio key": 401, "test token": status });
 const localOnly = (status) => ({ owner: 404, admin: 404, person: 404, "service token": 404, "radio key": 404, "test token": status });
 const preflight = { owner: 204, admin: 204, person: 204, "service token": 204, "radio key": 204, "test token": 204 };
@@ -147,6 +153,16 @@ export const CASES = {
   "OPTIONS /transcripts": { aimed: (t) => [{ path: `/transcripts?channel=${t.name}&before=${MAX}`, method: "OPTIONS" }], refused: preflight },
   ...channelRoutes("/admin", localOnly),
   ...channelRoutes("/portal/api", portalOnly),
+  "GET /portal/api/accounts": { implicit: () => [{ path: "/portal/api/accounts" }] },
+  "GET /portal/api/people": { implicit: () => [{ path: "/portal/api/people" }] },
+  // Only an Owner gets past the role rule, to find no such Person in A; Ada and Pat are 403 at it.
+  "PATCH /portal/api/people/:who": {
+    on: "people",
+    aimed: (t) => ["owner", "admin", "none"].map((role) => ({ path: `/portal/api/people/${encodeURIComponent(t.who)}`, method: "PATCH", body: { role } })),
+    refused: { ...portalOnly(404), admin: 403 },
+  },
+  // Removing someone else is #339: today it is refused to everyone, before any register is asked.
+  "DELETE /portal/api/people/:who": { on: "people", aimed: (t) => [{ path: `/portal/api/people/${encodeURIComponent(t.who)}`, method: "DELETE" }], refused: portalOnly(403) },
 };
 
 /** `${method} ${path}` for every method of every route in `routes` that `cases` has no case for. */
@@ -187,11 +203,13 @@ for (const [route, c] of Object.entries(CASES)) {
       const { w } = ctx;
       if (c.aimed) {
         const before = state(w);
-        for (const target of ctx.targets) {
+        const [targets, nowhere] = c.on === "people" ? [ctx.people, ctx.nobody] : [ctx.targets, ctx.nowhere];
+        for (const target of targets) {
+          target.name ??= target.who;
           for (const [i, req] of c.aimed(target, ctx).entries()) {
             const atB = await answer(await send(w, req, credential));
             assert.deepEqual(state(w), before, `${route} #${i} at B's ${target.name} changed something`);
-            const atNowhere = await answer(await send(w, c.aimed(ctx.nowhere, ctx)[i], credential));
+            const atNowhere = await answer(await send(w, c.aimed(nowhere, ctx)[i], credential));
             assert.deepEqual(state(w), before, `${route} #${i} at a Channel in no Account changed something`);
             assert.equal(atB, atNowhere, `${route} #${i}: B's ${target.name} answers as one in no Account does`);
             assert.equal(Number(atB.slice(0, 3)), c.refused[kind], `${route} #${i} at B's ${target.name}: ${atB}`);
@@ -227,7 +245,7 @@ for (const route of ROUTES) {
     for (const method of METHODS.filter((m) => !route.methods.includes(m))) {
       const ctx = await twoAccounts();
       const { credential, ref, name } = owned(route.path, ctx);
-      const path = route.path.replace(":ref", ref).replace(":channel", name);
+      const path = route.path.replace(":ref", ref).replace(":channel", name).replace(":who", encodeURIComponent(credential.as ?? "x"));
       const before = state(ctx.w);
       const r = await ctx.w.call(`${path}?channel=${name}&who=1&spurt=1&before=${MAX}&name=Pop`, {
         method,
@@ -241,6 +259,38 @@ for (const route of ROUTES) {
     }
   });
 }
+
+test("A's Persons naming B in the Pops-Account header get 404 No such Account on every Portal route, and nothing changes", async () => {
+  const ctx = await twoAccounts();
+  const before = state(ctx.w);
+  const sample = { ":ref": ctx.targets[0].ref, ":who": encodeURIComponent("bea@example.com") };
+  for (const route of ROUTES.filter((r) => r.path.startsWith("/portal/api/"))) {
+    const path = route.path.replace(/:\w+/g, (p) => sample[p]);
+    for (const method of route.methods) {
+      for (const kind of ["owner", "admin", "person", "service token"]) {
+        const req = { method, headers: { "Pops-Account": B }, ...(method !== "GET" && { body: { name: "mine", role: "owner", refs: [ctx.targets[0].ref] } }) };
+        const r = await ctx.w.call(path, { ...req, as: CREDENTIALS[kind].as });
+        const text = await r.text();
+        if (route.path === "/portal/api/accounts") {
+          // Names no Account: the header is no use here, and the list is A's alone.
+          for (const s of ctx.secrets) assert.ok(!text.includes(s), `${method} ${route.path} as ${kind} answered with B's ${s}`);
+        } else {
+          assert.equal(`${r.status} ${text}`, '404 {"error":"No such Account"}', `${method} ${route.path} as ${kind}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(state(ctx.w), before);
+});
+
+test("the Worker's table and admin.ts's role table list the same Portal routes", async () => {
+  const { ROUTES: RULES } = await import("../src/admin.ts");
+  const sample = { ":ref": "0123456789abcdef0123456789abcdef", ":who": "pat%40example.com" };
+  const worker = ROUTES.filter((r) => r.path.startsWith("/portal/api/") && r.path !== "/portal/api/accounts") // /accounts names no Account, so has no role rule
+    .flatMap((r) => r.methods.map((m) => ({ method: m, path: r.path.replace("/portal/api", "").replace(/:\w+/g, (p) => sample[p]) })));
+  for (const rule of RULES) assert.ok(worker.some((w) => w.method === rule.method && rule.path.test(w.path)), `${rule.method} ${rule.path} has a role rule but no row in the Worker's ROUTES`);
+  for (const w of worker) assert.ok(RULES.some((rule) => rule.method === w.method && rule.path.test(w.path)), `${w.method} ${w.path} is in the Worker's ROUTES but has no role rule`);
+});
 
 test("a path in no route is 404 before anyone is asked who they are, and changes nothing", async () => {
   const ctx = await twoAccounts();
@@ -271,7 +321,7 @@ test("a Channel name both Accounts use means A's own Channel to A's Radio, and n
   // And A's Persons, aiming at B's kitchen by its reference, reach nothing.
   for (const kind of ["owner", "admin", "person", "service token"]) {
     const r = await send(w, { path: `/portal/api/channels/${bKitchen.ref}`, method: "PATCH", body: { name: "mine" } }, CREDENTIALS[kind]);
-    assert.equal(r.status, 404, kind);
+    assert.equal(r.status, kind === "person" ? 403 : 404, kind); // Pat has no role: refused at the role rule
   }
   assert.equal(w.register(B).resolve("kitchen").ref, bKitchen.ref);
 });
