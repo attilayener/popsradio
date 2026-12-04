@@ -7,7 +7,13 @@
   // Served only at our own domain. Cloudflare creates the DNS record and
   // certificate on deploy. One level under chrisbarlow.nz, so the free
   // *.chrisbarlow.nz certificate covers it.
-  "routes": [{ "pattern": "pops-api.chrisbarlow.nz", "custom_domain": true }],
+  "routes": [
+    { "pattern": "pops-api.chrisbarlow.nz", "custom_domain": true },
+    // The Portal's admin API, on the site's own host so the Access sign-in comes
+    // with it (#204). The site's DNS record is proxied for this; the rest of the
+    // site is still GitHub Pages.
+    { "pattern": "popsradio.chrisbarlow.nz/portal/api/*", "zone_name": "chrisbarlow.nz" }
+  ],
   "workers_dev": false,
   "preview_urls": false,
   "durable_objects": {
@@ -23,7 +29,15 @@
   // A Member not heard from (no ping, message or Frame) for this many ms is
   // dropped (#87). Radios ping every 30 s. `wrangler dev --var STALE_MS:3000`
   // shortens it for a quick local smoke run.
-  "vars": { "STALE_MS": "75000" },
+  //
+  // ACCESS_TEAM_DOMAIN and ACCESS_AUD: the Cloudflare Access team and the audience
+  // tag of its "Pop's Radio Portal" app, which the Portal API's tokens must carry
+  // (#204, src/access.ts). Not secrets: the tag only names the app.
+  "vars": {
+    "STALE_MS": "75000",
+    "ACCESS_TEAM_DOMAIN": "cgbarlow.cloudflareaccess.com",
+    "ACCESS_AUD": "cb933427c5071849e27ab82c00de2318bc98b898791ebd8f1bca8dd0424dd665"
+  },
   // Free-plan Durable Objects must be SQLite-backed.
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Channel"] },
