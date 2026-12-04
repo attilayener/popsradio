@@ -16,6 +16,10 @@
 
 import { radio as testRadio, frame, writeHeader, readHeader, BASE, TOKEN, sleep, hex } from "./radio.mjs";
 import { wav } from "./recorder.mjs";
+import http from "node:http";
+import https from "node:https";
+import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 
 const STALE_MS = Number(process.env.STALE_MS ?? 75_000);
 // Every Member here pings well inside STALE_MS, as a Radio does, unless it's told not to.
@@ -29,6 +33,43 @@ let failed = 0;
 function check(ok, what) {
   ok ? passed++ : failed++;
   console.log(`${ok ? "  ok  " : "  FAIL"} ${what}`);
+}
+
+/**
+ * A bare WebSocket opening handshake, offering `protocol` if given, so the raw answer
+ * can be read: the status, the Sec-WebSocket-Protocol header on a 101, and the body
+ * of a refusal. An upgraded socket is closed straight away.
+ */
+function handshake(channel, name, protocol) {
+  const url = new URL(`${BASE}/channel/${channel}/ws?token=${encodeURIComponent(TOKEN ?? "")}&name=${encodeURIComponent(name)}`);
+  const headers = { Connection: "Upgrade", Upgrade: "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": randomBytes(16).toString("base64") };
+  if (protocol) headers["Sec-WebSocket-Protocol"] = protocol;
+  return new Promise((ok, fail) => {
+    const req = (url.protocol === "https:" ? https : http).request(url, { headers });
+    req.on("upgrade", (res, socket) => {
+      socket.destroy();
+      ok({ status: res.statusCode, protocol: res.headers["sec-websocket-protocol"] });
+    });
+    req.on("response", (res) => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (d) => (body += d));
+      res.on("end", () => ok({ status: res.statusCode, body }));
+    });
+    req.on("error", fail);
+    req.end();
+  });
+}
+
+// The wrangler dev log, for the service's `no subprotocol` line: $WRANGLER_LOG, or
+// wrangler-dev.log here, where CI writes it. Null when there's no log to read.
+const WRANGLER_LOG = process.env.WRANGLER_LOG ?? new URL("../wrangler-dev.log", import.meta.url).pathname;
+async function logHas(text, ms = 3000) {
+  if (!existsSync(WRANGLER_LOG)) return null;
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
+    if (readFileSync(WRANGLER_LOG, "utf8").includes(text)) return true;
+  }
+  return false;
 }
 
 console.log(`Channel service checks against ${BASE}\n`);
@@ -50,6 +91,34 @@ check((await get(`/channel/fam/ws?token=${TOKEN}&name=`)) === 400, "empty name i
 check((await get(`/channel/fam/ws?token=${TOKEN}&name=${"x".repeat(33)}`)) === 400, "33-character name is 400");
 check((await get(`/channel/fam/ws?token=${TOKEN}&name=Pop`)) === 426, "a plain request (not a WebSocket) is 426");
 check(!(await radio(`t-${RUN}`, "Nope", { token: "wrong" }).opened), "a WebSocket with the wrong token doesn't open");
+
+console.log("\nThe Overline subprotocol (RFC 0001)");
+const sub = `s-${RUN}`; // raw handshakes that upgrade
+const sub2 = `s2-${RUN}`; // refusals, then Radios that check none of them joined
+let shake = await handshake(sub, "Offered", "overline.v1");
+check(shake.status === 101 && shake.protocol === "overline.v1", "offered overline.v1: the 101 says Sec-WebSocket-Protocol: overline.v1");
+shake = await handshake(sub, "Several", "overline.v9, overline.v1");
+check(shake.status === 101 && shake.protocol === "overline.v1", "offered overline.v9, overline.v1: the 101 picks overline.v1");
+shake = await handshake(sub, "None");
+check(shake.status === 101 && shake.protocol === undefined, "offered nothing: 101 with no subprotocol");
+shake = await handshake(sub2, "Future", "overline.v9");
+check(shake.status === 400 && shake.body === "No supported Overline version\n", "offered only overline.v9: 400 No supported Overline version");
+shake = await handshake(sub2, "Chat", "chat");
+check(shake.status === 400 && shake.body === "No supported Overline version\n", "offered only chat: 400");
+const offers = radio(sub2, "Offers", { protocols: ["overline.v1"] });
+check((await offers.opened) && offers.ws.protocol === "overline.v1", "a WebSocket offering overline.v1 opens, and its protocol is overline.v1");
+const offersJoined = await offers.waitFor((m) => m.t === "joined");
+check(offersJoined?.v === 1, "and joined says v 1");
+check(offersJoined?.members?.map((m) => m.name).join() === "Offers", "the refused offers added no Member");
+const plain = radio(sub2, `Plain-${RUN}`);
+check((await plain.opened) && plain.ws.protocol === "", "a WebSocket offering nothing still opens, with no protocol");
+check((await plain.waitFor((m) => m.t === "joined"))?.v === 1, "and joined says v 1");
+check(!(await radio(sub2, "Refused", { protocols: ["overline.v9"] }).opened), "a WebSocket offering only overline.v9 doesn't open");
+const logged = await logHas(`no subprotocol: name="Plain-${RUN}"`);
+if (logged !== null) check(logged, "the service logs no subprotocol with the Radio's name");
+else console.log("  (skipped: no wrangler dev log to read; set WRANGLER_LOG to check the no subprotocol line)");
+await offers.close();
+await plain.close();
 
 // Started now and checked at the end, so the wait for it overlaps the other checks.
 const quiet = `q-${RUN}`;

@@ -1,6 +1,6 @@
 # RFC 0001: Radios offer the overline.v1 WebSocket subprotocol
 
-Status: accepted
+Status: accepted; folded into the spec by #189
 Issue: #149
 Authors: Chris Barlow, Richard Fortune
 
