@@ -1,0 +1,139 @@
+{
+  "model": "@cf/openai/whisper-large-v3-turbo",
+  "asks": {
+    "plain": {},
+    "vad": {
+      "vad_filter": true
+    },
+    "en": {
+      "language": "en"
+    },
+    "vad_en": {
+      "vad_filter": true,
+      "language": "en"
+    }
+  },
+  "at": "2026-12-04T00:59:43.789Z",
+  "answers": {
+    "plain": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 0.9775390625,
+        "duration": 2.04,
+        "duration_after_vad": 2.04
+      },
+      "text": "Chris?",
+      "word_count": 1,
+      "segments": [
+        {
+          "start": 0,
+          "end": 1.5,
+          "text": " Chris?",
+          "temperature": 0,
+          "avg_logprob": -0.695703125,
+          "compression_ratio": 0.42857142857142855,
+          "no_speech_prob": 0,
+          "words": [
+            {
+              "word": " Chris?",
+              "start": 0,
+              "end": 1.5
+            }
+          ],
+          "word_count": 1
+        }
+      ],
+      "vtt": "WEBVTT\n\n00:00.000 --> 00:01.500\n Chris?\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 1.5854280819359998
+      }
+    },
+    "vad": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 0.51708984375,
+        "duration": 2.04,
+        "duration_after_vad": 0
+      },
+      "text": "",
+      "word_count": 0,
+      "segments": [],
+      "vtt": "WEBVTT\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 1.5854280819359998
+      }
+    },
+    "en": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 1,
+        "duration": 2.04,
+        "duration_after_vad": 2.04
+      },
+      "text": "Chris?",
+      "word_count": 1,
+      "segments": [
+        {
+          "start": 0,
+          "end": 1.5,
+          "text": " Chris?",
+          "temperature": 0,
+          "avg_logprob": -0.695703125,
+          "compression_ratio": 0.42857142857142855,
+          "no_speech_prob": 0,
+          "words": [
+            {
+              "word": " Chris?",
+              "start": 0,
+              "end": 1.5
+            }
+          ],
+          "word_count": 1
+        }
+      ],
+      "vtt": "WEBVTT\n\n00:00.000 --> 00:01.500\n Chris?\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 1.5854280819359998
+      }
+    },
+    "vad_en": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 1,
+        "duration": 2.04,
+        "duration_after_vad": 0
+      },
+      "text": "",
+      "word_count": 0,
+      "segments": [],
+      "vtt": "WEBVTT\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 1.5854280819359998
+      }
+    }
+  }
+}
