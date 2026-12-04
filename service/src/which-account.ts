@@ -8,7 +8,9 @@
 //
 //   a Person or a Steward  the Account the directory has them in. In none: null, and the
 //                          route answers 404. TEMPORARY(#337): with several, the first
-//                          they were added to, until the Portal can switch between them
+//                          they were added to, until the Portal can switch between them.
+//                          Being a Steward reaches no Account: a Steward gets in only as
+//                          a Person the directory has in one (Chris and Richard are Owners)
 //   a Radio, by its key    the Account the directory has its key in; in none, null
 //   the test token         TEMPORARY(hack day): the first Account, today's one Account
 //   nobody                 null, without asking the directory

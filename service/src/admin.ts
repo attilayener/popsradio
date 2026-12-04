@@ -4,7 +4,7 @@
 // The Portal reaches it at popsradio.chrisbarlow.nz/portal/api/channels, behind
 // Cloudflare Access, and the service checks Access's token on every request (#204),
 // through the identity seam (src/identity.ts): a Person or a Steward gets in, to the
-// Account the directory has them in (src/tenancy.ts, #334), and to no other. One in no
+// Account the directory has them in (src/which-account.ts, #334), and to no other. One in no
 // Account gets 404 `No such Account`, and the register isn't asked. The paths below are
 // relative to that, or to /admin/channels.
 //
@@ -36,7 +36,7 @@
 import type { Account, Change } from "./account.ts";
 import { CHANNEL_RE } from "./params.ts";
 import { hasTestToken, identify } from "./identity.ts";
-import { accountOf, registerOf } from "./tenancy.ts";
+import { accountOf, registerOf } from "./which-account.ts";
 
 type Register = DurableObjectStub<Account>;
 

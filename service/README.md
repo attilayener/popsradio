@@ -147,7 +147,7 @@ What we learned on the first deploy:
 
 Each Account has its own register, as spec #327 and ADR 0002 set out: one `Account` Durable Object, keyed by the Account's id, holding its Channels, its record of changes, its region and its Persons with their roles. A small service-wide **directory**, one `Directory` object (`src/directory.ts`), sits outside every Account: it says which Accounts a Person (by email, or `service:<client id>` for an Access service token) is in and with what role, and which Account a Radio key is in. It never holds Channels, Transcripts or a Radio's details. Invites, Stewards and Applications join it with their tickets; the Stewards stay the `STEWARDS` var for now.
 
-Every route asks the identity seam who is asking, then `accountOf` in `src/tenancy.ts` which Account that is, and uses only that Account's register:
+Every route asks the identity seam who is asking, then `accountOf` in `src/which-account.ts` which Account that is, and uses only that Account's register:
 
 - a **Person** or **Steward**: the Account the directory has them in. In none: **404 `No such Account`**, and nothing is read or written. `TEMPORARY(#337)`: with several, the first they were added to, until the Portal can switch
 - a **Radio** by its key: the Account the directory has its key in; in none, 404. No key is in it until pairing (#206) writes it there
@@ -157,7 +157,7 @@ Every route asks the identity seam who is asking, then `accountOf` in `src/tenan
 
 **Scripts' Access service tokens** need to be in the Account too. Their client IDs stay out of the repo, so they go in an optional secret, `FIRST_ACCOUNT_SCRIPTS`, as `service:<client id>`s separated by spaces: `npx wrangler secret put FIRST_ACCOUNT_SCRIPTS`. Without it, a script's request is 404 `No such Account`. Set it any time: the next start adds each one once.
 
-`test/tenancy.test.mjs` runs the real Worker, directory and registers (on Node's SQLite) with Access tokens signed in the test: today's Account, built as the deployed service stores it, is reachable the same way before and after the move, and two Accounts' Persons and Radio keys reach only their own.
+`test/which-account.test.mjs` runs the real Worker, directory and registers (on Node's SQLite) with Access tokens signed in the test: today's Account, built as the deployed service stores it, is reachable the same way before and after the move, and two Accounts' Persons and Radio keys reach only their own.
 
 ## The Account's Channels (#203)
 

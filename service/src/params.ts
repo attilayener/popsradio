@@ -1,5 +1,5 @@
 // The rules for names in URLs, shared by the Channel route and /transcribe. Which
-// Account resolves a name is src/tenancy.ts's (#334).
+// Account resolves a name is src/which-account.ts's (#334).
 
 /** A Channel's name: 1 to 32 of a-z, 0-9 and '-'. */
 export const CHANNEL_RE = /^[a-z0-9-]{1,32}$/;

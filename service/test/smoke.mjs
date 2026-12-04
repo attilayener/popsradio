@@ -77,8 +77,10 @@ console.log(`Channel service checks against ${BASE}\n`);
 // Today's Account moves into its own register as the first Account (#334) on the
 // service's first request after the deploy. On a fresh `wrangler dev` (as in CI) this
 // Radio's join is that request: it joins a moved-in Channel by name with the test token,
-// and stays on through the run, which checks near the end that it still works.
-console.log("A Radio on today's Channel, across the move (#334)");
+// and stays on through the run, which checks near the end that it still works. (A Radio
+// that was already on before a deploy is a socket in the Channel's object, which the move
+// doesn't touch: test/which-account.test.mjs checks its Turns still reach that object.)
+console.log("A Radio on today's Channel, joined as the Account moves in (#334)");
 const mover = radio("puck-test", `Mover-${RUN}`);
 check((await mover.opened) && !!(await mover.waitFor((m) => m.t === "joined")), "a Radio joins puck-test by name with the test token");
 
@@ -469,7 +471,7 @@ check((await fetch(`${BASE}/portal/api/changes`)).status === 401, "GET /portal/a
 const loggedChange = await logHas(`portal change: local renamed ${k.ref} ${kitchen} -> ${pantry}`);
 if (loggedChange !== null) check(loggedChange, "the Worker logs each change");
 
-console.log("\nThe Radio that joined at the start, after the move (#334)");
+console.log("\nThe Radio that joined as the Account moved in, later (#334)");
 const moverJoined = mover.got.find((m) => m.t === "joined");
 check(mover.ws.readyState === 1, "it is still on puck-test");
 const moverSaid = await transcribe(`channel=puck-test&who=${moverJoined?.you}&spurt=1`);

@@ -6,7 +6,7 @@ import { admin, portalApi } from "./admin";
 import { CHANNEL_RE, validName } from "./params";
 import { agree, NO_VERSION } from "./subprotocol";
 import { identify } from "./identity";
-import { accountOf, registerOf } from "./tenancy";
+import { accountOf, registerOf } from "./which-account";
 import { transcribe, transcripts } from "./transcribe";
 
 export { Channel } from "./channel";

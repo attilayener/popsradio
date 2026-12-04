@@ -4,13 +4,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { sqlStorage } from "./sql-storage.mjs";
-import { world, FIRST, TOKEN } from "./tenancy-world.mjs";
+import { world, FIRST, TOKEN } from "./accounts-world.mjs";
 
 const { Account } = await import("../src/account.ts");
 const { identify } = await import("../src/identity.ts");
-const { accountOf, registerOf } = await import("../src/tenancy.ts");
+const { accountOf, registerOf } = await import("../src/which-account.ts");
 
 const MAX = Number.MAX_SAFE_INTEGER;
+/** A WAV of a second of silence: a Turn's audio. */
+function wav() {
+  const b = Buffer.alloc(44 + 32000);
+  b.write("RIFF", 0);
+  b.write("WAVE", 8);
+  return b;
+}
 const json = async (r) => ({ status: r.status, ...(await r.json()) });
 
 /**
@@ -92,6 +99,12 @@ test("today's Account moves in: every Channel, Radio and Transcript is reachable
     { who: "chris@example.com", role: "owner" },
     { who: "richard@example.com", role: "owner" },
   ]);
+
+  // A Radio already on `family` before the deploy is a socket in family's object, which the
+  // move doesn't touch: its next Turn, sent after the move, reaches that same object.
+  const said = await w.call("/transcribe?channel=family&who=1&spurt=5", { method: "POST", token: TOKEN, headers: { "Content-Type": "audio/wav" }, rawBody: wav() });
+  assert.equal(said.status, 200);
+  assert.deepEqual(w.channelCalls.filter((c) => c[0] === "transcript"), [["transcript", "family", 1, 5, "Dinner's at six"]]);
 
   // Each Owner, through the Portal, reaches the same Account, whatever the case of their email.
   assert.deepEqual((await json(await w.call("/portal/api/channels", { as: "chris@example.com" }))).list, before.list);

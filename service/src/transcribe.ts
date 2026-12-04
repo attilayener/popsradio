@@ -31,7 +31,7 @@
 
 import { transcriptTarget, transcriptsQuery } from "./params";
 import { identify } from "./identity";
-import { accountOf, registerOf } from "./tenancy";
+import { accountOf, registerOf } from "./which-account";
 import { MODEL, turnWords } from "./words";
 
 // The longest Turn: 60 s from the grant (the service's limit), up to 1 s of Pre-roll

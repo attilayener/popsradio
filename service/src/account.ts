@@ -33,7 +33,7 @@ export interface ChannelEntry {
 /** What a Channel name means in the Account: its Durable Object, or why there is none. */
 export type Resolved = { object: string; ref: string } | "unknown" | "archived";
 
-/** What an Admin did to a Channel, as the record of changes says it. */
+/** What was done, as the record of changes says it: an Admin's change to a Channel, or (by `system`) the move and an Owner added from the config. */
 export type Action = "created" | "renamed" | "reordered" | "archived" | "brought back" | "deleted" | "moved in" | "added";
 
 /** A Person's role in the Account (CONTEXT.md): an Owner, an Admin, or none. */

@@ -70,6 +70,7 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
     ACCESS_TEAM_DOMAIN: TEAM,
     TEST_TOKEN: TOKEN,
     ADMIN_PLACEHOLDER: "on",
+    FAKE_TRANSCRIPT: "Dinner's at six",
     FIRST_ACCOUNT_OWNERS: "chris@example.com Richard@Example.com",
     ...vars,
     ACCOUNT: {
@@ -99,13 +100,14 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
   };
 
   /** The Worker's answer to `path`, as the test token, a Person (`as` an email) or a service token (`as` `service:<id>`). */
-  async function call(path, { method = "GET", body, as, token, headers = {} } = {}) {
+  async function call(path, { method = "GET", body, rawBody, as, token, headers = {} } = {}) {
     const h = { ...headers };
     if (as) h["Cf-Access-Jwt-Assertion"] = await accessToken(as.startsWith("service:") ? { common_name: as.slice(8) } : { email: as });
     if (body !== undefined) h["Content-Type"] = "application/json";
     const url = new URL(`https://pops-api.chrisbarlow.nz${path}`);
     if (token) url.searchParams.set("token", token);
-    return worker.fetch(new Request(url, { method, headers: h, ...(body !== undefined && { body: JSON.stringify(body) }) }), env);
+    const sent = rawBody ?? (body !== undefined ? JSON.stringify(body) : undefined);
+    return worker.fetch(new Request(url, { method, headers: h, ...(sent !== undefined && { body: sent }) }), env);
   }
 
   /** Joins a Channel by name as the test token, as a Radio does; the object it reached, or the refusal. */
