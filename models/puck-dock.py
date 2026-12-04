@@ -3,6 +3,7 @@ ESP32-S3-Touch-AMOLED-1.75C slides down a slot in its front face, where the radi
 and lands on a USB-C cable plug held in the chassis.
 
 Run:  /Applications/Blender.app/Contents/MacOS/Blender -b --python models/puck-dock.py
+Set NO_RENDER=1 to build, check and export without the slow render.
 Writes puck-dock_v03.blend, puck-dock_v03.stl, puck-dock-keeper_v03.stl and puck-dock-v3-render.png
 beside this file. Units are millimetres. Both parts print standing as modelled, without supports.
 
@@ -31,6 +32,8 @@ W, H, DEPTH = 120.0, 90.0, 70.0   # width, body height, footprint depth. Wider t
 PROUD = 0.0       # how far the puck's top stands above the front top edge. The slot walls cover BOOT, 53 deg up the rim
 BACKREST = 6.0    # thickness of the wall behind the puck
 GRIP_W = 26.0     # width of the finger notch behind the puck's top, for lifting it out
+BOOT_UP = math.radians(53)  # BOOT's place on the rim, up from the USB-C port. Which side is unchecked, so both get a scallop
+BOOT_SCALLOP = 7.0          # radius of the thumb scallop that leaves BOOT pressable from the front
 ROUND = 7.0       # corner radius, as soft as the radio's
 
 ca, sa = math.cos(LEAN), math.sin(LEAN)
@@ -70,11 +73,11 @@ def box(name, x0, x1, u0, u1, v0, v1, tilted=True):
     return obj(name, bm, tilted)
 
 
-def disc(name, r, u0, u1, v, segments=128):
-    """Cylinder with its axis along u, centred at x=0 and v."""
+def disc(name, r, u0, u1, v, segments=128, x=0.0):
+    """Cylinder with its axis along u, centred at x and v."""
     bm = bmesh.new()
     bmesh.ops.create_cone(bm, cap_ends=True, segments=segments, radius1=r, radius2=r, depth=u1 - u0)
-    bm.transform(Matrix.Translation((0, (u0 + u1) / 2, v)) @ Matrix.Rotation(math.pi / 2, 4, 'X'))
+    bm.transform(Matrix.Translation((x, (u0 + u1) / 2, v)) @ Matrix.Rotation(math.pi / 2, 4, 'X'))
     return obj(name, bm, True)
 
 
@@ -162,6 +165,11 @@ bevel(dock, ROUND)
 boolean(dock, u_slot('pocket', R, -10, POCKET_U, VC, VC + R + 30), 'DIFFERENCE')
 # Finger notch behind the puck's top: thumb on the screen edge, finger behind, lift
 boolean(dock, box('grip', -GRIP_W / 2, GRIP_W / 2, POCKET_U - 1, POCKET_U + 16, VC + 8, VC + R + 30), 'DIFFERENCE')
+# BOOT is the talk button that also wakes the screen (firmware/main/ui.c), so keep it in reach:
+# a scallop in the front face over each place it could be, as deep as the puck
+for side in (-1, 1):
+    boolean(dock, disc('boot', BOOT_SCALLOP, -10, PUCK_T, VC - R * math.cos(BOOT_UP), 48,
+                       side * R * math.sin(BOOT_UP)), 'DIFFERENCE')
 # Slot for the plug's metal tip, then the shaft for its grip, running down to the desk
 boolean(dock, box('tip', -TIP_W / 2, TIP_W / 2, USB_U - TIP_T / 2, USB_U + TIP_T / 2,
                   V_FLOOR - SHOULDER - 0.1, V_FLOOR + 3), 'DIFFERENCE')
@@ -228,6 +236,8 @@ for o, f in ((dock, 'puck-dock_v03.stl'), (keeper, 'puck-dock-keeper_v03.stl')):
     bpy.ops.wm.stl_export(filepath=os.path.join(here, f), export_selected_objects=True)
 
 # ---- Render
+if os.environ.get('NO_RENDER'):
+    raise SystemExit
 label = bpy.data.curves.new('label', 'FONT')
 label.body, label.size, label.align_x, label.align_y = 'FAMILY', 7.0, 'CENTER', 'CENTER'
 text = bpy.data.objects.new('Puck label (reference)', label)
