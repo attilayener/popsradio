@@ -13,13 +13,13 @@
 //   400 Bad reference                  the reference breaks its syntax
 //   426                                not a WebSocket
 //   400 No supported Overline version  RFC 0001
-//   400, 401, 403 Not paired, 410 Removed   the signature (RFC 0003); 401 for no Radio at all
+//   400, 401, 403 Not paired, 410 Removed   the signature (RFC 0003); 400 unsigned; 401 for a Person
 //   404 No such Channel                no Channel in the Radio's Account has this reference
 //   404 The Channel is archived        it is archived
 //   409 Channel full                   from the Channel's object, as today
 //
-// The seam takes a good signature on its own: the test token beside it isn't needed
-// (TEMPORARY(hack day), as on /transcribe).
+// TEMPORARY(hack day): the seam takes a good signature on its own, so the test token
+// beside it isn't checked, as on /transcribe.
 
 import { byKey, identify } from "./identity.ts";
 import { REF_RE } from "./params.ts";
@@ -28,8 +28,8 @@ import { accountOf, registerOf } from "./which-account.ts";
 
 const text = (body: string, status: number) => new Response(`${body}\n`, { status });
 
-// The signature's refusals, as the join words them (RFC 0004's table).
-const REFUSAL: Record<number, string> = { 403: "Not paired", 410: "Removed" };
+/** A refusal's words in sentence case, as the protocol writes every error body: `Not paired`, `Bad signature`. */
+const sentence = (error: string) => error.charAt(0).toUpperCase() + error.slice(1);
 
 /** GET /ref/<ref>/ws: a paired Radio joins one of its Account's Channels by reference. */
 export async function joinByReference(request: Request, env: Env, url: URL): Promise<Response> {
@@ -41,7 +41,7 @@ export async function joinByReference(request: Request, env: Env, url: URL): Pro
   if (!agreed) return text(NO_VERSION, 400);
 
   const signed = byKey(await identify(request, env));
-  if ("error" in signed) return text(REFUSAL[signed.status] ?? signed.error, signed.status);
+  if ("error" in signed) return text(sentence(signed.error), signed.status);
   const { radio } = signed;
   if (!agreed.protocol) console.log(`no subprotocol: name=${JSON.stringify(radio.name)} ref=${ref}`);
 

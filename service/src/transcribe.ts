@@ -133,7 +133,7 @@ export async function transcripts(request: Request, env: Env, url: URL): Promise
   if (request.method !== "GET") return json({ error: "GET only" }, 405, request);
   const who = await identify(request, env);
   const query = transcriptsQuery(url.searchParams);
-  if (query === "bad") return json(who.kind === "radio" ? { error: "Bad channel, ref or before" } : { error: "Unauthorised" }, who.kind === "radio" ? 400 : 401, request);
+  if (query === "bad") return who.kind === "radio" ? json({ error: "Bad channel, ref or before" }, 400, request) : json({ error: "Unauthorised" }, 401, request);
   const found = await channelOf(who, query, env, request);
   if (found instanceof Response) return found;
   const channel = env.CHANNEL.get(env.CHANNEL.idFromName(found.object));

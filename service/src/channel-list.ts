@@ -23,6 +23,9 @@ import { byKey, identify } from "./identity.ts";
 import type { PairedRadio } from "./radios.ts";
 import { accountOf, registerOf } from "./which-account.ts";
 
+/** RFC 0004: at most one list a second per key. */
+const LIST_MS = 1000;
+
 export interface ChannelList {
   radio: string;
   list: { ref: string; name: string }[];
@@ -74,16 +77,13 @@ export async function changed(env: Env, account: string, change: () => Promise<R
   const after = await etags(env, account);
   const radios = [...new Set([...before.keys(), ...after.keys()])].filter((r) => before.get(r) !== after.get(r));
   if (radios.length === 0) return answer;
-  const reg = registerOf(env, account);
-  const inUse = (await reg.list()).filter((c) => !c.archived);
+  const objects = await registerOf(env, account).objectsInUse();
   await Promise.all(
-    inUse.map(async (c) => {
-      const found = await reg.resolveRef(c.ref);
-      if (typeof found === "string") return;
+    objects.map(async (object) => {
       try {
-        await env.CHANNEL.get(env.CHANNEL.idFromName(found.object)).channels(radios);
+        await env.CHANNEL.get(env.CHANNEL.idFromName(object)).channels(radios);
       } catch (e) {
-        console.error("channels not sent", c.ref, e); // the change stands; the hourly fetch catches it up
+        console.error("channels not sent", object, e); // the change stands; the hourly fetch catches it up
       }
     }),
   );
@@ -98,7 +98,7 @@ export async function radioChannels(request: Request, env: Env): Promise<Respons
   const account = await accountOf(signed.who, env);
   if (account === null) return json({ error: "not paired" }, 403); // the key left its Account since the check
   const reg = registerOf(env, account);
-  if (!(await reg.allowList(signed.who.key, 1000))) return json({ error: "too many" }, 429, { "Retry-After": "1" });
+  if (!(await reg.allowList(signed.who.key, LIST_MS))) return json({ error: "too many" }, 429, { "Retry-After": "1" });
   const answer = listFor(signed.radio, await reg.list());
   const etag = await etagOf(answer);
   if (unchanged(request.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers: { ETag: etag } });

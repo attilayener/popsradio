@@ -297,6 +297,10 @@ export class Account extends DurableObject<Env> {
     return true;
   }
 
+  /** The objects of the Channels in use, for telling their Members something (#207). */
+  objectsInUse(): string[] {
+    return this.sql.exec<Row>("SELECT * FROM channels WHERE archived = 0 ORDER BY position").toArray().map((r) => r.object);
+  }
 
   /**
    * Adds a Person with `role`, from the service's own config (#334): one `added` entry.

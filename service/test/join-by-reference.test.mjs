@@ -65,10 +65,10 @@ test("a reference that breaks the syntax is 400 Bad reference", async () => {
   assert.equal((await radio.call(`/ref/${"Ab-_9".repeat(12)}/ws`, { headers: WS })).status, 404, "letters, digits, - and _ up to 64 are a reference");
 });
 
-test("without a Radio's own key: the test token alone 400, a key in no Account 403 Not paired, a removed one 410 Removed, nobody 401", async () => {
+test("without a Radio's own key: the test token alone 400, a key in no Account 403 Not paired, a removed one 410 Removed, unsigned 400", async () => {
   const { w, kitchen: c, radio } = await kitchen();
   assert.equal((await w.call(`/ref/${c.ref}/ws`, { token: TOKEN, headers: WS })).status, 400);
-  assert.equal((await w.call(`/ref/${c.ref}/ws`, { headers: WS })).status, 401);
+  assert.equal((await w.call(`/ref/${c.ref}/ws`, { headers: WS })).status, 400);
   assert.equal((await w.call(`/ref/${c.ref}/ws`, { headers: WS, as: "chris@example.com" })).status, 401, "a Person isn't a Radio");
   const stranger = new URL(await (await testRadio()).signUrl("GET", `https://pops-api.chrisbarlow.nz/ref/${c.ref}/ws`));
   assert.equal(await answer(await w.call(stranger.pathname + stranger.search, { headers: WS })), "403 Not paired\n");
@@ -79,7 +79,7 @@ test("without a Radio's own key: the test token alone 400, a key in no Account 4
 test("a bad signature beside the right token is 401, not let in as the token", async () => {
   const { w, kitchen: c, radio } = await kitchen();
   const r = await w.call(`/ref/${c.ref}/ws?token=${TOKEN}&key=${radio.key}&ts=${Date.now()}&nonce=${"A".repeat(22)}&sig=${"A".repeat(86)}`, { headers: WS });
-  assert.equal(await answer(r), "401 bad signature\n");
+  assert.equal(await answer(r), "401 Bad signature\n");
 });
 
 test("not a WebSocket is 426; no Overline version we speak is 400; not GET is 405", async () => {

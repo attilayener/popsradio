@@ -55,7 +55,6 @@ export function transcriptsQuery(params: URLSearchParams): (Where & { before: nu
   return { ...at, before };
 }
 
-
 /** A whole number from 0 to 65535, written in plain digits; otherwise null. */
 function uint16(s: string | null): number | null {
   if (s === null || !/^\d{1,5}$/.test(s)) return null;

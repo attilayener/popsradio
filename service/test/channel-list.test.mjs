@@ -104,7 +104,8 @@ test("a key in no Account is 403 not paired; a removed one 410 removed; a malfor
   assert.equal(r.status, 400);
   r = await w.call("/radio/channels", { token: TOKEN });
   assert.equal(r.status, 400, "the test token alone is a signature missing");
-  assert.equal((await w.call("/radio/channels")).status, 401);
+  assert.equal((await w.call("/radio/channels")).status, 400, "unsigned: a signature missing (RFC 0003, check 1)");
+  assert.equal((await w.call("/radio/channels", { as: "chris@example.com" })).status, 401, "a Person isn't a Radio");
 });
 
 test("more than one list a second for a key is 429 with Retry-After", async () => {

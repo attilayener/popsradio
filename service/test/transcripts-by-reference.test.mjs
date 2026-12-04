@@ -94,7 +94,7 @@ test("both ref and channel is 400, and so is a ref that breaks its syntax", asyn
 test("by reference it must be a Radio's own key: the token alone 400, a removed key 410", async () => {
   const { w, kitchen: c, radio, list } = await kitchen();
   assert.equal((await w.call(`/transcripts?ref=${c.ref}&before=1`, { token: TOKEN })).status, 400);
-  assert.equal((await w.call(`/transcripts?ref=${c.ref}&before=1`)).status, 401);
+  assert.equal((await w.call(`/transcripts?ref=${c.ref}&before=1`)).status, 400);
   assert.equal((await w.call(`/portal/api/radios/${radio.ref}`, { method: "DELETE", as: "chris@example.com" })).status, 204);
   const r = await list(`ref=${c.ref}&before=1`);
   assert.equal(r.status, 410);

@@ -54,9 +54,9 @@ export type Identity =
    * (RFC 0004, by reference) answers with that.
    */
   | { kind: "radio"; key: string; radio: KnownRadio }
-  | { kind: "radio"; key: null; refused?: { status: number; error: string } }
+  | { kind: "radio"; key: null; refused?: Refusal }
   /** No one the service knows. `refused` is RFC 0003's answer when a Radio's signature was refused. */
-  | { kind: "nobody"; refused?: { status: number; error: string } };
+  | { kind: "nobody"; refused?: Refusal };
 
 export interface IdentifyOpts {
   /** The request's body, for a signed request: its signature covers it. */
@@ -72,7 +72,7 @@ export async function identify(request: Request, env: Env, opts: IdentifyOpts = 
   if (who !== null) return { kind: stewards(env).has(who.toLowerCase()) ? "steward" : "person", who };
 
   const url = new URL(request.url);
-  let refused: { status: number; error: string } | undefined;
+  let refused: Refusal | undefined;
   if (url.searchParams.has("sig")) {
     const got = await (opts.pairing ?? pairing(env)).verify(request, url, opts.body ?? null);
     if ("radio" in got) return { kind: "radio", key: got.radio.key, radio: got.radio };
@@ -85,6 +85,12 @@ export async function identify(request: Request, env: Env, opts: IdentifyOpts = 
   return refused ? { kind: "nobody", refused } : { kind: "nobody" };
 }
 
+/** RFC 0003's answer when a Radio's signature was refused, or a route's refusal of a request. */
+export interface Refusal {
+  status: number;
+  error: string;
+}
+
 /** A Radio, by its own key. */
 export type RadioByKey = Extract<Identity, { kind: "radio"; key: string }>;
 
@@ -94,12 +100,16 @@ export type RadioByKey = Extract<Identity, { kind: "radio"; key: string }>;
  * refuses it. TEMPORARY(hack day): the test token alone is a signature parameter
  * missing (400), and beside a refused signature, the refusal.
  */
-export function byKey(who: Identity): { who: RadioByKey; radio: PairedRadio } | { status: number; error: string } {
-  if (who.kind === "radio") {
-    if (who.key !== null) return { who, radio: who.radio as PairedRadio };
-    return who.refused ?? { status: 400, error: "Sign the request with the Radio's key: key, ts, nonce and sig" };
+export function byKey(who: Identity): { who: RadioByKey; radio: PairedRadio } | Refusal {
+  const unsigned = { status: 400, error: "Sign the request with the Radio's key: key, ts, nonce and sig" };
+  switch (who.kind) {
+    case "radio":
+      return who.key !== null ? { who, radio: who.radio as PairedRadio } : (who.refused ?? unsigned);
+    case "nobody":
+      return who.refused ?? unsigned;
+    default:
+      return { status: 401, error: "Unauthorised" };
   }
-  return who.kind === "nobody" && who.refused ? who.refused : { status: 401, error: "Unauthorised" };
 }
 
 /** TEMPORARY(hack day): true for the holder of the shared test token. */
