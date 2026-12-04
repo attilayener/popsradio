@@ -109,7 +109,7 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 #pairing { display: flex; flex-direction: column; align-items: center; gap: 0.9rem; margin-top: 2rem; text-align: center; }
 #pairing h1 { margin: 0; color: #e86a1c; align-self: stretch; text-align: left; }
 #pairing .ask { font-size: 1.3rem; font-weight: 700; margin: 0; }
-#qr { width: min(16rem, 70vw); aspect-ratio: 1; border-radius: 0.6rem; overflow: hidden; background: #fff; }
+#qr { width: min(16rem, 70vw, 45vh); aspect-ratio: 1; border-radius: 0.6rem; overflow: hidden; background: #fff; }
 #qr svg { display: block; width: 100%; height: 100%; }
 #code { font-size: 2.6rem; font-weight: 800; letter-spacing: 0.12em; margin: 0; font-variant-numeric: tabular-nums; }
 #starting { margin-top: 2rem; }
