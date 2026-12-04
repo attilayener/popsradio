@@ -2,12 +2,14 @@
 // The Worker checks the request and hands the WebSocket to the channel's
 // Durable Object, one per channel.
 
-import { CHANNEL_RE, validName } from "./params";
+import { admin } from "./admin";
+import { account, CHANNEL_RE, validName } from "./params";
 import { agree, NO_VERSION } from "./subprotocol";
 import { tokenOk } from "./token";
 import { transcribe, transcripts } from "./transcribe";
 
 export { Channel } from "./channel";
+export { Account } from "./account";
 
 const PATH_RE = /^\/channel\/([^/]+)\/ws$/;
 
@@ -19,6 +21,7 @@ export default {
     }
     if (url.pathname === "/transcribe") return transcribe(request, env, url);
     if (url.pathname === "/transcripts") return transcripts(request, env, url);
+    if (url.pathname === "/admin/channels" || url.pathname.startsWith("/admin/channels/")) return admin(request, env, url);
     const m = PATH_RE.exec(url.pathname);
     if (!m) return new Response("Not found\n", { status: 404 });
 
@@ -39,7 +42,12 @@ export default {
     // Accepted as overline.v1 until every Radio offers it; the log says who doesn't yet.
     if (!agreed.protocol) console.log(`no subprotocol: name=${JSON.stringify(name)} channel=${channel}`);
 
-    const stub = env.CHANNEL.get(env.CHANNEL.idFromName(channel));
+    // The name, resolved within the Account (#203). 400 is the spec's answer for a bad channel.
+    const found = await account(env).resolve(channel);
+    if (found === "unknown") return new Response("No such Channel\n", { status: 400 });
+    if (found === "archived") return new Response("The Channel is archived\n", { status: 400 });
+
+    const stub = env.CHANNEL.get(env.CHANNEL.idFromName(found.object));
     return stub.fetch(request);
   },
 } satisfies ExportedHandler<Env>;

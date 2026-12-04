@@ -74,6 +74,20 @@ async function logHas(text, ms = 3000) {
 
 console.log(`Channel service checks against ${BASE}\n`);
 
+// The Account's register (#203): a Channel must exist before a Radio can join it by
+// name, so this run's fresh Channels are made first, through the admin API. That API
+// answers only on this laptop until #4, so these checks run against `wrangler dev`.
+const adminApi = (path, method = "GET", body, token = TOKEN) =>
+  fetch(`${BASE}/admin/channels${path}?token=${encodeURIComponent(token ?? "")}`, {
+    method,
+    ...(body !== undefined && { body: JSON.stringify(body), headers: { "Content-Type": "application/json" } }),
+  });
+const made = await Promise.all(["t", "s", "s2", "q", "x", "y", "h"].map((p) => adminApi("", "POST", { name: `${p}-${RUN}` }).then((r) => r.status)));
+if (!made.every((s) => s === 201)) {
+  console.log(`  FAIL making this run's Channels through the admin API (${made.join(", ")}): it answers only under wrangler dev, with the test token`);
+  process.exit(1);
+}
+
 console.log("Test vectors (protocol.md)");
 check(hex(writeHeader({ codec: 0, sender: 1, spurt: 0, seq: 0 })) === "01 00 00 01 00 00 00 00", "header: codec 0, sender 1, spurt 0, seq 0");
 check(hex(writeHeader({ codec: 0, sender: 3, spurt: 65535, seq: 49 })) === "01 00 00 03 ff ff 00 31", "header: codec 0, sender 3, spurt 65535, seq 49");
@@ -90,6 +104,7 @@ check((await get(`/channel/Bad_Name/ws?token=${TOKEN}&name=Pop`)) === 400, "bad 
 check((await get(`/channel/fam/ws?token=${TOKEN}&name=`)) === 400, "empty name is 400");
 check((await get(`/channel/fam/ws?token=${TOKEN}&name=${"x".repeat(33)}`)) === 400, "33-character name is 400");
 check((await get(`/channel/fam/ws?token=${TOKEN}&name=Pop`)) === 426, "a plain request (not a WebSocket) is 426");
+check((await handshake(`nope-${RUN}`, "Pop", "overline.v1")).body === "No such Channel\n", "a Channel the Account doesn't have is 400 No such Channel");
 check(!(await radio(`t-${RUN}`, "Nope", { token: "wrong" }).opened), "a WebSocket with the wrong token doesn't open");
 
 console.log("\nThe Overline subprotocol (RFC 0001)");
@@ -350,6 +365,57 @@ const again = await transcribe(`channel=${tch}&who=${deeJoined?.you}&spurt=11`);
 check(again.status === 200, `/transcribe works again (${again.status})`);
 check(!!(await dee.waitFor((m) => m.t === "transcript" && m.spurt === 11)), "and Dee gets the Transcript");
 for (const r of [dee, elsewhere]) await r.close();
+
+console.log("\nThe Account's Channels (#203)");
+const all = () => adminApi("").then((r) => r.json()).then((b) => b.list ?? []);
+const named = async (n) => (await all()).find((c) => c.name === n);
+const start = await all();
+check(["family", "test"].every((n) => start.some((c) => c.name === n && !c.archived && /^[0-9a-f]{32}$/.test(c.ref))), "family and test are in the Account, each with a reference");
+for (const n of ["family", "test"]) {
+  const r = radio(n, `Check-${RUN}`);
+  check((await r.opened) && !!(await r.waitFor((m) => m.t === "joined")), `${n} still joins by name`);
+  await r.close();
+}
+check((await adminApi("", "GET", undefined, "wrong")).status === 404, "the admin API with a wrong token is 404, as if it weren't there");
+const kitchen = `k-${RUN}`;
+const made1 = await adminApi("", "POST", { name: kitchen });
+const k = made1.status === 201 ? await made1.json() : {};
+check(made1.status === 201 && k.name === kitchen && /^[0-9a-f]{32}$/.test(k.ref) && k.archived === false, "create: 201, with a reference");
+check(k.position === Math.max(...(await all()).map((c) => c.position)), "and it goes last in the order");
+check((await adminApi("", "POST", { name: kitchen })).status === 409, "a name already in the Account is 409");
+check((await adminApi("", "POST", { name: "Bad_Name" })).status === 400, "a bad name is 400");
+const kr = radio(kitchen, "Kit");
+await kr.opened;
+const krJoined = await kr.waitFor((m) => m.t === "joined");
+await transcribe(`channel=${kitchen}&who=${krJoined?.you}&spurt=3`);
+const kept = (n) => older(`channel=${n}&before=${Number.MAX_SAFE_INTEGER}`).then((r) => (r.status === 200 ? r.json() : { status: r.status }));
+check((await kept(kitchen)).list?.length === 1, "a Turn on it is kept");
+const pantry = `p-${RUN}`;
+check((await adminApi(`/${k.ref}`, "PATCH", { name: "family" })).status === 409, "renaming to a name in use is 409");
+const renamed = await adminApi(`/${k.ref}`, "PATCH", { name: pantry });
+check(renamed.status === 200 && (await renamed.json()).ref === k.ref, "rename: 200, the reference unchanged");
+check((await kept(pantry)).list?.[0]?.spurt === 3, "the Transcripts follow the rename");
+check((await kept(kitchen)).status === 400, "and the old name is 400 for /transcripts");
+check((await handshake(kitchen, "Late", "overline.v1")).body === "No such Channel\n", "and for joining");
+const order = (await all()).map((c) => c.ref);
+const moved = await adminApi("/order", "PUT", { refs: [k.ref, ...order.filter((r) => r !== k.ref)] });
+check(moved.status === 200 && (await all())[0]?.ref === k.ref, "reorder: it is first");
+check((await adminApi("/order", "PUT", { refs: [k.ref] })).status === 400, "an order without every Channel is 400");
+check((await adminApi(`/${k.ref}`, "DELETE")).status === 409, "deleting a Channel that isn't archived is 409");
+const archived = await adminApi(`/${k.ref}`, "PATCH", { archived: true });
+check(archived.status === 200 && (await archived.json()).archived === true, "archive: 200");
+// CLOSING is enough, as for Ghost below: wrangler dev doesn't then drop the TCP link.
+for (let i = 0; i < 50 && kr.ws.readyState < 2; i++) await sleep(100);
+check(kr.ws.readyState >= 2, "and the Member on it is closed");
+check((await handshake(pantry, "Late", "overline.v1")).body === "The Channel is archived\n", "an archived Channel is 400 The Channel is archived");
+check((await named(pantry))?.archived === true, "it is still listed, as archived");
+check((await adminApi(`/${k.ref}`, "DELETE")).status === 204, "delete once archived: 204");
+check(!(await named(pantry)), "and it is gone from the list");
+check((await adminApi(`/${k.ref}`, "DELETE")).status === 404, "deleting it again is 404");
+const anew = await adminApi("", "POST", { name: pantry }).then((r) => r.json());
+check(anew.ref !== k.ref && (await kept(pantry)).list?.length === 0, "a new Channel with its name is a new reference, with no Transcripts");
+await adminApi(`/${anew.ref}`, "PATCH", { archived: true });
+await adminApi(`/${anew.ref}`, "DELETE");
 
 console.log(`\nA Member that goes silent (no pings, no close; dropped after ${STALE_MS / 1000} s)`);
 check(ghostOpened && ghostJoined?.you === 2, "Ghost joins as 2, after Watcher");

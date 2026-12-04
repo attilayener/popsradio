@@ -17,6 +17,8 @@ const TOKEN =
 const CH = `words-${Math.random().toString(36).slice(2, 8)}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const reachable = await fetch(BASE).then(() => true, () => false);
+// #203: a Channel must exist before a Radio joins it. Made through the admin API (on under wrangler dev with ADMIN_PLACEHOLDER).
+if (reachable) await fetch(`${BASE}/admin/channels?token=${encodeURIComponent(TOKEN)}`, { method: "POST", body: JSON.stringify({ name: CH }) });
 
 const radios = [];
 function make(name) {
