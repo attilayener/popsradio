@@ -6,7 +6,7 @@
 
 #include "sounds.h"
 
-#define PEAK ((int)(PR_SOUND_GAIN * 32767)) /* 0.3 of full scale */
+#define PEAK ((int)(PR_SOUND_GAIN * 32767))
 #define MS(ms) ((size_t)(ms) * PR_SOUND_RATE / 1000)
 
 static int16_t buf[PR_SOUND_MAX_SAMPLES + 1], again[PR_SOUND_MAX_SAMPLES];
