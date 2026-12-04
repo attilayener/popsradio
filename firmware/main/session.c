@@ -306,6 +306,8 @@ static void rec_task(void *arg) {
     static rec_answer a;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        /* A Turn that began since rec_send saw uploading set and skips: it never writes wav, so
+         * forgetting that it began is safe. */
         atomic_store(&rec.begun, false);
         const unsigned who = rec.who, spurt = rec.spurt;
         const size_t total = WAV_HEADER_BYTES + rec.pcm_bytes;
@@ -640,8 +642,11 @@ static void refused(int status) {
     switch (status) {
     case 403: ev = PR_LEV_NOT_PAIRED; break;
     case 410: ev = PR_LEV_REMOVED; break;
-    /* 404: the list is out of date. 401: the token, or the clock, which fetching the list sets
-     * again from Date. Either way the Radio fetches the list and joins again. */
+    /* 404: the list is out of date. 401: the token, the signature or the clock. esp_websocket_client
+     * gives a refused upgrade's status but not its Date or body, so this can't tell Clock from the
+     * others or take the time from it. Instead the Radio fetches the list, whose Date sets the
+     * clock, and joins again with a new ts and nonce: RFC 0003's one retry, by way of the list.
+     * A 401 that keeps coming backs off, 5 s doubling to a minute (PR_LEV_JOIN_GONE). */
     case 401:
     case 404: ev = PR_LEV_JOIN_GONE; break;
     default: return; /* 409 full, a 5xx: try again later */

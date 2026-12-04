@@ -165,30 +165,35 @@ static void test_signing_more(void) {
     assert(pr_sign_url(&k, "GET", bare, sizeof bare, 5, nonce, NULL) == -1);
 }
 
+static pr_answer_kind answer_of(int status, const char *body) {
+    return pr_answer(status, body, strlen(body));
+}
+
 /* The final wire, as the service (#281) answers it: what each status and body means to the Radio. */
 static void test_answers(void) {
     const char *list = "{\"radio\":\"Puck\",\"list\":[]}";
     assert(pr_answer(200, list, strlen(list)) == PR_ANS_OK);
-    assert(pr_answer(304, "", 0) == PR_ANS_SAME);
+    assert(answer_of(304, "") == PR_ANS_SAME);
     /* 401 clock: in the service's words today, and in the protocol's sentence case. */
-    assert(pr_answer(401, "{\"error\":\"clock\"}", 17) == PR_ANS_CLOCK);
-    assert(pr_answer(401, "{\"error\":\"Clock\"}", 17) == PR_ANS_CLOCK);
-    assert(pr_answer(401, "Clock\n", 6) == PR_ANS_CLOCK); /* a plain-text line, as on the join */
-    assert(pr_answer(401, "{\"error\":\"bad signature\"}", 25) == PR_ANS_FAILED);
-    assert(pr_answer(401, "{\"error\":\"replayed\"}", 20) == PR_ANS_FAILED);
-    assert(pr_answer(401, "{\"error\":\"clockwork\"}", 21) == PR_ANS_FAILED);
-    assert(pr_answer(401, "", 0) == PR_ANS_FAILED);
+    assert(answer_of(401, "{\"error\":\"clock\"}") == PR_ANS_CLOCK);
+    assert(answer_of(401, "{\"error\":\"Clock\"}") == PR_ANS_CLOCK);
+    assert(answer_of(401, "Clock\n") == PR_ANS_CLOCK); /* a plain-text line, as on the join */
+    assert(answer_of(401, "{\"error\":\"bad signature\"}") == PR_ANS_FAILED);
+    assert(answer_of(401, "{\"error\":\"replayed\"}") == PR_ANS_FAILED);
+    assert(answer_of(401, "{\"error\":\"clockwork\"}") == PR_ANS_FAILED);
+    assert(answer_of(401, "") == PR_ANS_FAILED);
+    assert(answer_of(401, "{\"error\":\"clock, and a great many more words after it\"}") == PR_ANS_FAILED); /* too long */
     /* 400: unsigned or malformed. Nothing the Radio's state can fix by itself. */
-    assert(pr_answer(400, "{\"error\":\"key, ts, nonce and sig are needed, well formed\"}", 57) == PR_ANS_FAILED);
+    assert(answer_of(400, "{\"error\":\"key, ts, nonce and sig are needed, well formed\"}") == PR_ANS_FAILED);
     /* By status alone: the words may be either case, or missing. */
-    assert(pr_answer(403, "{\"error\":\"not paired\"}", 22) == PR_ANS_NOT_PAIRED);
-    assert(pr_answer(403, "Not paired", 10) == PR_ANS_NOT_PAIRED);
-    assert(pr_answer(410, "{\"error\":\"removed\"}", 19) == PR_ANS_REMOVED);
+    assert(answer_of(403, "{\"error\":\"not paired\"}") == PR_ANS_NOT_PAIRED);
+    assert(answer_of(403, "Not paired") == PR_ANS_NOT_PAIRED);
+    assert(answer_of(410, "{\"error\":\"removed\"}") == PR_ANS_REMOVED);
     assert(pr_answer(410, NULL, 0) == PR_ANS_REMOVED);
-    assert(pr_answer(404, "{\"error\":\"The Channel is archived\"}", 35) == PR_ANS_GONE);
-    assert(pr_answer(429, "{\"error\":\"too many\"}", 20) == PR_ANS_TOO_MANY);
-    assert(pr_answer(409, "{\"error\":\"The Channel is Private\"}", 34) == PR_ANS_FAILED);
-    assert(pr_answer(502, "", 0) == PR_ANS_FAILED);
+    assert(answer_of(404, "{\"error\":\"The Channel is archived\"}") == PR_ANS_GONE);
+    assert(answer_of(429, "{\"error\":\"too many\"}") == PR_ANS_TOO_MANY);
+    assert(answer_of(409, "{\"error\":\"The Channel is Private\"}") == PR_ANS_FAILED);
+    assert(answer_of(502, "") == PR_ANS_FAILED);
     assert(pr_answer(-1, NULL, 0) == PR_ANS_FAILED); /* no answer */
 }
 

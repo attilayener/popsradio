@@ -92,6 +92,7 @@ static void refusal_words(const char *body, size_t len, char *out, size_t cap) {
     out[0] = '\0';
     if (!body || len == 0) return;
     if (pr_parse_error(body, len, out, cap) == 0) return;
+    out[0] = '\0'; /* a failed parse may have left part of a string, unterminated */
     while (len > 0 && (body[len - 1] == '\n' || body[len - 1] == '\r' || body[len - 1] == ' ')) len--;
     if (len >= cap) return;
     memcpy(out, body, len);
