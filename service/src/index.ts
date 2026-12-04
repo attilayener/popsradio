@@ -19,8 +19,10 @@ export default {
     if (url.pathname === "/") return new Response("Pop's Radio channel service, protocol v0.1\n");
     if (url.pathname === "/transcribe") return transcribe(request, env, url);
     if (url.pathname === "/transcripts") return transcripts(request, env, url);
-    if (url.pathname === "/admin/channels" || url.pathname.startsWith("/admin/channels/")) return admin(request, env, url);
-    if (url.pathname === "/portal/api/channels" || url.pathname.startsWith("/portal/api/channels/")) return portalApi(request, env, url);
+    if (url.pathname === "/admin/channels" || url.pathname.startsWith("/admin/channels/") || url.pathname === "/admin/changes") return admin(request, env, url);
+    if (url.pathname === "/portal/api/channels" || url.pathname.startsWith("/portal/api/channels/") || url.pathname === "/portal/api/changes") {
+      return portalApi(request, env, url);
+    }
     const m = PATH_RE.exec(url.pathname);
     if (!m) return new Response("Not found\n", { status: 404 });
 

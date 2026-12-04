@@ -39,7 +39,7 @@ function stubs(target, counter) {
 
 async function world() {
   const reg = new Account({ storage: { sql: sqlStorage() } }, {});
-  const { ref } = reg.create("kitchen");
+  const { ref } = reg.create("kitchen", "local");
   const c = await channel(new Map());
   // One request's env: its own counter, the shared register and Channel object.
   const env = (counter) => ({
@@ -52,7 +52,9 @@ async function world() {
     admin({ method: "PATCH", json: async () => ({ archived }) }, env(counter), new URL(`http://x/admin/channels/${ref}?token=t`));
   const listed = () => reg.list().find((e) => e.ref === ref).archived;
   const refused = async () => (await c.connect("Probe")).status === 400;
-  return { patch, listed, refused };
+  // The record of changes (#252), oldest first, without the creating.
+  const recorded = () => reg.changes(500).reverse().slice(1).map((e) => e.action);
+  return { patch, listed, refused, recorded };
 }
 
 for (const [a, b] of [
@@ -62,7 +64,7 @@ for (const [a, b] of [
   for (const start of [true, false]) {
     test(`A sets archived ${a} and B sets ${b}, from ${start}: B runs whole at each of A's steps, and both sides agree`, async () => {
       for (let holdAt = 1; holdAt <= 4; holdAt++) {
-        const { patch, listed, refused } = await world();
+        const { patch, listed, refused, recorded } = await world();
         assert.equal((await patch(start)).status, 200);
 
         let release, held;
@@ -75,6 +77,14 @@ for (const [a, b] of [
         assert.equal((await doneA).status, 200, "A goes through");
 
         assert.equal(await refused(), listed(), `held before A's call ${holdAt}: the register says archived ${listed()}, the object ${(await refused()) ? "refuses" : "lets in"} joins`);
+        // Each PATCH that got through is one entry (#252), in the order the register took
+        // them, so the newest says what the register says.
+        const said = (on) => (on ? "archived" : "brought back");
+        const log = recorded();
+        assert.equal(log.length, 3, `held before A's call ${holdAt}: one entry for each of the three PATCHes (${log.join(", ")})`);
+        assert.equal(log[0], said(start));
+        assert.deepEqual(log.slice(1).sort(), [said(a), said(b)].sort());
+        assert.equal(log[2], said(listed()), "the newest entry is what the register says");
       }
     });
   }

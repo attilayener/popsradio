@@ -7,6 +7,10 @@
 // on first use, that is the object they have always had (made from their name), so
 // their kept Transcripts stay. A new Channel's object is made from its reference, so
 // a rename never moves its data.
+//
+// It also keeps the record of Admins' changes (#252): one entry for each change an
+// Admin makes, written in the same call as the change, so a refused change writes
+// none. Deleting a Channel keeps its entries.
 
 import { DurableObject } from "cloudflare:workers";
 
@@ -19,6 +23,24 @@ export interface ChannelEntry {
 
 /** What a Channel name means in the Account: its Durable Object, or why there is none. */
 export type Resolved = { object: string; ref: string } | "unknown" | "archived";
+
+/** What an Admin did to a Channel, as the record of changes says it. */
+export type Action = "created" | "renamed" | "reordered" | "archived" | "brought back" | "deleted";
+
+/**
+ * One entry in the record of changes (#252). `ref` and `name` are the Channel's, its
+ * name after the change; `from` is its name before a rename. A reorder is about every
+ * Channel, so its `ref` and `name` are null and `order` gives their names in the new order.
+ */
+export interface ChangeEntry {
+  at: string; // ISO time
+  admin: string; // the Admin's email from Access, `service:<id>` for a service token, or `local`
+  action: Action;
+  ref: string | null;
+  name: string | null;
+  from?: string;
+  order?: string[];
+}
 
 /** Why an Admin's change was refused, or the Channel it made or changed. */
 export type Change = ChannelEntry | "taken" | "unknown" | "not archived" | "bad order" | "deleting";
@@ -35,6 +57,27 @@ const FIRST_MOVE = ["family", "test"];
 const IN_USE = 0;
 const ARCHIVED = 1;
 const DELETING = 2;
+
+interface ChangeRow {
+  at: number;
+  admin: string;
+  action: string;
+  ref: string | null;
+  name: string | null;
+  from_name: string | null;
+  order_names: string | null;
+  [key: string]: SqlStorageValue;
+}
+
+const changeEntry = (r: ChangeRow): ChangeEntry => ({
+  at: new Date(r.at).toISOString(),
+  admin: r.admin,
+  action: r.action as Action,
+  ref: r.ref,
+  name: r.name,
+  ...(r.from_name !== null && { from: r.from_name }),
+  ...(r.order_names !== null && { order: JSON.parse(r.order_names) as string[] }),
+});
 
 interface Row {
   ref: string;
@@ -61,6 +104,18 @@ export class Account extends DurableObject<Env> {
       object TEXT NOT NULL UNIQUE)`);
     // One number for every archive change, so each Channel's object can tell the newest (#256).
     this.sql.exec("CREATE TABLE IF NOT EXISTS changes (n INTEGER NOT NULL)");
+    // The record of Admins' changes, newest last (#252). Not `changes`, which #256 took for
+    // its counter. Added after the register: CREATE TABLE IF NOT EXISTS adds it to an
+    // Account that has been running without it.
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS audit (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      at INTEGER NOT NULL,
+      admin TEXT NOT NULL,
+      action TEXT NOT NULL,
+      ref TEXT,
+      name TEXT,
+      from_name TEXT,
+      order_names TEXT)`);
     // Each name once only, so a deleted `family` stays deleted.
     this.sql.exec("CREATE TABLE IF NOT EXISTS moves (name TEXT PRIMARY KEY)");
     const moved = new Set(this.sql.exec<{ name: string }>("SELECT name FROM moves").toArray().map((r) => r.name));
@@ -88,21 +143,23 @@ export class Account extends DurableObject<Env> {
   }
 
   /** A new Channel, last in the order. Its name must be free, archived Channels' names included. */
-  create(name: string): Change {
+  create(name: string, admin: string): Change {
     if (this.byName(name)) return "taken";
     const ref = newRef();
     const position = this.sql.exec<{ n: number }>("SELECT COALESCE(MAX(position) + 1, 0) AS n FROM channels").one().n;
     this.sql.exec("INSERT INTO channels (ref, name, position, object) VALUES (?, ?, ?, ?)", ref, name, position, ref);
+    this.record(admin, "created", { ref, name });
     return entry(this.byRef(ref)!);
   }
 
   /** A new name: its reference, object and Transcripts stay. */
-  rename(ref: string, name: string): Change {
+  rename(ref: string, name: string, admin: string): Change {
     const row = this.byRef(ref);
     if (!row) return "unknown";
     const other = this.byName(name);
     if (other && other.ref !== ref) return "taken";
     this.sql.exec("UPDATE channels SET name = ? WHERE ref = ?", name, ref);
+    this.record(admin, "renamed", { ref, name, from: row.name });
     return entry(this.byRef(ref)!);
   }
 
@@ -111,22 +168,25 @@ export class Account extends DurableObject<Env> {
    * this change's number, which rises with every change: the caller passes both on to
    * the object, which applies only the newest (#256).
    */
-  setArchived(ref: string, archived: boolean): { entry: ChannelEntry; object: string; change: number } | "unknown" | "deleting" {
+  setArchived(ref: string, archived: boolean, admin: string): { entry: ChannelEntry; object: string; change: number } | "unknown" | "deleting" {
     const row = this.byRef(ref);
     if (!row) return "unknown";
     if (row.archived === DELETING) return "deleting";
     this.sql.exec("UPDATE channels SET archived = ? WHERE ref = ?", archived ? ARCHIVED : IN_USE, ref);
     this.sql.exec("INSERT INTO changes (n) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM changes)");
     const change = this.sql.exec<{ n: number }>("UPDATE changes SET n = n + 1 RETURNING n").one().n;
+    this.record(admin, archived ? "archived" : "brought back", { ref, name: row.name });
     return { entry: entry(this.byRef(ref)!), object: row.object, change };
   }
 
   /** The new order: every Channel's reference, each once. */
-  reorder(refs: string[]): ChannelEntry[] | "bad order" {
+  reorder(refs: string[], admin: string): ChannelEntry[] | "bad order" {
     const all = this.list().map((c) => c.ref);
     if (refs.length !== all.length || new Set(refs).size !== refs.length || !refs.every((r) => all.includes(r))) return "bad order";
     refs.forEach((ref, position) => this.sql.exec("UPDATE channels SET position = ? WHERE ref = ?", position, ref));
-    return this.list();
+    const list = this.list();
+    this.record(admin, "reordered", { order: list.map((c) => c.name) });
+    return list;
   }
 
   /**
@@ -143,8 +203,33 @@ export class Account extends DurableObject<Env> {
   }
 
   /** Forgets a Channel that startDelete() began on. True if it was still listed. */
-  remove(ref: string): boolean {
-    return this.sql.exec("DELETE FROM channels WHERE ref = ? AND archived = ?", ref, DELETING).rowsWritten > 0;
+  remove(ref: string, admin: string): boolean {
+    const row = this.byRef(ref);
+    if (!row || row.archived !== DELETING) return false;
+    this.sql.exec("DELETE FROM channels WHERE ref = ?", ref);
+    this.record(admin, "deleted", { ref, name: row.name });
+    return true;
+  }
+
+  /** The newest `limit` entries in the record of changes, newest first. */
+  changes(limit: number): ChangeEntry[] {
+    return this.sql.exec<ChangeRow>("SELECT * FROM audit ORDER BY id DESC LIMIT ?", limit).toArray().map(changeEntry);
+  }
+
+  /** Writes one entry in the record of changes, and a line in the Worker's logs. */
+  private record(admin: string, action: Action, c: { ref?: string; name?: string; from?: string; order?: string[] }): void {
+    this.sql.exec(
+      "INSERT INTO audit (at, admin, action, ref, name, from_name, order_names) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      Date.now(),
+      admin,
+      action,
+      c.ref ?? null,
+      c.name ?? null,
+      c.from ?? null,
+      c.order ? JSON.stringify(c.order) : null,
+    );
+    const what = c.order ? c.order.join(", ") : `${c.ref} ${c.from !== undefined ? `${c.from} -> ` : ""}${c.name}`;
+    console.log(`portal change: ${admin} ${action} ${what}`);
   }
 
   private byName(name: string): Row | undefined {

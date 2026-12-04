@@ -8,7 +8,9 @@
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
-    "isolatedModules": true
+    "isolatedModules": true,
+    // So src files that node --test imports directly can name each other with .ts.
+    "allowImportingTsExtensions": true
   },
   "include": ["src", "worker-configuration.d.ts"]
 }
