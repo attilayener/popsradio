@@ -96,8 +96,8 @@ class FrameDecoderTest {
     }
 
     @Test fun takeCountsSaysWhatWasDecodedAndStartsAgain() {
-        d.decode(h(1), byteArrayOf(5)); d.decode(h(1, seq = 1), byteArrayOf(0))
-        assertEquals("codec 1: 1 Frames decoded (320 samples), 1 rejected", d.takeCounts())
-        assertEquals("codec 1: 0 Frames decoded (0 samples), 0 rejected", d.takeCounts())
+        d.decode(h(1), byteArrayOf(64)); d.decode(h(1, seq = 1), byteArrayOf(0))
+        assertEquals("codec 1: 1 Frames decoded (320 samples, RMS -54.2 dBFS), 1 rejected", d.takeCounts())
+        assertEquals("codec 1: 0 Frames decoded (0 samples, RMS -inf dBFS), 0 rejected", d.takeCounts())
     }
 }

@@ -35,7 +35,8 @@ class TurnCapture(
         forget()
         codec = sendCodec()
         if (codec == FrameHeader.CODEC_OPUS) {
-            encoder = newEncoder()
+            encoder = spare ?: newEncoder()
+            spare = null
             if (encoder == null) codec = FrameHeader.CODEC_PCM // no Opus here: this Turn is codec 0
         }
         pressed = true
@@ -64,6 +65,29 @@ class TurnCapture(
 
     /** Throw away the Turn: its Frames and its encoder. */
     @Synchronized fun discard() = forget()
+
+    /** A fresh encoder made ahead for the next codec 1 press, never yet used. */
+    private var spare: OpusEncoder? = null
+
+    /**
+     * If the switch says codec 1, make the next Turn's encoder now, so the press doesn't
+     * wait for it: making one takes about 100 ms on the R1, and the first word would
+     * wait with it. Call it off the main thread. Holds at most one.
+     */
+    fun prepare() {
+        if (sendCodec() != FrameHeader.CODEC_OPUS) return
+        synchronized(this) { if (spare != null) return }
+        val e = newEncoder() ?: return // made outside the lock, so a press isn't held up
+        synchronized(this) { if (spare == null) { spare = e; return } }
+        e.release()
+    }
+
+    /** Finished with: let go of the Turn and the spare encoder. */
+    @Synchronized fun release() {
+        forget()
+        spare?.release()
+        spare = null
+    }
 
     private fun forget() {
         stop()

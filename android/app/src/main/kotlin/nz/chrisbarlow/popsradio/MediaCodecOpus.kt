@@ -90,7 +90,8 @@ class MediaCodecOpusEncoder private constructor(private val codec: MediaCodec) :
 class MediaCodecOpusDecoder private constructor(private val codec: MediaCodec) : OpusDecoder {
     private val info = MediaCodec.BufferInfo()
     private var ptsUs = 0L
-    private var outRate = RATE
+    /** To 16 kHz from whatever rate the decoder gives (48 kHz on the R1), set when it says. */
+    private var down: OpusFormat.Downsampler? = OpusFormat.downsampler(RATE)
 
     override fun decode(packet: ByteArray): ShortArray? = try {
         val i = codec.dequeueInputBuffer(WAIT_US)
@@ -108,7 +109,9 @@ class MediaCodecOpusDecoder private constructor(private val codec: MediaCodec) :
         repeat(TRIES) {
             val o = codec.dequeueOutputBuffer(info, WAIT_US)
             if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                outRate = codec.outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                val rate = codec.outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                down = OpusFormat.downsampler(rate)
+                if (!rateLogged) { rateLogged = true; Log.i(TAG, "Opus decoder output: $rate Hz, filtered down to 16 kHz") }
                 return@repeat
             }
             if (o < 0) return@repeat
@@ -116,7 +119,7 @@ class MediaCodecOpusDecoder private constructor(private val codec: MediaCodec) :
             codec.getOutputBuffer(o)!!.apply { position(info.offset); limit(info.offset + info.size) }.get(bytes)
             codec.releaseOutputBuffer(o, false)
             if (bytes.isEmpty()) return@repeat
-            return OpusFormat.to16k(OpusFormat.samples(bytes), outRate)
+            return down?.process(OpusFormat.samples(bytes)) // null (dropped) at a rate it can't bring down
         }
         return null
     }
@@ -128,6 +131,7 @@ class MediaCodecOpusDecoder private constructor(private val codec: MediaCodec) :
 
     companion object {
         private var logged = false
+        private var rateLogged = false
 
         fun create(): OpusDecoder? = try {
             val format = MediaFormat.createAudioFormat(MIME, RATE, 1).apply {

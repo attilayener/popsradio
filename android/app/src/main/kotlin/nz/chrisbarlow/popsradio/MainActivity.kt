@@ -181,6 +181,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         val codec = SendCodec.remembered(prefs.getInt(SendCodec.PREF, SendCodec.DEFAULT))
         if (codec != sendCodec) Log.i(ChannelClient.TAG, "Send codec: ${SendCodec.describe(codec)}, from the next press")
         sendCodec = codec
+        micIn?.prepareEncoder() // switched on: the next press needn't wait for an encoder
         @SuppressLint("HardwareIds")
         val fallback = "R1-" + (Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: "0000").takeLast(4)
         name = prefs.getString("name", null) ?: fallback
@@ -188,15 +189,20 @@ class MainActivity : Activity(), ChannelClient.Events {
         return before != Triple(name, channel, mic)
     }
 
-    /** The microphone source: "voice" (VOICE_COMMUNICATION, the default) or "mic" (MIC). */
+    /**
+     * The microphone source: "voice" (VOICE_COMMUNICATION, the default) or "mic" (MIC), or
+     * "tone", a test aid that sends a tone in place of what the microphone hears (#55).
+     */
     private var micIn: MicSource? = null
 
-    /** The codec this R1's Turns go out in (#55, [SendCodec]): codec 0 unless `--es codec 1`. Main thread. */
-    private var sendCodec = SendCodec.DEFAULT
+    /** The codec this R1's Turns go out in (#55, [SendCodec]): codec 0 unless `--es codec 1`. Set on the main thread. */
+    @Volatile private var sendCodec = SendCodec.DEFAULT // read by the encoder-preparing thread too
 
-    private fun micSource() =
-        if (mic == "mic") MicSource(MediaRecorder.AudioSource.MIC, "MIC") { sendCodec }
-        else MicSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "VOICE_COMMUNICATION") { sendCodec }
+    private fun micSource() = when (mic) {
+        "mic" -> MicSource(MediaRecorder.AudioSource.MIC, "MIC", { sendCodec })
+        "tone" -> MicSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "TEST TONE", { sendCodec }, testTone = true)
+        else -> MicSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "VOICE_COMMUNICATION", { sendCodec })
+    }
 
     private fun restart() {
         client?.stop()

@@ -1,0 +1,126 @@
+// Laptop Opus talker: joins a Channel, takes the Floor, and sends a WAV or a test tone
+// as codec 1 Frames (one 20 ms Opus packet each, docs/protocol.md "Codec 1"), in real
+// time, then `end`. It tests any Radio's codec 1 playback without a second Radio
+// talking, and without anyone speaking into a microphone (#55).
+//
+//   node test/opus-talker.mjs [--channel test] [--name Opus] [--wav test/fixtures/turns/tts-hello.wav]
+//                             [--seconds 3] [--freq 440] [--drop 10,11,12]
+//
+//   --wav      a WAV to send (any rate; ffmpeg makes it 16 kHz mono). Without it, a tone
+//   --drop     seq numbers to leave out, to check the receiver plays the gap as silence
+//   BASE, TOKEN as for the tone talker (BASE=https://pops-api.chrisbarlow.nz for the live service)
+//
+// It needs ffmpeg with libopus. The settings are the spec's: 16 kHz mono, 20 ms, 24 kbit/s
+// CBR, VoIP application, FEC and DTX off. It offers overline.v1. Exits 0 once its Turn has
+// ended, 1 if denied or cut short, 2 if it can't join or encode.
+
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { radio, frame, sleep, BASE, FRAME_MS } from "./radio.mjs";
+import { toneSamples } from "./tone-talker.mjs";
+
+export const CODEC_OPUS = 1;
+
+/** The packets in an Ogg stream (RFC 3533), in order. */
+export function oggPackets(buf) {
+  const packets = [];
+  let partial = [];
+  for (let at = 0; at + 27 <= buf.length; ) {
+    if (buf.toString("latin1", at, at + 4) !== "OggS") throw new Error(`no Ogg page at byte ${at}`);
+    const segments = buf[at + 26];
+    const table = buf.subarray(at + 27, at + 27 + segments);
+    let body = at + 27 + segments;
+    for (const len of table) {
+      partial.push(buf.subarray(body, body + len));
+      body += len;
+      if (len < 255) { packets.push(Buffer.concat(partial)); partial = []; }
+    }
+    at = body;
+  }
+  return packets;
+}
+
+/** 20 ms Opus packets of `input` (a WAV path, or raw 16 kHz s16le samples), as the spec sets codec 1. */
+export function encode(input) {
+  const source = typeof input === "string" ? ["-i", input] : ["-f", "s16le", "-ar", "16000", "-ac", "1", "-i", "pipe:0"];
+  const r = spawnSync("ffmpeg", [
+    "-hide_banner", "-loglevel", "error", ...source,
+    "-ar", "16000", "-ac", "1",
+    "-c:a", "libopus", "-b:a", "24k", "-vbr", "off", "-frame_duration", "20",
+    "-application", "voip", "-fec", "0", "-packet_loss", "0",
+    "-f", "ogg", "pipe:1",
+  ], { input: typeof input === "string" ? undefined : Buffer.from(input.buffer), maxBuffer: 64 << 20 });
+  if (r.status !== 0) throw new Error(`ffmpeg failed: ${r.stderr}`);
+  // The first two packets are the OpusHead and OpusTags headers, which Overline doesn't send.
+  return oggPackets(r.stdout).slice(2);
+}
+
+export function parseArgs(argv) {
+  const opts = { channel: "test", name: "Opus", wav: null, seconds: 3, freq: 440, drop: [] };
+  for (let i = 0; i < argv.length; i += 2) {
+    const key = argv[i]?.replace(/^--/, "");
+    const value = argv[i + 1];
+    if (!(key in opts) || value === undefined) throw new Error(`unknown or incomplete option ${argv[i]}`);
+    if (key === "drop") opts.drop = value.split(",").map(Number);
+    else opts[key] = typeof opts[key] === "number" ? Number(value) : value;
+  }
+  return opts;
+}
+
+export async function talk({ channel, name, wav, seconds, freq, drop }, log = console.log) {
+  let packets;
+  if (wav) packets = encode(wav);
+  else {
+    const n = Math.round((seconds * 1000) / FRAME_MS);
+    const pcm = new Int16Array(n * 320);
+    for (let seq = 0; seq < n; seq++) pcm.set(toneSamples(seq, freq), seq * 320);
+    packets = encode(pcm);
+  }
+  const sizes = packets.map((p) => p.length);
+  log(`Encoded ${packets.length} Opus packets (${(packets.length * FRAME_MS) / 1000} s), ${Math.min(...sizes)} to ${Math.max(...sizes)} bytes each`);
+
+  const r = radio(channel, name, { protocols: ["overline.v1"] });
+  if (!(await r.opened)) { log(`Couldn't join #${channel} at ${BASE}: check BASE and TOKEN`); return 2; }
+  const joined = await r.waitFor((m) => m.t === "joined", 5000);
+  if (!joined) { log("No joined message"); await r.close(); return 2; }
+  const you = joined.you;
+  log(`Joined #${channel} at ${BASE} as ${name} (id ${you}), subprotocol ${r.ws.protocol || "none"}, joined v ${joined.v}`);
+
+  r.send({ t: "floor" });
+  const answer = await r.waitFor((m) => m.t === "granted" || m.t === "denied", 5000);
+  if (answer?.t !== "granted") {
+    log(answer ? `Denied: Member ${answer.who} holds the Floor` : "No answer to floor");
+    await r.close();
+    return 1;
+  }
+  const spurt = 0; // a fresh connection: our first Turn
+  const skip = new Set(drop);
+  const cutShort = () => r.got.find((m) => m.t === "end" && m.who === you);
+  const start = performance.now();
+  let sent = 0;
+  for (let seq = 0; seq < packets.length && !cutShort(); seq++) {
+    const wait = start + seq * FRAME_MS - performance.now();
+    if (wait > 0) await sleep(wait);
+    if (skip.has(seq)) continue;
+    r.ws.send(frame(you, spurt, seq, packets[seq], CODEC_OPUS));
+    sent++;
+  }
+  log(`Sent ${sent} codec 1 Frames${skip.size ? `, left out seq ${[...skip].join(",")}` : ""}`);
+  if (cutShort()) { log(`The Turn was cut short: ${cutShort().reason}`); await r.close(); return 1; }
+  r.send({ t: "end" });
+  const end = await r.waitFor((m) => m.t === "end" && m.who === you, 3000);
+  log(end ? `Turn ended (reason ${end.reason})` : "No end came back");
+  await r.close();
+  return end?.reason === "end" ? 0 : 1;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  let opts;
+  try {
+    opts = parseArgs(process.argv.slice(2));
+  } catch (e) {
+    console.error(`${e.message}\nUsage: node test/opus-talker.mjs [--channel test] [--name Opus] [--wav file.wav] [--seconds 3] [--freq 440] [--drop 10,11]`);
+    process.exit(2);
+  }
+  process.exit(await talk(opts));
+}

@@ -139,4 +139,36 @@ class TurnCaptureTest {
         capture.start()
         assertTrue(capture.drain().isEmpty())
     }
+
+    /** Making a platform encoder takes about 100 ms on the R1: one is made ahead, off the press. */
+    @Test fun aPreparedEncoderIsUsedByTheNextPress() {
+        codec = FrameHeader.CODEC_OPUS
+        capture.prepare()
+        assertEquals(1, encoders.size)
+        capture.start(); capture.add(samples(1))
+        assertEquals(1, encoders.size) // the spare, not a new one
+        assertArrayEquals(byteArrayOf(1, 0), capture.drain().single().payload)
+    }
+
+    @Test fun prepareOnlyEverHoldsOneSpare() {
+        codec = FrameHeader.CODEC_OPUS
+        capture.prepare(); capture.prepare()
+        assertEquals(1, encoders.size)
+    }
+
+    @Test fun prepareDoesNothingWhileSendingCodec0() {
+        capture.prepare()
+        assertTrue(encoders.isEmpty())
+    }
+
+    /** A spare made for codec 1 is never used for a codec 0 Turn, and goes on release. */
+    @Test fun releaseLetsGoOfTheSpare() {
+        codec = FrameHeader.CODEC_OPUS
+        capture.prepare()
+        codec = FrameHeader.CODEC_PCM
+        capture.start(); capture.add(samples(1))
+        assertEquals(FrameHeader.CODEC_PCM, capture.drain().single().codec)
+        capture.release()
+        assertTrue(encoders[0].released)
+    }
 }

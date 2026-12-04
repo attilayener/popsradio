@@ -1,5 +1,8 @@
 package nz.chrisbarlow.popsradio
 
+import kotlin.math.log10
+import kotlin.math.sqrt
+
 /**
  * Codec 1, Opus (protocol.md "Codec 1", #55): the encoder and decoder seams, and
  * [FrameDecoder], which turns any heard Frame into 16 kHz PCM for playback. Plain
@@ -46,6 +49,7 @@ class FrameDecoder(private val newOpus: () -> OpusDecoder?) {
     var decoded = 0; private set
     var rejected = 0; private set
     private var samples = 0
+    private var sumSquares = 0.0
 
     /** [audio]'s 20 ms of PCM, or null to drop the Frame. */
     fun decode(header: FrameHeader, audio: ByteArray): ByteArray? {
@@ -66,6 +70,7 @@ class FrameDecoder(private val newOpus: () -> OpusDecoder?) {
         val pcm = d.decode(packet)
         if (pcm == null || pcm.size != SAMPLES) { rejected++; return null }
         decoded++; samples += pcm.size
+        for (x in pcm) sumSquares += x * x.toDouble()
         return PreRollBuffer.toLittleEndian(pcm, pcm.size)
     }
 
@@ -78,8 +83,12 @@ class FrameDecoder(private val newOpus: () -> OpusDecoder?) {
     }
 
     /** What's been decoded since the last call, for the log, and start counting again. */
-    fun takeCounts(): String = "codec 1: $decoded Frames decoded ($samples samples), $rejected rejected"
-        .also { decoded = 0; rejected = 0; samples = 0 }
+    fun takeCounts(): String {
+        val rms = if (samples > 0) sqrt(sumSquares / samples) else 0.0
+        val level = if (rms > 0) "%.1f dBFS".format(20 * log10(rms / 32768)) else "-inf dBFS"
+        return "codec 1: $decoded Frames decoded ($samples samples, RMS $level), $rejected rejected"
+            .also { decoded = 0; rejected = 0; samples = 0; sumSquares = 0.0 }
+    }
 
     companion object {
         const val SAMPLES = 320 // 20 ms at 16 kHz
