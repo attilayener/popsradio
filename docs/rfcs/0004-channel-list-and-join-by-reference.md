@@ -1,6 +1,6 @@
 # RFC 0004: The Channel list and joining by reference
 
-Status: draft
+Status: accepted
 Issue: #202
 Authors: Chris Barlow, Richard Fortune (drafted by Chris's agent)
 
@@ -91,7 +91,7 @@ It carries nothing more. The Radio fetches `/radio/channels` again, with its `ET
 
 **What the Radio does with a new list** is client behaviour, for `docs/client-behaviour.md`. In outline: a renamed Channel changes its label and the Radio stays on it; a new order changes the wheel and the Radio stays where it is; if the Channel it is on has gone from the list, it leaves it and joins the first; an empty list takes it to its pairing screen.
 
-Removing a Radio from a Channel in the Portal does not, in v1, throw it off: the service sends `channels` and the Radio leaves by itself. Enforcing it is part of "only Members can join", later.
+Removing a Radio from a Channel in the Portal does not, in v1, throw it off: the service sends `channels` and the Radio leaves by itself. The Radio is likely still on the Channel it was removed from, so the service sends `channels` on its connection there too, not only on the Channels in its new list. Enforcing it is part of "only Members can join", later.
 
 ### Joining by reference
 
@@ -145,7 +145,7 @@ POST /transcribe?token=…&ref=3f9c…&who=3&spurt=12&key=…&ts=…&nonce=…&s
 GET  /transcripts?token=…&ref=3f9c…&before=1764792000000&key=…&ts=…&nonce=…&sig=…
 ~~~
 
-A request with both `ref` and `channel` gets **400**. An unknown or archived reference gets what the name gets today on each route. Their other answers don't change.
+A request with both `ref` and `channel` gets **400**. An unknown or deleted reference gets **404** `No such Channel`, and an archived one **404** `The Channel is archived`, as on the join, so the Radio fetches its list again. Their other answers don't change.
 
 ### The name URL during the move
 
@@ -159,7 +159,7 @@ The service logs `joined by name` with the Member name and the Channel name for 
 2. talk.html joins by reference. That waits for browsers to sign in through Cloudflare Access (#153, #200), so a browser can fetch its Account's Channels. Its page link can stay `talk.html?channel=<name>`: the page looks the name up in the list it fetched and joins by reference, so people still share readable links.
 3. The service's `joined by name` log is empty for 7 days.
 
-Then a spec PR, citing this RFC, removes the name URL and `channel=`, and the service answers them 404. That PR needs no new RFC. Joining by name goes into the spec's shortcuts appendix now, so it must be gone before the draft is submitted (open question 4):
+Then a spec PR, citing this RFC, removes the name URL and `channel=`, and the service answers them 404. That PR needs no new RFC. Joining by name goes into the spec's shortcuts appendix now, so it must be gone before the draft is submitted (open question 4). Since condition 2 waits for browser sign-in, which is after v1, submitting Overline (#159) waits for it too:
 
 | Shortcut | Replaced by | Issue |
 |---|---|---|
@@ -184,7 +184,7 @@ And nothing has shipped outside our own Radios: `overline.v1` isn't submitted or
 
 **So: `overline.v1`, no bump**, and the fold-in adds a third exception to Versioning:
 
-> - **A new endpoint or query parameter.** A new path or query parameter does not bump the version, provided every existing endpoint answers as before and nothing sent on an open connection changes. A Radio that doesn't know it never uses it, and a service that doesn't know it refuses it before any upgrade (joining by reference was added this way).
+> - **A new endpoint or query parameter.** A new path or query parameter does not bump the version, provided every request a Radio could already send gets the same answer as before and nothing sent on an open connection changes. A Radio that doesn't know it never uses it, and a service that doesn't know it refuses it before any upgrade (joining by reference was added this way).
 
 RFC 0003 relies on the same exception for `/radio/pair` and the signature parameters. Whichever of the two is folded in first adds it. If it is turned down, RFCs 0003 and 0004 together are `overline.v2` (open question 1).
 
@@ -196,7 +196,7 @@ RFC 0003 relies on the same exception for `/radio/pair` and the signature parame
 
 | Lane | List | Join by reference | Name URL |
 |---|---|---|---|
-| service | A paired key gets its Channels in order with `radio` and an `ETag`; the same `ETag` gives 304; renaming a Channel, reordering, archiving and renaming the Radio each change the `ETag`; archived Channels are left out; a paired key with no Channels gets `[]` | 101 and `joined` with the recorded name, `name` ignored; unknown ref 404 `No such Channel`; archived 404 `The Channel is archived`; bad ref 400; a Radio by reference and a Radio by name on the same Channel hear each other; an Admin's change sends `{"t":"channels"}` to that Radio's connection and to no other; `/transcribe` and `/transcripts` with `ref=`; both `ref` and `channel` 400 | Unchanged answers; `joined by name` logged |
+| service | A paired key gets its Channels in order with `radio` and an `ETag`; the same `ETag` gives 304; renaming a Channel, reordering, archiving and renaming the Radio each change the `ETag`; archived Channels are left out; a paired key with no Channels gets `[]` | 101 and `joined` with the recorded name, `name` ignored; unknown ref 404 `No such Channel`; archived 404 `The Channel is archived`; bad ref 400; a Radio by reference and a Radio by name on the same Channel hear each other; an Admin's change sends `{"t":"channels"}` to that Radio's connection and to no other; `/transcribe` and `/transcripts` with `ref=`, and 404 for an unknown or archived `ref`; both `ref` and `channel` 400 | Unchanged answers; `joined by name` logged |
 | R1 | Fetches on start, after `channels`, after 404; uses `If-None-Match` | Joins the first Channel by reference; on 404 fetches and moves to the first; a rename changes only the label | Unpaired, still joins by name |
 | puck | The same | The same | The same |
 | web | | | Unchanged until browser sign-in |
@@ -228,6 +228,15 @@ RFC 0003 relies on the same exception for `/radio/pair` and the signature parame
 
 ## Decision
 
-Empty while in draft.
+Accepted on 5 December 2026 by Chris Barlow and Richard Fortune.
+
+Changed from the draft after review (#202): Transcripts by reference answer 404 for an unknown or archived reference, as the join does; the Versioning exception is worded by request rather than endpoint, since RFC 0003 changes how signed requests to existing endpoints are answered; the RFC says that submitting Overline (#159) waits for browser sign-in; `channels` also reaches the Channel a Radio was just removed from.
+
+The open questions, each settled as recommended:
+
+1. `overline.v1`, with the third Versioning exception as worded above.
+2. The `channels` message, with an hourly fetch using `If-None-Match` as a backstop.
+3. The path is `/ref/<ref>/ws`.
+4. Joining by name is a shortcut, listed in the appendix and retired by the three conditions above.
 
 [RFC 9110]: https://www.rfc-editor.org/rfc/rfc9110
