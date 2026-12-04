@@ -370,8 +370,8 @@ console.log("\nThe Account's Channels (#203)");
 const all = () => adminApi("").then((r) => r.json()).then((b) => b.list ?? []);
 const named = async (n) => (await all()).find((c) => c.name === n);
 const start = await all();
-check(["family", "test"].every((n) => start.some((c) => c.name === n && !c.archived && /^[0-9a-f]{32}$/.test(c.ref))), "family and test are in the Account, each with a reference");
-for (const n of ["family", "test"]) {
+check(["family", "test", "puck-test"].every((n) => start.some((c) => c.name === n && !c.archived && /^[0-9a-f]{32}$/.test(c.ref))), "family, test and puck-test are in the Account, each with a reference");
+for (const n of ["family", "test", "puck-test"]) {
   const r = radio(n, `Check-${RUN}`);
   check((await r.opened) && !!(await r.waitFor((m) => m.t === "joined")), `${n} still joins by name`);
   await r.close();
@@ -409,6 +409,13 @@ for (let i = 0; i < 50 && kr.ws.readyState < 2; i++) await sleep(100);
 check(kr.ws.readyState >= 2, "and the Member on it is closed");
 check((await handshake(pantry, "Late", "overline.v1")).body === "The Channel is archived\n", "an archived Channel is 400 The Channel is archived");
 check((await named(pantry))?.archived === true, "it is still listed, as archived");
+const back = await adminApi(`/${k.ref}`, "PATCH", { archived: false });
+check(back.status === 200 && (await back.json()).archived === false, "brought back: 200");
+const kr2 = radio(pantry, "Kit again");
+check((await kr2.opened) && !!(await kr2.waitFor((m) => m.t === "joined")), "and it joins again");
+check((await kept(pantry)).list?.[0]?.spurt === 3, "with its Transcripts");
+await kr2.close();
+await adminApi(`/${k.ref}`, "PATCH", { archived: true });
 check((await adminApi(`/${k.ref}`, "DELETE")).status === 204, "delete once archived: 204");
 check(!(await named(pantry)), "and it is gone from the list");
 check((await adminApi(`/${k.ref}`, "DELETE")).status === 404, "deleting it again is 404");

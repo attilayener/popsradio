@@ -7,6 +7,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Radio, STATES, silentSource } from "./talk-radio.js";
+import { makeChannel } from "./service/test/radio.mjs";
 
 const BASE = process.env.BASE ?? "http://127.0.0.1:8788";
 const TOKEN =
@@ -16,7 +17,8 @@ const CH = `talk-${Math.random().toString(36).slice(2, 8)}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const reachable = await fetch(BASE).then(() => true, () => false);
 // #203: a Channel must exist before a Radio joins it. Made through the admin API (on under wrangler dev with ADMIN_PLACEHOLDER).
-if (reachable) await fetch(`${BASE}/admin/channels?token=${encodeURIComponent(TOKEN)}`, { method: "POST", body: JSON.stringify({ name: CH }) });
+// Throws, failing the file with the reason, if the admin API refuses.
+if (reachable) await makeChannel(CH, { base: BASE, token: TOKEN });
 
 const radios = [];
 function make(name) {

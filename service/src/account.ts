@@ -21,10 +21,20 @@ export interface ChannelEntry {
 export type Resolved = { object: string; ref: string } | "unknown" | "archived";
 
 /** Why an Admin's change was refused, or the Channel it made or changed. */
-export type Change = ChannelEntry | "taken" | "unknown" | "not archived" | "bad order";
+export type Change = ChannelEntry | "taken" | "unknown" | "not archived" | "bad order" | "deleting";
 
-// Today's Channels, moved in with the objects that hold their Transcripts.
-const MOVED_IN = ["family", "test"];
+// Today's Channels, moved in with the objects that hold their Transcripts. A name
+// added here later is moved in when the register next starts, if it is still free.
+// `puck-test` is the Channel the puck joins (firmware's CONFIG_PR_CHANNEL).
+const MOVED_IN = ["family", "test", "puck-test"];
+// The first version (#203) moved in these two and wrote one `moved-in` row for both.
+const FIRST_MOVE = ["family", "test"];
+
+// `archived` is 0 for a Channel in use, 1 once archived, and 2 while it is being
+// deleted: from then it can't be brought back, so a delete can't half happen.
+const IN_USE = 0;
+const ARCHIVED = 1;
+const DELETING = 2;
 
 interface Row {
   ref: string;
@@ -35,7 +45,7 @@ interface Row {
   [key: string]: SqlStorageValue;
 }
 
-const entry = (r: Row): ChannelEntry => ({ ref: r.ref, name: r.name, position: r.position, archived: r.archived === 1 });
+const entry = (r: Row): ChannelEntry => ({ ref: r.ref, name: r.name, position: r.position, archived: r.archived !== IN_USE });
 
 export class Account extends DurableObject<Env> {
   private sql: SqlStorage;
@@ -49,13 +59,17 @@ export class Account extends DurableObject<Env> {
       position INTEGER NOT NULL,
       archived INTEGER NOT NULL DEFAULT 0,
       object TEXT NOT NULL UNIQUE)`);
-    // Once only, so a deleted `family` stays deleted.
+    // Each name once only, so a deleted `family` stays deleted.
     this.sql.exec("CREATE TABLE IF NOT EXISTS moves (name TEXT PRIMARY KEY)");
-    if (this.sql.exec("SELECT 1 FROM moves WHERE name = 'moved-in'").toArray().length === 0) {
-      MOVED_IN.forEach((name, position) =>
-        this.sql.exec("INSERT INTO channels (ref, name, position, object) VALUES (?, ?, ?, ?)", newRef(), name, position, name),
-      );
-      this.sql.exec("INSERT INTO moves (name) VALUES ('moved-in')");
+    const moved = new Set(this.sql.exec<{ name: string }>("SELECT name FROM moves").toArray().map((r) => r.name));
+    if (moved.has("moved-in")) FIRST_MOVE.forEach((name) => moved.add(name));
+    for (const name of MOVED_IN.filter((n) => !moved.has(n))) {
+      const taken = this.sql.exec("SELECT 1 FROM channels WHERE name = ? OR object = ?", name, name).toArray().length > 0;
+      if (!taken) {
+        const position = this.sql.exec<{ n: number }>("SELECT COALESCE(MAX(position) + 1, 0) AS n FROM channels").one().n;
+        this.sql.exec("INSERT INTO channels (ref, name, position, object) VALUES (?, ?, ?, ?)", newRef(), name, position, name);
+      }
+      this.sql.exec("INSERT OR IGNORE INTO moves (name) VALUES (?)", name);
     }
   }
 
@@ -90,12 +104,19 @@ export class Account extends DurableObject<Env> {
     return entry(this.byRef(ref)!);
   }
 
-  /** Archives a Channel, or brings it back. Returns the object, so its Members can be closed. */
-  setArchived(ref: string, archived: boolean): { entry: ChannelEntry; object: string } | "unknown" {
+  /** A Channel's object, for the admin API to close or reopen it before setArchived(). */
+  objectOf(ref: string): { object: string; deleting: boolean } | "unknown" {
+    const row = this.byRef(ref);
+    return row ? { object: row.object, deleting: row.archived === DELETING } : "unknown";
+  }
+
+  /** Archives a Channel, or brings it back. Not one being deleted. */
+  setArchived(ref: string, archived: boolean): Change {
     const row = this.byRef(ref);
     if (!row) return "unknown";
-    this.sql.exec("UPDATE channels SET archived = ? WHERE ref = ?", archived ? 1 : 0, ref);
-    return { entry: entry(this.byRef(ref)!), object: row.object };
+    if (row.archived === DELETING) return "deleting";
+    this.sql.exec("UPDATE channels SET archived = ? WHERE ref = ?", archived ? ARCHIVED : IN_USE, ref);
+    return entry(this.byRef(ref)!);
   }
 
   /** The new order: every Channel's reference, each once. */
@@ -106,16 +127,22 @@ export class Account extends DurableObject<Env> {
     return this.list();
   }
 
-  /** An archived Channel's object, so the caller can remove its Transcripts before remove(). */
-  deletable(ref: string): { object: string } | "unknown" | "not archived" {
+  /**
+   * Starts deleting an archived Channel: from now it can't be brought back. Returns its
+   * object, so the caller can remove its Transcripts before remove(). A delete that
+   * failed part way can start again.
+   */
+  startDelete(ref: string): { object: string } | "unknown" | "not archived" {
     const row = this.byRef(ref);
     if (!row) return "unknown";
-    return row.archived ? { object: row.object } : "not archived";
+    if (row.archived === IN_USE) return "not archived";
+    this.sql.exec("UPDATE channels SET archived = ? WHERE ref = ?", DELETING, ref);
+    return { object: row.object };
   }
 
-  /** Forgets an archived Channel. */
-  remove(ref: string): void {
-    this.sql.exec("DELETE FROM channels WHERE ref = ? AND archived = 1", ref);
+  /** Forgets a Channel that startDelete() began on. True if it was still listed. */
+  remove(ref: string): boolean {
+    return this.sql.exec("DELETE FROM channels WHERE ref = ? AND archived = ?", ref, DELETING).rowsWritten > 0;
   }
 
   private byName(name: string): Row | undefined {

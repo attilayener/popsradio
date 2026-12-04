@@ -18,8 +18,8 @@ globalThis.WebSocketPair = function () {
   return [socket(), socket()];
 };
 globalThis.Response = class {
-  constructor(_body, init) {
-    Object.assign(this, init);
+  constructor(body, init) {
+    Object.assign(this, init, { body });
   }
 };
 const { Channel } = await import("../src/channel.ts");
@@ -37,7 +37,9 @@ function socket() {
     deserializeAttachment() {
       return this.attachment ?? null;
     },
-    close() {},
+    close() {
+      this.readyState = 3;
+    },
   };
 }
 
@@ -54,6 +56,7 @@ export async function channel(stored) {
         if (reverse) keys.reverse();
         return new Map(keys.slice(0, limit).map((k) => [k, stored.get(k)]));
       },
+      deleteAll: async () => stored.clear(),
       setAlarm: async () => {},
       deleteAlarm: async () => {},
     },

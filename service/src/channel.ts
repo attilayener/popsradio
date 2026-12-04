@@ -61,6 +61,10 @@ export interface Transcript {
 }
 
 const TRANSCRIPTS_PAGE = 20;
+// Set while the Channel is archived or deleted (#203): "archived" or "deleted".
+const CLOSED_KEY = "closed";
+// What a join hears while it is set: the same answers the Worker gives.
+const CLOSED_ANSWER = { archived: "The Channel is archived\n", deleted: "No such Channel\n" };
 const TRANSCRIPT_PREFIX = "transcript:";
 // Zero-padded to the digits of Number.MAX_SAFE_INTEGER, so the keys sort by time.
 const transcriptKey = (at: number) => TRANSCRIPT_PREFIX + String(at).padStart(16, "0");
@@ -99,6 +103,8 @@ export class Channel extends DurableObject<Env> {
     const name = new URL(request.url).searchParams.get("name") ?? "";
     const agreed = agree(request.headers.get("Sec-WebSocket-Protocol"));
     if (!agreed) return new Response(`${NO_VERSION}\n`, { status: 400 });
+    const closed = await this.ctx.storage.get<"archived" | "deleted">(CLOSED_KEY);
+    if (closed) return new Response(CLOSED_ANSWER[closed], { status: 400 });
     await this.dropSilent(); // so joined never lists a Member that's gone
     const isPrivate = await this.isPrivate();
     const kept = await this.transcripts();
@@ -167,6 +173,7 @@ export class Channel extends DurableObject<Env> {
    */
   async transcript(who: number, spurt: number, text: string): Promise<TranscriptOutcome> {
     if (await this.isPrivate()) return "private";
+    if (await this.ctx.storage.get(CLOSED_KEY)) return "absent"; // archived or deleted: nothing kept
     const talker = this.socketOf(who);
     const a = talker && attachmentOf(talker);
     if (!a) return "absent";
@@ -197,8 +204,13 @@ export class Channel extends DurableObject<Env> {
     return (await this.ctx.storage.get<boolean>("private")) ?? false;
   }
 
-  /** Closes every Member, as when its Channel is archived (#203). */
-  async closeAll(reason: string): Promise<void> {
+  /**
+   * Archives the Channel (#203): closes every Member, and refuses joins and Transcripts
+   * until reopen(). The refusal is kept in storage, so it also catches a join the
+   * Worker looked up just before the register archived the Channel.
+   */
+  async closeAll(reason: "archived" | "deleted"): Promise<void> {
+    await this.ctx.storage.put(CLOSED_KEY, reason);
     for (const ws of this.openSockets()) {
       await this.onLeave(ws);
       try {
@@ -209,13 +221,22 @@ export class Channel extends DurableObject<Env> {
     }
   }
 
-  /** Closes every Member and removes everything kept: its Transcripts and mode (#203). */
+  /** Lets joins and Transcripts in again, as when its Channel is brought back from archived. */
+  async reopen(): Promise<void> {
+    if ((await this.ctx.storage.get(CLOSED_KEY)) === "archived") await this.ctx.storage.delete(CLOSED_KEY);
+  }
+
+  /**
+   * Closes every Member and removes everything kept: its Transcripts and mode (#203).
+   * It stays closed for good: a deleted Channel's object is never used again.
+   */
   async erase(): Promise<void> {
     await this.closeAll("deleted");
     this.floor = null;
     this.clearSilence();
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
+    await this.ctx.storage.put(CLOSED_KEY, "deleted");
   }
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {

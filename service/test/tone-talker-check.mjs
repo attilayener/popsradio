@@ -6,13 +6,14 @@
 
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { radio, readFrame, BASE } from "./radio.mjs";
+import { radio, makeChannel, dropChannel, readFrame, BASE } from "./radio.mjs";
 
 const channel = `tone-${Math.random().toString(36).slice(2, 8)}`;
 let failed = 0;
 const check = (ok, what) => (ok || failed++, console.log(`${ok ? "  ok  " : "  FAIL"} ${what}`));
 
 console.log(`Tone talker check against ${BASE}, Channel ${channel}\n`);
+const ref = await makeChannel(channel).catch((e) => (console.log(`  FAIL ${e.message}`), process.exit(1)));
 const listener = radio(channel, "Listener");
 check(await listener.opened, "the listening Member joins");
 await listener.waitFor((m) => m.t === "joined");
@@ -46,5 +47,6 @@ check(span >= 2.9 && span <= 3.3, `they arrive over ${span.toFixed(2)} s, not al
 check(busiest <= 10, `at most ${busiest} Frames arrive in any 100 ms (real time is 5)`);
 
 await listener.close();
+await dropChannel(ref);
 console.log(`\n${failed ? "FAILED" : "All passed"}`);
 process.exit(failed ? 1 : 0);

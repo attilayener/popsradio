@@ -13,7 +13,7 @@ import { mkdtempSync, readFileSync, readdirSync, writeFileSync, mkdirSync, rmSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { radio, pcmFrame, frame, sleep, BASE, FRAME_SAMPLES, SAMPLE_RATE } from "./radio.mjs";
+import { radio, makeChannel, dropChannel, pcmFrame, frame, sleep, BASE, FRAME_SAMPLES, SAMPLE_RATE } from "./radio.mjs";
 
 const keepAt = process.argv.indexOf("--keep");
 const keepIn = keepAt > 0 ? process.argv[keepAt + 1] : null;
@@ -28,6 +28,7 @@ const tone = (seq, freq = 440) =>
   Int16Array.from({ length: FRAME_SAMPLES }, (_, i) => Math.round(LEVEL * Math.sin((2 * Math.PI * freq * (seq * FRAME_SAMPLES + i)) / SAMPLE_RATE)));
 
 console.log(`Recorder check against ${BASE}, Channel ${channel}, WAVs in ${out}\n`);
+const ref = await makeChannel(channel).catch((e) => (console.log(`  FAIL ${e.message}`), process.exit(1)));
 const recorder = spawn(process.execPath, [fileURLToPath(new URL("./recorder.mjs", import.meta.url)), "--channel", channel, "--out", out, "--turns", "2"], {
   stdio: ["ignore", "pipe", "inherit"],
 });
@@ -95,6 +96,7 @@ check(
   "the gaps are logged",
 );
 
+await dropChannel(ref);
 if (keepIn) console.log(`\nWAVs and recorder.log kept in ${out}`);
 else rmSync(out, { recursive: true, force: true });
 console.log(`\n${failed ? "FAILED" : "All passed"}`);

@@ -29,6 +29,7 @@ const REFUSED: Record<Exclude<Change, object>, [number, string]> = {
   unknown: [404, "No such Channel"],
   "not archived": [409, "Archive the Channel before deleting it"],
   "bad order": [400, "Give every Channel's ref, each once"],
+  deleting: [409, "The Channel is being deleted"],
 };
 
 function answer(result: Change): Response {
@@ -78,19 +79,25 @@ export async function admin(request: Request, env: Env, url: URL): Promise<Respo
     if (!b || (b.name === undefined) === (b.archived === undefined)) return json({ error: "Give one of name or archived" }, 400);
     if (b.name !== undefined) return goodName(b.name) ? answer(await reg.rename(ref, b.name)) : json({ error: "Give a name: 1 to 32 of a-z, 0-9 and -" }, 400);
     if (typeof b.archived !== "boolean") return json({ error: "archived is true or false" }, 400);
+    const found = await reg.objectOf(ref);
+    if (found === "unknown") return answer(found);
+    if (found.deleting) return answer("deleting");
+    const channel = env.CHANNEL.get(env.CHANNEL.idFromName(found.object));
+    // The Channel's object refuses joins and Transcripts while it's archived, so a
+    // join that was looked up just before the register changed can't get in after.
+    if (!b.archived) await channel.reopen(); // before the register lets joins through again
     const done = await reg.setArchived(ref, b.archived);
-    if (done === "unknown") return answer(done);
     // An archived Channel leaves every Radio: whoever is on it now is closed.
-    if (b.archived) await env.CHANNEL.get(env.CHANNEL.idFromName(done.object)).closeAll("archived");
-    return json(done.entry);
+    if (b.archived && typeof done !== "string") await channel.closeAll("archived");
+    return answer(done);
   }
   if (ref && method === "DELETE") {
-    const gone = await reg.deletable(ref);
+    // From here the Channel can't be brought back, so the delete can't half happen.
+    const gone = await reg.startDelete(ref);
     if (typeof gone === "string") return answer(gone);
     // Transcripts first: if that fails, the Channel is still listed and can be deleted again.
     await env.CHANNEL.get(env.CHANNEL.idFromName(gone.object)).erase();
-    await reg.remove(ref);
-    return json(null, 204);
+    return (await reg.remove(ref)) ? json(null, 204) : answer("unknown");
   }
   return json({ error: "No such admin route" }, 404);
 }
