@@ -424,9 +424,10 @@ $("account").onchange = (e) => {
 /** An Invite's link opened the page (#338): offer to accept it, once. */
 function offerInvite(token) {
   $("invited").hidden = false;
+  // The token comes off the address at once, so it isn't left in the history; the page keeps it.
+  history.replaceState(null, "", withoutInvite(location.href));
   const done = () => {
     $("invited").hidden = true;
-    history.replaceState(null, "", withoutInvite(location.href));
   };
   $("decline").onclick = done;
   $("accept").onclick = async () => {

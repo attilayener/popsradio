@@ -354,8 +354,9 @@ test("a made Invite says whether it was emailed, and either way offers its link"
 test("when a pending Invite runs out, plainly", () => {
   const now = new Date("2026-12-05T00:00:00Z");
   assert.equal(expiresText("2026-12-12T00:00:00Z", now), "Expires in 7 days");
-  assert.equal(expiresText("2026-12-06T12:00:00Z", now), "Expires tomorrow");
-  assert.equal(expiresText("2026-12-05T20:00:00Z", now), "Expires today");
+  assert.equal(expiresText("2026-12-11T23:59:00Z", now), "Expires in 7 days", "one made a moment ago says 7");
+  assert.equal(expiresText("2026-12-06T06:00:00Z", now), "Expires tomorrow");
+  assert.equal(expiresText("2026-12-05T08:00:00Z", now), "Expires today");
   assert.equal(revokeWarning("nan@x.nz"), "Revoke the Invite for nan@x.nz? Its link stops working. You can make another.");
 });
 

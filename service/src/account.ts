@@ -251,23 +251,23 @@ export class Account extends DurableObject<Env> {
   /**
    * Adds `who` with `role` and, for a Person with no role, `channels` (#338), for `by`: one
    * entry, `added`, or `invite used` when `by` accepted an Invite. Refused, writing
-   * nothing, if they're in the Account already or a Channel isn't in it (or is being
-   * deleted). Who may give which role is the caller's check.
+   * nothing, if they're in the Account already or a Channel isn't one of its live ones
+   * (archived, being deleted, or not there). Who may give which role is the caller's check.
    */
   add(who: string, role: Role, channels: string[], by: string, action: "added" | "invite used" = "added"): PersonEntry | AddRefusal {
     who = who.toLowerCase();
     if (this.roleOf(who) !== null) return "in already";
     const given = role === "none" ? channels : [];
-    if (given.some((ref) => (this.byRef(ref)?.archived ?? DELETING) === DELETING)) return "bad channels";
+    if (given.some((ref) => this.byRef(ref)?.archived !== IN_USE)) return "bad channels";
     this.sql.exec("INSERT INTO people (who, role) VALUES (?, ?)", who, role);
     for (const ref of given) this.sql.exec("INSERT OR IGNORE INTO person_channels (who, ref) VALUES (?, ?)", who, ref);
     this.record(by, action, { name: who, role });
     return { who, role, channels: this.channelsOf(who) };
   }
 
-  /** Those of `refs` the Account still has: an Invite's Channels, when it is used (#338). */
+  /** Those of `refs` that are still live Channels: an Invite's Channels, when it is used (#338). */
   stillHere(refs: string[]): string[] {
-    return refs.filter((ref) => (this.byRef(ref)?.archived ?? DELETING) !== DELETING);
+    return refs.filter((ref) => this.byRef(ref)?.archived === IN_USE);
   }
 
   /** One entry about an Invite (#338): `email` is who it is for, `role` the role it gives. */

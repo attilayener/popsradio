@@ -226,6 +226,18 @@ export class Directory extends DurableObject<Env> {
     return found;
   }
 
+  /** Hands back an Invite that useInvite() used up, when the register then refused the Person. */
+  async releaseInvite(hash: string): Promise<void> {
+    this.sql.exec("UPDATE invites SET used = NULL, used_by = NULL WHERE hash = ?", hash);
+  }
+
+  /** Revokes the Account's pending Invites for `email`, once they're in it by another way; the ones it revoked. */
+  async revokeInvitesFor(account: string, email: string, now: number): Promise<Invite[]> {
+    const open = (await this.invitesOf(account, now)).filter((i) => i.email === email.toLowerCase());
+    for (const i of open) this.sql.exec("UPDATE invites SET revoked = ? WHERE id = ?", now, i.id);
+    return open;
+  }
+
   private invite(id: string, now: number): Invite | null {
     const row = this.sql.exec<InviteRow>("SELECT * FROM invites WHERE id = ?", id).toArray()[0];
     return row ? inviteOf(row, now) : null;

@@ -151,7 +151,7 @@ export function inviteMadeText(inv) {
 
 /** When an Invite runs out, plainly: "Expires today", "Expires tomorrow", "Expires in 6 days". */
 export function expiresText(iso, now = new Date()) {
-  const days = Math.floor((new Date(iso) - now) / 86400000);
+  const days = Math.round((new Date(iso) - now) / 86400000);
   if (days <= 0) return "Expires today";
   if (days === 1) return "Expires tomorrow";
   return `Expires in ${days} days`;

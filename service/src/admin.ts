@@ -76,9 +76,8 @@ import { CHANNEL_RE } from "./params.ts";
 import { hasTestToken, identify } from "./identity.ts";
 import { ACCOUNT_HEADER, accountOf, directory, registerOf, seatOf } from "./which-account.ts";
 import type { Invite, InviteState } from "./directory.ts";
-import { INVITE_DAYS } from "./clock.ts";
+import { INVITE_DAYS, now } from "./clock.ts";
 import { outboxOf } from "./outbox.ts";
-import { now } from "./clock.ts";
 
 type Register = DurableObjectStub<Account>;
 
@@ -301,7 +300,8 @@ async function setRole(c: Ctx, [, encoded]: RegExpExecArray): Promise<Response> 
 /**
  * An Owner or Admin adds a Person by email, with their role and Channels (#338): next
  * time they sign in, the Account is among theirs. The register first (the truth, with its
- * `added` entry), then the directory's index of it, as for a role change.
+ * `added` entry), then the directory's index of it, as for a role change. A pending
+ * Invite of theirs to the Account is revoked, with its own entry.
  */
 async function addPerson(c: Ctx): Promise<Response> {
   const b = await body(c.request);
@@ -310,7 +310,10 @@ async function addPerson(c: Ctx): Promise<Response> {
   if (g instanceof Response) return g;
   const done = await c.reg.add(b.who, g.role, g.channels, c.by);
   if (typeof done === "string") return refused(done);
-  await directory(c.env).index(done.who, c.account, done.role);
+  const dir = directory(c.env);
+  await dir.index(done.who, c.account, done.role);
+  // They're in now, so a pending Invite of theirs to the Account is no use: revoked, with its entry.
+  for (const gone of await dir.revokeInvitesFor(c.account, done.who, now(c.env))) await c.reg.noteInvite(c.by, "invite revoked", gone.email, gone.role);
   return json(done, 201);
 }
 
@@ -371,7 +374,8 @@ async function makeInvite(c: Ctx): Promise<Response> {
   if (made === "pending") return json({ error: "They have a pending Invite already: revoke it to make another" }, 409);
   await c.reg.noteInvite(c.by, "invite made", made.email, made.role);
   const link = new URL(`/portal/?invite=${token}`, c.url.origin).href;
-  const emailed = await outboxOf(c.env).send(inviteEmail(made, link));
+  // An outbox that fails outright is one that didn't send: the link is still there to copy.
+  const emailed = await outboxOf(c.env).send(inviteEmail(made, link)).catch(() => false);
   if (emailed) await c.reg.noteInvite(c.by, "invite sent", made.email, made.role);
   return json({ ...shown(made), link, emailed }, 201);
 }
@@ -397,7 +401,8 @@ const ASK = ". Ask whoever sent it for a new one.";
 /**
  * `who` accepts an Invite (#338) by its link's token: it must be for them. The directory
  * uses it up first, once only; then the register adds them, with its `invite used`
- * entry; then the directory's index of that. A refused accept changes nothing.
+ * entry; then the directory's index of that. A refused accept changes nothing: one the
+ * register refuses after the directory used the Invite up hands it back.
  */
 async function accept(request: Request, env: Env, who: string): Promise<Response> {
   const b = await body(request);
@@ -408,14 +413,19 @@ async function accept(request: Request, env: Env, who: string): Promise<Response
   const found = await dir.inviteByHash(hash, t);
   // TEMPORARY(#333): an Invite to start a new Account isn't made yet, nor accepted here.
   if (!found || found.account === null) return json({ error: "No such Invite. Check the link, or ask for a new one" }, 404);
-  if (found.state !== "pending") return json({ error: SPENT[found.state] + ASK }, 410);
+  // Whose it is before what became of it: only the invited Person learns that.
   if (found.email !== who.toLowerCase()) return json({ error: "This Invite is for someone else. Sign in with the email it was sent to" }, 403);
+  if (found.state !== "pending") return json({ error: SPENT[found.state] + ASK }, 410);
   const reg = registerOf(env, found.account);
   if ((await reg.roleOf(who)) !== null) return refused("in already");
   const used = await dir.useInvite(hash, who, t);
   if (typeof used === "string") return used === "unknown" ? json({ error: "No such Invite" }, 404) : json({ error: SPENT[used] + ASK }, 410);
   const done = await reg.add(who, used.role, await reg.stillHere(used.channels), who.toLowerCase(), "invite used");
-  if (typeof done === "string") return refused(done);
+  if (typeof done === "string") {
+    // Added meanwhile, or a Channel went between the two calls: hand the Invite back unused.
+    await dir.releaseInvite(hash);
+    return refused(done);
+  }
   await dir.index(done.who, found.account, done.role);
   return json({ account: found.account, role: done.role, channels: done.channels });
 }

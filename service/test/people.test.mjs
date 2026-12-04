@@ -269,14 +269,50 @@ test("revoking: one `invite revoked` entry; an Admin can't revoke an Owner's Inv
   assert.deepEqual((await api("/invites")).list, []);
 });
 
-test("accepting when already in the Account is refused and uses nothing up", async () => {
+test("adding someone by email revokes their pending Invite to the Account, with its entry", async () => {
   const { entries, api } = await account();
   const inv = await invite(api, "nan@example.com");
-  await api("/people", { method: "POST", body: { who: "nan@example.com", role: "none", channels: [] } });
   const was = entries().length;
+  await api("/people", { as: AS.admin, method: "POST", body: { who: "nan@example.com", role: "none", channels: [] } });
+  assert.deepEqual(since(entries, was), [
+    ["ada@example.com", "added", "nan@example.com", "none"],
+    ["ada@example.com", "invite revoked", "nan@example.com", "none"],
+  ]);
+  assert.deepEqual((await api("/invites")).list, []);
   const r = await api("/invites/accept", { as: "nan@example.com", method: "POST", body: { token: inv.token } });
-  assert.equal(r.status, 409);
+  assert.equal(r.status, 410);
+});
+
+test("someone else holding an Invite's link learns only that it isn't theirs, not what became of it", async () => {
+  const { api } = await account();
+  const inv = await invite(api, "nan@example.com");
+  assert.equal((await api(`/invites/${inv.id}`, { method: "DELETE" })).status, 204);
+  const r = await api("/invites/accept", { as: AS.none, method: "POST", body: { token: inv.token } });
+  assert.equal(r.status, 403);
+  assert.match(r.error, /someone else/);
+});
+
+test("an archived Channel can't be given; an Invite's Channel archived before it's used is left out", async () => {
+  const { reg, kitchen, garden, entries, api } = await account();
+  const inv = await invite(api, "nan@example.com", "none", [kitchen.ref, garden.ref]);
+  reg.setArchived(garden.ref, true, "setup");
+  const was = entries().length;
+  assert.equal((await api("/people", { method: "POST", body: { who: "x@example.com", role: "none", channels: [garden.ref] } })).status, 400);
+  assert.equal((await api("/invites", { method: "POST", body: { email: "x@example.com", role: "none", channels: [garden.ref] } })).status, 400);
   assert.equal(entries().length, was);
+  const ok = await api("/invites/accept", { as: "nan@example.com", method: "POST", body: { token: inv.token } });
+  assert.deepEqual(ok.channels, [kitchen.ref]);
+});
+
+test("an outbox that fails outright counts as not sent: the Invite is made, with its link", async () => {
+  const { w, api } = await account();
+  w.outbox.send = async () => {
+    throw new Error("down");
+  };
+  const made = await api("/invites", { method: "POST", body: { email: "nan@example.com", role: "none" } });
+  assert.equal(made.status, 201);
+  assert.equal(made.emailed, false);
+  assert.ok(tokenOf(made.link));
 });
 
 test("an Invite's Channels deleted before it's used are left out", async () => {
