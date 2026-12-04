@@ -261,7 +261,7 @@ export class Radios {
   /** Why a Radio (other than `ref`) can't be added with this name and these Channels, or null if it can. */
   checkClaim(name: string, channels: string[], ref = ""): "bad name" | "taken" | "bad channels" | null {
     if (!validName(name)) return "bad name";
-    if (this.sql.exec("SELECT 1 FROM radios WHERE name = ? AND state = ? AND ref != ?", name, PAIRED, ref).toArray().length) return "taken";
+    if (this.nameTaken(name, ref)) return "taken";
     const live = new Set(this.sql.exec<{ ref: string }>("SELECT ref FROM channels WHERE archived = 0").toArray().map((c) => c.ref));
     if (channels.length === 0 || new Set(channels).size !== channels.length || !channels.every((c) => live.has(c))) return "bad channels";
     return null;
@@ -355,7 +355,7 @@ export class Radios {
     if ("name" in change) {
       if (!validName(change.name)) return "bad name";
       if (change.name === row.name) return this.entry(row);
-      if (this.sql.exec("SELECT 1 FROM radios WHERE name = ? AND state = ? AND ref != ?", change.name, PAIRED, ref).toArray().length) return "taken";
+      if (this.nameTaken(change.name, ref)) return "taken";
       this.sql.exec("UPDATE radios SET name = ? WHERE ref = ?", change.name, ref);
       this.record(admin, "renamed Radio", { ref, name: change.name, from: row.name! });
       return this.entry(this.byRef(ref)!);
@@ -444,6 +444,11 @@ export class Radios {
     this.sql.exec("DELETE FROM nonces WHERE at < ?", now - NONCE_MS);
     this.sql.exec("DELETE FROM registrations WHERE at < ?", now - FORGET_MS);
     this.sql.exec("DELETE FROM radios WHERE state = ? AND expires < ?", WAITING, now - FORGET_MS);
+  }
+
+  /** Whether a paired Radio other than `ref` has the name: a Member name is unique in the Account. */
+  private nameTaken(name: string, ref: string): boolean {
+    return this.sql.exec("SELECT 1 FROM radios WHERE name = ? AND state = ? AND ref != ?", name, PAIRED, ref).toArray().length > 0;
   }
 
   private byKey(key: string): Row | undefined {

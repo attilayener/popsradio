@@ -151,6 +151,16 @@ test("from the Channel's side: adding a Radio puts the Channel on its list; taki
   ]);
 });
 
+// #280 asked for "last on that Radio's wheel"; #207's list is the Account's order (RFC 0004,
+// "The order"), so a Channel added from its side goes where the Account has it.
+test("a Channel added from its side takes its place in the Account's order, not last", async () => {
+  const s = await setUp();
+  const r = await s.portal(`/channels/${s.kitchen.ref}/members/${s.puck.ref}`, "PUT");
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.channels.map((c) => c.name), ["kitchen", "hall"]);
+  assert.deepEqual(await names(await s.list(s.puck)), ["kitchen", "hall"]);
+});
+
 test("taking a Radio off its last Channel leaves it paired with none: its list is empty and it shows a code again", async () => {
   const s = await setUp();
   assert.equal((await s.portal(`/radios/${s.puck.ref}`, "PATCH", { channels: [] })).status, 200);

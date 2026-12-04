@@ -348,8 +348,8 @@ export function membersText(members) {
   const n = members.length;
   if (n === 0) return "No Radios have this Channel yet.";
   const on = members.filter((m) => m.on).length;
-  const now = on === 0 ? "none" : on === n ? (n === 1 ? "it's" : n === 2 ? "both" : "all") : String(on);
   if (n === 1) return on ? "1 Radio, on it now." : "1 Radio, not on it now.";
+  const now = on === 0 ? "none" : on === n ? (n === 2 ? "both" : "all") : String(on);
   return `${n} Radios, ${now} on it now.`;
 }
 
