@@ -1,11 +1,13 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=280-edit";
-import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=280-edit";
-import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=280-edit";
-import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=280-edit";
-import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=280-edit";
-import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=280-edit";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=people-radios";
+import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=people-radios";
+import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=people-radios";
+import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=people-radios";
+import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=people-radios";
+import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=people-radios";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=people-radios";
+import { inviteFromUrl, withoutInvite, acceptedText, roleSetText } from "./portal.js?v=people-radios";
 
 let accounts = []; // the Person's Accounts, with their role in each (#337)
 let current = null; // the chosen Account's id, which every call names
@@ -21,6 +23,9 @@ let busy = false;
 let loaded = false;
 let changesLimit = CHANGES_FIRST; // how many recent changes to show (#253)
 let changesGot = 0;
+let people = []; // the Account's Persons (#338)
+let invites = []; // its pending Invites
+let who = ""; // the signed-in Person's email
 
 function say(text, error = false) {
   const s = $("status");
@@ -199,17 +204,162 @@ function startRename(li, c) {
   input.select();
 }
 
-function confirmDelete(c) {
+/** Asks before something that can't be undone; `then` runs if the Person says yes. */
+function confirm(text, yes, then) {
   say("");
   const d = $("confirm");
-  $("confirm-text").textContent = deleteWarning(c.name);
-  $("confirm-yes").textContent = "Delete";
+  $("confirm-text").textContent = text;
+  $("confirm-yes").textContent = yes;
   d.returnValue = "";
   d.onclose = () => {
-    if (d.returnValue === "delete") act(() => api.remove(c.ref), `Deleted ${c.name} and its Transcripts.`);
+    if (d.returnValue === "delete") then();
   };
   d.showModal();
 }
+
+function confirmDelete(c) {
+  confirm(deleteWarning(c.name), "Delete", () => act(() => api.remove(c.ref), `Deleted ${c.name} and its Transcripts.`));
+}
+
+// The People tab (#338).
+
+/** The chosen Account's role for the signed-in Person. */
+const myRole = () => accounts.find((a) => a.account === current)?.role ?? "none";
+
+/** The Account's Persons and pending Invites, from the service. */
+async function loadPeople() {
+  const asked = current;
+  try {
+    const [p, i] = await Promise.all([api.people(), api.invites()]);
+    if (asked !== current) return;
+    [people, invites] = [p, i];
+  } catch (e) {
+    if (asked !== current) return;
+    say(`Couldn't load the Account's people. ${e.message}`, true);
+  }
+  drawPeople();
+}
+
+/** Runs one change to the Account's people, then draws what the service now says. */
+async function actPeople(change, done) {
+  if (busy) return;
+  busy = true;
+  draw();
+  try {
+    await change();
+    say(done ?? "");
+  } catch (e) {
+    say(e.message, true);
+  } finally {
+    busy = false;
+    await loadPeople();
+    draw();
+    loadChanges();
+  }
+}
+
+/** The role chosen in the form; with one to give, that one. */
+function chosenRole() {
+  return $("person-roles").querySelector("input:checked")?.value ?? "none";
+}
+
+/** The form's role choices and Channel boxes, keeping what's already ticked. */
+function drawBring() {
+  const roles = rolesToGive(myRole());
+  const was = chosenRole();
+  $("person-roles").replaceChildren(...roles.map((r) => {
+    const input = el("input", { type: "radio", name: "role", value: r, checked: r === (roles.includes(was) ? was : "none"), disabled: busy });
+    input.onchange = drawBring;
+    return el("label", { className: "choice" }, input, ` ${roleChoice(r)}`);
+  }));
+  $("person-role").hidden = roles.length < 2; // an Admin gives no role only: nothing to choose
+  const ticked = new Set([...$("person-channel-list").querySelectorAll("input:checked")].map((i) => i.value));
+  const live = inOrder(channels).live;
+  $("person-channel-list").replaceChildren(...live.map((c) =>
+    el("label", { className: "choice" }, el("input", { type: "checkbox", value: c.ref, checked: ticked.has(c.ref), disabled: busy }), " ", el("span", { className: "name", textContent: c.name }))));
+  $("person-no-channels").hidden = live.length > 0;
+  $("person-channels").hidden = chosenRole() !== "none"; // Owners and Admins have every Channel
+  for (const b of $("bring").querySelectorAll("button")) b.disabled = busy;
+}
+
+function roleBadge(role) {
+  const badge = el("span", { className: "role", textContent: roleText(role) });
+  badge.dataset.role = role;
+  return badge;
+}
+
+function personItem(p) {
+  const mine = p.who === who;
+  const head = el("div", { className: "head" }, el("span", { className: "email", textContent: mine ? `${p.who} (you)` : p.who }));
+  if (myRole() === "owner") {
+    const select = el("select", { disabled: busy }, ...["owner", "admin", "none"].map((r) => el("option", { value: r, textContent: roleText(r), selected: r === p.role })));
+    select.setAttribute("aria-label", `Role for ${p.who}`);
+    select.onchange = () => actPeople(() => api.setRole(p.who, select.value), roleSetText(p.who, select.value));
+    head.append(select);
+  } else {
+    head.append(roleBadge(p.role));
+  }
+  return el("li", {}, head, el("div", { className: "small muted", textContent: channelsText(p.role, p.channels ?? [], channels) }));
+}
+
+function inviteItem(i) {
+  const head = el("div", { className: "head" }, el("span", { className: "email", textContent: i.email }));
+  head.append(roleBadge(i.role));
+  const mayRevoke = rolesToGive(myRole()).includes(i.role);
+  const revoke = button("Revoke…", () => confirm(revokeWarning(i.email), "Revoke", () => actPeople(() => api.revoke(i.id), `Revoked the Invite for ${i.email}.`)), "btn small danger");
+  revoke.disabled = busy || !mayRevoke;
+  return el("li", {}, head,
+    el("div", { className: "small muted", textContent: `${channelsText(i.role, i.channels, channels)}. ${expiresText(i.expires)}. From ${adminText(i.by)}.` }),
+    el("div", { className: "actions" }, revoke));
+}
+
+function drawPeople() {
+  drawBring();
+  $("people-list").replaceChildren(...peopleInOrder(people).map(personItem));
+  $("invite-list").replaceChildren(...invites.map(inviteItem));
+  $("no-invites").hidden = invites.length > 0;
+}
+
+$("bring").onsubmit = (e) => {
+  e.preventDefault();
+  const input = $("person-email");
+  const problem = emailProblem(input.value);
+  fieldProblem(input, $("person-email-problem"), problem);
+  if (problem) return input.focus();
+  const email = input.value.trim().toLowerCase();
+  const role = chosenRole();
+  const refs = role === "none" ? [...$("person-channel-list").querySelectorAll("input:checked")].map((i) => i.value) : [];
+  const clear = () => {
+    input.value = "";
+    for (const box of $("person-channel-list").querySelectorAll("input")) box.checked = false;
+  };
+  $("invite-made").hidden = true;
+  if (e.submitter?.value === "invite") {
+    actPeople(async () => {
+      const made = await api.invite(email, role, refs);
+      $("invite-made-text").textContent = inviteMadeText(made);
+      $("invite-link").value = made.link;
+      $("invite-made").hidden = false;
+      clear();
+    }, "");
+  } else {
+    actPeople(async () => {
+      await api.addPerson(email, role, refs);
+      clear();
+    }, `Added ${email}. The Account is there next time they sign in with that email.`);
+  }
+};
+
+$("copy-link").onclick = async () => {
+  const link = $("invite-link");
+  try {
+    await navigator.clipboard.writeText(link.value);
+    say("Copied the Invite's link.");
+  } catch {
+    link.select(); // the browser wouldn't copy: selected, for the Person to copy
+    say("Select the link and copy it.");
+  }
+};
 
 function draw() {
   const { live, archived } = inOrder(channels);
@@ -219,6 +369,7 @@ function draw() {
   $("none-archived").hidden = !loaded || archived.length > 0;
   $("tab-archived").textContent = archivedLabel(archived.length);
   for (const b of $("add").querySelectorAll("button")) b.disabled = busy;
+  drawPeople();
   $("account").disabled = busy; // one Account's change finishes before another is chosen
   drawRadios();
 }
@@ -322,15 +473,7 @@ function drawRadios() {
 }
 
 function confirmRemove(r) {
-  say("");
-  const d = $("confirm");
-  $("confirm-text").textContent = removeWarning(r.name);
-  $("confirm-yes").textContent = "Remove";
-  d.returnValue = "";
-  d.onclose = () => {
-    if (d.returnValue === "delete") act(() => api.removeRadio(r.ref), `Removed ${r.name}. It's back on its pairing screen.`);
-  };
-  d.showModal();
+  confirm(removeWarning(r.name), "Remove", () => act(() => api.removeRadio(r.ref), `Removed ${r.name}. It's back on its pairing screen.`));
 }
 
 /** Looks a code up, then asks for the Radio's name and Channels. */
@@ -449,6 +592,9 @@ function openAccount() {
   $("manage").hidden = true;
   $("no-role").hidden = true;
   channels = [];
+  people = [];
+  invites = [];
+  $("invite-made").hidden = true;
   loaded = false;
   radios = [];
   radiosLoaded = false;
@@ -468,6 +614,7 @@ function openAccount() {
     return say("");
   }
   $("manage").hidden = false;
+  loadPeople();
   return act(() => api.list());
 }
 
@@ -477,20 +624,46 @@ $("account").onchange = (e) => {
   openAccount();
 };
 
-async function start() {
+/** An Invite's link opened the page (#338): offer to accept it, once. */
+function offerInvite(token) {
+  $("invited").hidden = false;
+  // The token comes off the address at once, so it isn't left in the history; the page keeps it.
+  history.replaceState(null, "", withoutInvite(location.href));
+  const done = () => {
+    $("invited").hidden = true;
+  };
+  $("decline").onclick = done;
+  $("accept").onclick = async () => {
+    $("accept").disabled = true;
+    try {
+      const got = await api.accept(token);
+      done();
+      await start(got.account);
+      const i = accounts.findIndex((a) => a.account === got.account);
+      say(acceptedText(i >= 0 ? accountLabel(accounts[i], i) : "the Account", got.role));
+    } catch (e) {
+      done();
+      say(e.message, true);
+    }
+  };
+}
+
+async function start(choose = null) {
   try {
-    accounts = (await api.accounts()).list;
+    const mine = await api.accounts();
+    accounts = mine.list;
+    who = mine.who;
   } catch (e) {
     return say(e.message, true);
   }
-  current = chooseAccount(accounts, saved.get());
+  current = chooseAccount(accounts, choose ?? saved.get());
   const several = accounts.length > 1;
   $("account").hidden = !several;
   $("account-only").hidden = several;
   $("account-label").htmlFor = several ? "account" : "";
   $("account").replaceChildren(...switcherOptions(accounts).map((o) => el("option", { value: o.value, textContent: o.text, selected: o.value === current })));
   await openAccount();
-  if (fromQr) lookUp(fromQr);
+  if (fromQr && choose === null) lookUp(fromQr);
 }
 
 // The QR code on a Radio's screen opens /portal/add?code=…, which comes here with the code.
@@ -500,4 +673,6 @@ if (fromQr) {
   showTab("radios");
   $("pair-code").value = fromQr;
 }
+const invited = inviteFromUrl(location.search);
+if (invited) offerInvite(invited);
 start();
