@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { portalApi, nameProblem, asName, talkLink, inOrder, moved, deleteWarning, SIGNED_OUT } from "./portal.js";
 import { changeText, changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js";
+import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js";
 
 const ch = (ref, name, position, archived = false) => ({ ref, name, position, archived });
 
@@ -191,4 +192,40 @@ test("Show more: 20 more each time, up to 500, while a page came back full", () 
   assert.equal(moreLimit(20, 13), null);
   assert.equal(moreLimit(490, 490), 500);
   assert.equal(moreLimit(500, 500), null);
+});
+
+// The menu (#253): Channels, Archived and Recent changes, one shown at a time.
+
+test("the tab comes from the URL's hash, and is Channels for anything else", () => {
+  assert.deepEqual(TABS, ["channels", "archived", "changes"]);
+  assert.equal(tabFromHash("#channels"), "channels");
+  assert.equal(tabFromHash("#archived"), "archived");
+  assert.equal(tabFromHash("#changes"), "changes");
+  assert.equal(tabFromHash(""), "channels");
+  assert.equal(tabFromHash("#"), "channels");
+  assert.equal(tabFromHash("#nonsense"), "channels");
+  assert.equal(tabFromHash("#Archived"), "channels");
+  assert.equal(tabFromHash(undefined), "channels");
+});
+
+test("arrow keys move between the tabs and wrap; Home and End go to the ends", () => {
+  assert.equal(tabAfterKey("channels", "ArrowRight"), "archived");
+  assert.equal(tabAfterKey("archived", "ArrowRight"), "changes");
+  assert.equal(tabAfterKey("changes", "ArrowRight"), "channels");
+  assert.equal(tabAfterKey("channels", "ArrowLeft"), "changes");
+  assert.equal(tabAfterKey("changes", "ArrowLeft"), "archived");
+  assert.equal(tabAfterKey("archived", "Home"), "channels");
+  assert.equal(tabAfterKey("archived", "End"), "changes");
+});
+
+test("other keys don't move between the tabs", () => {
+  assert.equal(tabAfterKey("channels", "Enter"), null);
+  assert.equal(tabAfterKey("channels", "ArrowDown"), null);
+  assert.equal(tabAfterKey("channels", "a"), null);
+});
+
+test("the Archived tab counts the archived Channels when there are any", () => {
+  assert.equal(archivedLabel(0), "Archived");
+  assert.equal(archivedLabel(1), "Archived (1)");
+  assert.equal(archivedLabel(2), "Archived (2)");
 });
