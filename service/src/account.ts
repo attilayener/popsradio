@@ -59,6 +59,8 @@ export class Account extends DurableObject<Env> {
       position INTEGER NOT NULL,
       archived INTEGER NOT NULL DEFAULT 0,
       object TEXT NOT NULL UNIQUE)`);
+    // One number for every archive change, so each Channel's object can tell the newest (#256).
+    this.sql.exec("CREATE TABLE IF NOT EXISTS changes (n INTEGER NOT NULL)");
     // Each name once only, so a deleted `family` stays deleted.
     this.sql.exec("CREATE TABLE IF NOT EXISTS moves (name TEXT PRIMARY KEY)");
     const moved = new Set(this.sql.exec<{ name: string }>("SELECT name FROM moves").toArray().map((r) => r.name));
@@ -104,19 +106,19 @@ export class Account extends DurableObject<Env> {
     return entry(this.byRef(ref)!);
   }
 
-  /** A Channel's object, for the admin API to close or reopen it before setArchived(). */
-  objectOf(ref: string): { object: string; deleting: boolean } | "unknown" {
-    const row = this.byRef(ref);
-    return row ? { object: row.object, deleting: row.archived === DELETING } : "unknown";
-  }
-
-  /** Archives a Channel, or brings it back. Not one being deleted. */
-  setArchived(ref: string, archived: boolean): Change {
+  /**
+   * Archives a Channel, or brings it back. Not one being deleted. Returns its object, and
+   * this change's number, which rises with every change: the caller passes both on to
+   * the object, which applies only the newest (#256).
+   */
+  setArchived(ref: string, archived: boolean): { entry: ChannelEntry; object: string; change: number } | "unknown" | "deleting" {
     const row = this.byRef(ref);
     if (!row) return "unknown";
     if (row.archived === DELETING) return "deleting";
     this.sql.exec("UPDATE channels SET archived = ? WHERE ref = ?", archived ? ARCHIVED : IN_USE, ref);
-    return entry(this.byRef(ref)!);
+    this.sql.exec("INSERT INTO changes (n) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM changes)");
+    const change = this.sql.exec<{ n: number }>("UPDATE changes SET n = n + 1 RETURNING n").one().n;
+    return { entry: entry(this.byRef(ref)!), object: row.object, change };
   }
 
   /** The new order: every Channel's reference, each once. */
