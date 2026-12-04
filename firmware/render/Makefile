@@ -11,7 +11,7 @@ puck-screens.png: $(OUT)/render
 	$(OUT)/render $(OUT)/puck-screens.bmp
 	sips -s format png $(OUT)/puck-screens.bmp --out $@ >/dev/null
 
-$(OUT)/render: render.c ../main/ui.c lv_conf.h $(LVGL_OBJS)
+$(OUT)/render: render.c ../main/ui.c lv_conf.h $(shell find stubs -name "*.h") $(LVGL_OBJS)
 	$(CC) $(CFLAGS) render.c ../main/ui.c $(LVGL_OBJS) -lm -o $@
 
 $(OUT)/lvgl/%.o: $(LVGL)/%.c lv_conf.h

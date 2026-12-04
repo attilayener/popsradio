@@ -68,6 +68,48 @@ static bool s_wifi_up, s_changed = true;
 static lv_obj_t *s_word, *s_detail, *s_version, *s_private, *s_spinner, *s_vu, *s_bar[VU_BARS], *s_ctl_button[4];
 static void (*s_on_touch)(bool down);
 
+/* ---- sleep and dim. The glass goes dark after SLEEP_AFTER_MS with no touch, no held button and no
+ * Turn, and the Radio stays on the Channel: a Turn coming in lights it again. The touch that wakes
+ * it does nothing else, since nobody can see what they are pressing on dark glass; BOOT wakes it
+ * and talks. Away from USB power the lit screen is dimmer. Tune the three numbers on a real puck. */
+#define SLEEP_AFTER_MS 30000
+#define PLUGGED_PERCENT 100
+#define BATTERY_PERCENT 40
+#define POWER_POLL_MS 1000
+
+static i2c_master_dev_handle_t s_pmic;
+static lv_obj_t *s_curtain; /* over everything while asleep, so the waking touch reaches nothing under it */
+static bool s_plugged = true, s_asleep;
+
+/* The AXP2101 says whether USB power is there. With no answer the puck keeps its last answer, and
+ * it starts out bright. */
+static void power_poll(lv_timer_t *timer) {
+    enum { STATUS1 = 0x00, VBUS_GOOD = 1 << 5 };
+    const uint8_t reg = STATUS1;
+    uint8_t status;
+    if (!s_pmic || i2c_master_transmit_receive(s_pmic, &reg, 1, &status, 1, 100) != ESP_OK) return;
+    bool plugged = status & VBUS_GOOD;
+    if (plugged != s_plugged) ESP_LOGI(TAG, "power: %s (AXP2101 status 0x%02X)", plugged ? "USB" : "battery", status);
+    s_plugged = plugged;
+}
+
+/* Sets how bright the glass is. `busy` is a held button or a Turn: it counts as a touch does. */
+static void light(bool busy) {
+    static int lit = -1;
+    if (busy) lv_display_trigger_activity(NULL);
+    s_asleep = lv_display_get_inactive_time(NULL) >= SLEEP_AFTER_MS;
+    int percent = s_asleep ? 0 : s_plugged ? PLUGGED_PERCENT : BATTERY_PERCENT;
+    if (percent == lit) return;
+    lit = percent;
+    bsp_display_brightness_set(percent);
+    lv_obj_set_hidden(s_curtain, !s_asleep);
+    ESP_LOGI(TAG, "brightness %d%%", percent);
+}
+
+static void on_wake_touch(lv_event_t *e) {
+    lv_indev_wait_release(lv_indev_active());
+}
+
 /* The screen that is up, and when it came up. */
 static int s_shown = -1;
 static uint32_t s_shown_at;
@@ -82,7 +124,7 @@ static void vu_draw(void) {
 
 /* Steps the spinner or the voice meter, whichever the screen has. */
 static void animate(lv_timer_t *timer) {
-    if (s_shown < 0) return;
+    if (s_shown < 0 || s_asleep) return;
     if (SCREENS[s_shown].spinner) {
         int at = (int)(lv_tick_elaps(s_shown_at) % SPIN_MS * 360 / SPIN_MS);
         lv_arc_set_angles(s_spinner, at, at + SPIN_DEGREES);
@@ -105,6 +147,7 @@ static void render(lv_timer_t *timer) {
     const session_view view = s_view;
     s_changed = false;
     xSemaphoreGive(s_lock);
+    light(view.held || view.state > PR_READY);
 
     /* Off the Channel, as the R1's OnChannel.kt has it: grey CONNECTING; amber NOT CONNECTED only
      * while a press made off the Channel is held; and a drop from being on keeps the screen for
@@ -304,23 +347,21 @@ static void vu_create(lv_obj_t *screen) {
 }
 
 /* The BSP leaves the AXP2101 power chip alone, so the panel only lights if its rails are already
- * on. xiaozhi's board file for this board runs everything from DC1 at 3.3 V plus ALDO1 at 3.3 V
+ * on. This also opens the chip for power_poll. xiaozhi's board file for this board runs everything from DC1 at 3.3 V plus ALDO1 at 3.3 V
  * with every other rail off; this turns those two on if they are not, switches nothing off, and
  * logs what it found for the next person chasing a dark screen. */
 static void power_rails_on(void) {
     enum { DCDC_ON = 0x80, DC1_VOLTS = 0x82, LDO_ON = 0x90, ALDO1_VOLTS = 0x92 };
     const i2c_device_config_t dev_cfg = {.device_address = 0x34, .scl_speed_hz = 100000};
-    i2c_master_dev_handle_t pmic;
-    if (i2c_master_bus_add_device(bsp_i2c_get_handle(), &dev_cfg, &pmic) != ESP_OK) {
+    if (i2c_master_bus_add_device(bsp_i2c_get_handle(), &dev_cfg, &s_pmic) != ESP_OK) {
         ESP_LOGE(TAG, "AXP2101: no I2C device");
         return;
     }
     uint8_t found[4] = {0};
     const uint8_t regs[4] = {DCDC_ON, DC1_VOLTS, LDO_ON, ALDO1_VOLTS};
     for (int i = 0; i < 4; i++) {
-        if (i2c_master_transmit_receive(pmic, &regs[i], 1, &found[i], 1, 100) != ESP_OK) {
+        if (i2c_master_transmit_receive(s_pmic, &regs[i], 1, &found[i], 1, 100) != ESP_OK) {
             ESP_LOGE(TAG, "AXP2101: no answer reading 0x%02X, rails left alone", regs[i]);
-            i2c_master_bus_rm_device(pmic);
             return;
         }
     }
@@ -328,16 +369,15 @@ static void power_rails_on(void) {
              found[2], found[3]);
     if (!(found[2] & 0x01)) {
         const uint8_t volts[] = {ALDO1_VOLTS, (3300 - 500) / 100}, on[] = {LDO_ON, found[2] | 0x01};
-        i2c_master_transmit(pmic, volts, sizeof volts, 100);
-        i2c_master_transmit(pmic, on, sizeof on, 100);
+        i2c_master_transmit(s_pmic, volts, sizeof volts, 100);
+        i2c_master_transmit(s_pmic, on, sizeof on, 100);
         ESP_LOGW(TAG, "AXP2101: ALDO1 was off, now on at 3.3 V");
     }
     if (!(found[0] & 0x01)) {
         const uint8_t on[] = {DCDC_ON, found[0] | 0x01};
-        i2c_master_transmit(pmic, on, sizeof on, 100);
+        i2c_master_transmit(s_pmic, on, sizeof on, 100);
         ESP_LOGW(TAG, "AXP2101: DC1 was off, now on");
     }
-    i2c_master_bus_rm_device(pmic);
 }
 
 void ui_start(void (*on_touch)(bool down)) {
@@ -393,9 +433,16 @@ void ui_start(void (*on_touch)(bool down)) {
     ctl_row(screen, CTL_VOLUME, LV_ALIGN_TOP_MID, band_inset);
     ctl_row(screen, CTL_MIC, LV_ALIGN_BOTTOM_MID, -band_inset);
     spinner_create(screen);
+    s_curtain = lv_obj_create(screen);
+    lv_obj_remove_style_all(s_curtain);
+    lv_obj_set_floating(s_curtain, true);
+    lv_obj_set_size(s_curtain, LV_PCT(100), LV_PCT(100));
+    lv_obj_add_event_cb(s_curtain, on_wake_touch, LV_EVENT_PRESSED, NULL);
 
+    power_poll(NULL);
     render(NULL);
     lv_timer_create(render, 20, NULL);
+    lv_timer_create(power_poll, POWER_POLL_MS, NULL);
     lv_timer_create(animate, ANIMATE_MS, NULL);
     bsp_display_unlock();
 }

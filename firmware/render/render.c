@@ -1,6 +1,7 @@
 /* Draws the puck's screens on this computer, with no puck: the real main/ui.c and the real LVGL,
  * drawing into memory in place of the AMOLED. Writes one picture of every screen, each cut to the
- * round glass. It also presses the glass and checks which touches reach the talk button. `make`
+ * round glass. It also presses the glass and checks which touches reach the talk button, and checks when the
+ * screen sleeps and dims. `make`
  * here gives puck-screens.png. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,7 +38,13 @@ esp_err_t bsp_i2c_init(void) { return ESP_OK; }
 void *bsp_i2c_get_handle(void) { return NULL; }
 bool bsp_display_lock(int timeout_ms) { return true; }
 void bsp_display_unlock(void) {}
-int bsp_display_brightness_get(void) { return 100; }
+static int s_brightness = 100;
+int bsp_display_brightness_get(void) { return s_brightness; }
+esp_err_t bsp_display_brightness_set(int percent) { return s_brightness = percent, ESP_OK; }
+
+/* The power chip: every rail on, and USB power there or not as s_usb says. */
+static bool s_usb = true;
+uint8_t render_pmic_read(uint8_t reg) { return reg == 0x00 ? s_usb << 5 : 0xFF; }
 
 /* The values main/Kconfig.projbuild starts the puck with. */
 static int s_volume = 85, s_mic_gain = 37;
@@ -144,6 +151,39 @@ int main(int argc, char **argv) {
                 tap(40, 84, false, "the volume band beside the buttons") + tap(W / 2, H - 84, false, "the mic value") +
                 tap(322, H - 84, false, "mic up");
     if (right != 7) return 1;
+
+    /* Sleep and dim: dark after 30 s left alone; the waking tap does not talk; a held button or a
+     * Turn keeps it lit and a Turn coming in wakes it; dimmer off USB power. */
+    #define CHECK(ok, what) if (!(ok)) return fprintf(stderr, "FAIL: %s (brightness %d)\n", what, s_brightness), 1
+    CHECK(s_brightness == 100, "lit and bright on USB power after a tap");
+    pass(29000);
+    CHECK(s_brightness == 100, "still lit after 29 s alone");
+    pass(2000);
+    CHECK(s_brightness == 0, "dark after 31 s alone");
+    int volume = s_volume;
+    CHECK(tap(W / 2, H / 2, false, "the dark glass") && s_brightness == 100, "a tap wakes it and does not talk");
+    pass(31000);
+    tap(170, 84, false, "volume down on the dark glass");
+    CHECK(s_volume == volume, "the waking tap left the volume alone");
+    CHECK(s_brightness == 100 && tap(W / 2, H / 2, true, "the woken glass"), "the next tap talks");
+    ui_show(&(session_view){.state = PR_TALKING, .held = true});
+    pass(40000);
+    CHECK(s_brightness == 100, "lit through a 40 s Turn");
+    ui_show(&(session_view){.state = PR_READY});
+    pass(31000);
+    CHECK(s_brightness == 0, "dark again 31 s after the Turn");
+    ui_show(&(session_view){.state = PR_NO_LINK});
+    pass(3000);
+    CHECK(s_brightness == 0, "a dropped connection does not light it");
+    ui_show(&(session_view){.state = PR_LISTENING});
+    pass(100);
+    CHECK(s_brightness == 100, "a Turn coming in lights it");
+    s_usb = false;
+    pass(1100);
+    CHECK(s_brightness == 40, "dimmer off USB power");
+    ui_show(&(session_view){.state = PR_READY});
+    pass(31000);
+    CHECK(s_brightness == 0, "dark on the battery too");
 
     /* A 24-bit BMP, bottom row first, each row padded to a multiple of four bytes. */
     enum { PAD = (4 - SHEET_W * 3 % 4) % 4, PIXEL_BYTES = (SHEET_W * 3 + PAD) * SHEET_H };
