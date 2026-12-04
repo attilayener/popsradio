@@ -1,0 +1,139 @@
+{
+  "model": "@cf/openai/whisper-large-v3-turbo",
+  "asks": {
+    "plain": {},
+    "vad": {
+      "vad_filter": true
+    },
+    "en": {
+      "language": "en"
+    },
+    "vad_en": {
+      "vad_filter": true,
+      "language": "en"
+    }
+  },
+  "at": "2026-12-04T01:00:25.037Z",
+  "answers": {
+    "plain": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 0.1884765625,
+        "duration": 1.2,
+        "duration_after_vad": 1.2
+      },
+      "text": "You",
+      "word_count": 1,
+      "segments": [
+        {
+          "start": 0,
+          "end": 0.68,
+          "text": " You",
+          "temperature": 0,
+          "avg_logprob": -0.8945312798023224,
+          "compression_ratio": 0.2727272727272727,
+          "no_speech_prob": 0,
+          "words": [
+            {
+              "word": " You",
+              "start": 0,
+              "end": 0.68
+            }
+          ],
+          "word_count": 1
+        }
+      ],
+      "vtt": "WEBVTT\n\n00:00.000 --> 00:00.680\n You\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 0.9326047540799999
+      }
+    },
+    "vad": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 0.51708984375,
+        "duration": 1.2,
+        "duration_after_vad": 0
+      },
+      "text": "",
+      "word_count": 0,
+      "segments": [],
+      "vtt": "WEBVTT\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 0.9326047540799999
+      }
+    },
+    "en": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 1,
+        "duration": 1.2,
+        "duration_after_vad": 1.2
+      },
+      "text": "You",
+      "word_count": 1,
+      "segments": [
+        {
+          "start": 0,
+          "end": 0.68,
+          "text": " You",
+          "temperature": 0,
+          "avg_logprob": -0.8945312798023224,
+          "compression_ratio": 0.2727272727272727,
+          "no_speech_prob": 0,
+          "words": [
+            {
+              "word": " You",
+              "start": 0,
+              "end": 0.68
+            }
+          ],
+          "word_count": 1
+        }
+      ],
+      "vtt": "WEBVTT\n\n00:00.000 --> 00:00.680\n You\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 0.9326047540799999
+      }
+    },
+    "vad_en": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 1,
+        "duration": 1.2,
+        "duration_after_vad": 0
+      },
+      "text": "",
+      "word_count": 0,
+      "segments": [],
+      "vtt": "WEBVTT\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 0.9326047540799999
+      }
+    }
+  }
+}
