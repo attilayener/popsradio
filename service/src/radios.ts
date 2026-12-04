@@ -383,11 +383,11 @@ export class Radios {
     return this.sql.exec<Row>("SELECT * FROM radios WHERE state = ? AND person = ? ORDER BY name", PAIRED, person.toLowerCase()).toArray();
   }
 
-  /** Refuses a paired Radio's key for good, with one entry, naming its Person if it has one. */
-  private drop(row: Row, admin: string, action: "removed Radio" | "signed out Radio"): void {
+  /** Refuses a paired Radio's key for good, with one entry by `by` (an Admin, or the Person signing it out), naming its Person if it has one. */
+  private drop(row: Row, by: string, action: "removed Radio" | "signed out Radio"): void {
     this.sql.exec("UPDATE radios SET state = ?, name = NULL, channels = '[]', code = NULL, expires = NULL, person = NULL WHERE ref = ?", REMOVED, row.ref);
     this.sql.exec("DELETE FROM nonces WHERE key = ?", row.key);
-    this.record(admin, action, { ref: row.ref, name: row.name!, ...(row.person !== null && { person: row.person }) });
+    this.record(by, action, { ref: row.ref, name: row.name!, ...(row.person !== null && { person: row.person }) });
   }
 
   /**

@@ -627,8 +627,10 @@ async function accept(request: Request, env: Env, who: string): Promise<Response
  * A Person leaves the Account (#337), or an Owner or Admin removes them (#339, spec #327
  * "Roles"): an Owner anyone, an Admin a Person with no role only, and the last Owner
  * no one. Someone not in the Account is 404, whatever role they'd have, so another
- * Account's Persons answer as no one's. The register first (the truth, with its entries),
- * then the directory's index, then their Radios here are closed: their next request is 410.
+ * Account's Persons answer as no one's. The register first (the truth, with its entries);
+ * then their Radios here are closed (each close may fail alone: the key is refused anyway,
+ * so the next request is 410); then the directory's index, so a retry after it failed puts
+ * it right.
  */
 async function removePerson(c: Ctx, [, encoded]: RegExpExecArray): Promise<Response> {
   const who = person(encoded);
@@ -638,7 +640,7 @@ async function removePerson(c: Ctx, [, encoded]: RegExpExecArray): Promise<Respo
   const done = await c.reg.removePerson(who, c.by, self || c.role === "owner" ? ROLES : ["none"]);
   if (done === "not yours") return json({ error: "An Admin removes Persons with no role only: an Owner can remove an Admin or Owner" }, 403);
   if (typeof done === "string") return refused(done);
-  await directory(c.env).forget(who, c.account);
   await closeRadios(c, done.radios);
+  await directory(c.env).forget(who, c.account);
   return json(null, 204);
 }

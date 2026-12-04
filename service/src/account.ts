@@ -607,7 +607,7 @@ export class Account extends DurableObject<Env> {
     const what = c.order
       ? `${c.ref ? `${c.ref} ${c.name}: ` : ""}${c.order.join(", ")}`
       : c.role !== undefined
-        ? `${c.name} ${c.from} -> ${c.role}`
+        ? c.from !== undefined ? `${c.name} ${c.from} -> ${c.role}` : `${c.name} as ${c.role}`
         : [c.ref, c.from !== undefined ? `${c.from} -> ${c.name}` : c.name, c.person && `of ${c.person}`].filter((x) => x !== undefined).join(" ");
     console.log(`portal change: ${admin} ${action}${what ? ` ${what}` : ""}`);
   }

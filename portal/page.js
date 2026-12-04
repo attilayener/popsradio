@@ -611,7 +611,7 @@ async function loadMine() {
 
 function drawMine() {
   $("my-accounts").replaceChildren(...myAccounts(accounts, current).map((a) => {
-    const li = el("li", {}, el("span", { className: "account-name", textContent: a.label }), " ", roleBadge(accounts.find((x) => x.account === a.account).role));
+    const li = el("li", {}, el("span", { className: "account-name", textContent: a.label }), " ", roleBadge(a.role));
     if (a.open) li.append(el("span", { className: "small muted", textContent: " (open)" }));
     else li.append(" ", button("Open", () => { current = a.account; $("account").value = a.account; say(""); openAccount(); }, "btn small", `Open ${a.label}`));
     return li;
@@ -621,16 +621,20 @@ function drawMine() {
     const link = talkLink(c.name);
     return el("li", {}, el("div", { className: "head" }, el("span", { className: "name", textContent: c.name })), el("a", { className: "link", href: link, textContent: link }));
   }));
-  $("my-channels-note").textContent = mine ? myChannelsNote(chans) : "";
-  $("my-channels-note").hidden = !$("my-channels-note").textContent;
+  setNote("my-channels-note", mine ? myChannelsNote(chans) : "");
   const rads = mine?.radios ?? [];
   $("my-radios").replaceChildren(...rads.map((r) => el("li", {},
     el("div", { className: "head" }, el("span", { className: "radio-name", textContent: r.name }), el("span", { className: "model", textContent: r.model ?? "" })),
     el("p", { className: "on" }, el("span", { className: "muted", textContent: "Channels: " }), radioChannelsText(r)),
     el("div", { className: "actions" },
       button("Sign out…", () => confirm(signOutWarning(r.name), "Sign out", () => actMine(() => api.signOut(r.ref), `Signed out ${r.name}. It's back on its pairing screen.`)), "btn small danger", `Sign out ${r.name}`)))));
-  $("my-radios-note").textContent = mine ? myRadiosNote(rads) : "";
-  $("my-radios-note").hidden = !$("my-radios-note").textContent;
+  setNote("my-radios-note", mine ? myRadiosNote(rads) : "");
+}
+
+/** Sets a note's words, hidden when there are none. */
+function setNote(id, text) {
+  $(id).textContent = text;
+  $(id).hidden = !text;
 }
 
 async function actMine(change, done) {

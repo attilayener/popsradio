@@ -561,8 +561,8 @@ test("the remove and sign-out confirms say what goes, and what stays", () => {
 test("My Channels: your Accounts with your role in each, the one open marked", () => {
   const list = [{ account: "a", name: "Family", role: "none" }, { account: "b", name: null, role: "admin" }];
   assert.deepEqual(myAccounts(list, "b"), [
-    { account: "a", label: "Family", role: "No role", open: false },
-    { account: "b", label: "Account 2", role: "Admin", open: true },
+    { account: "a", label: "Family", role: "none", roleText: "No role", open: false },
+    { account: "b", label: "Account 2", role: "admin", roleText: "Admin", open: true },
   ]);
 });
 
@@ -578,7 +578,7 @@ test("removing a Person, their Radios going with them, and signing out are worde
   assert.equal(changeText(e("removed", "nan@x.nz", { role: "none" })), "removed nan@x.nz from the Account");
   assert.equal(changeText(e("removed", "al@x.nz", { role: "admin" })), "removed al@x.nz, an Admin, from the Account");
   assert.deepEqual(changeParts(e("removed", "nan@x.nz", { role: "none" })), ["removed ", { person: "nan@x.nz" }, " from the Account"]);
-  assert.equal(changeText(e("removed Radio", "Pat's R1", { person: "pat@x.nz" })), "removed Radio Pat's R1, pat@x.nz's");
-  assert.deepEqual(changeParts(e("removed Radio", "Pat's R1", { person: "pat@x.nz" })), ["removed Radio ", { radio: "Pat's R1" }, ", ", { person: "pat@x.nz" }, "'s"]);
+  assert.equal(changeText(e("removed Radio", "Pat's R1", { person: "pat@x.nz" })), "removed Radio Pat's R1 with pat@x.nz");
+  assert.deepEqual(changeParts(e("removed Radio", "Pat's R1", { person: "pat@x.nz" })), ["removed Radio ", { radio: "Pat's R1" }, " with ", { person: "pat@x.nz" }]);
   assert.equal(changeText(e("signed out Radio", "Pat's R1", { person: "pat@x.nz" })), "signed out Radio Pat's R1");
 });

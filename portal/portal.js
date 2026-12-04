@@ -221,9 +221,9 @@ export function removePersonWarning(who) {
 // My Channels (#339): a Person's own view. GET /portal/api/me gives {who, role, channels:
 // [{ref, name}], radios: [Radio]} for the Account; the switcher's list gives their Accounts.
 
-/** The Person's Accounts, each with their role in it, and which one is open. */
+/** The Person's Accounts, each with their role in it (and in words), and which one is open. */
 export function myAccounts(list, current) {
-  return list.map((a, i) => ({ account: a.account, label: accountLabel(a, i), role: roleText(a.role), open: a.account === current }));
+  return list.map((a, i) => ({ account: a.account, label: accountLabel(a, i), role: a.role, roleText: roleText(a.role), open: a.account === current }));
 }
 
 /** What My Channels says with no Channels, or "". */
@@ -317,7 +317,7 @@ export function changeParts(e) {
     case "added Radio":
       return ["added Radio ", radio];
     case "removed Radio":
-      return e.person ? ["removed Radio ", radio, ", ", { person: e.person }, "'s"] : ["removed Radio ", radio];
+      return e.person ? ["removed Radio ", radio, " with ", { person: e.person }] : ["removed Radio ", radio];
     case "signed out Radio":
       return ["signed out Radio ", radio];
     case "removed":
