@@ -16,7 +16,7 @@
     "check:recorder": "node test/recorder-check.mjs"
   },
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.18.0"
   },
   "devDependencies": {
     "typescript": "5.9.3",

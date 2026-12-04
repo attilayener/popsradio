@@ -11,6 +11,8 @@ The shared test token isn't in the repo. Ask Chris for it.
 | `src/index.ts` | The Worker. It checks the path, token, channel, name and Overline subprotocol (401, 400 or 426 before the upgrade), logs `no subprotocol` for a Radio that offers none, then hands the WebSocket to the channel's Durable Object |
 | `src/channel.ts` | One Durable Object per channel. It handles `joined` and `member`, gives out sender ids from 1 and reuses them, and enforces the ten-member limit (409). It runs the floor (`granted`, `denied`, `talking`), and ends turns on `end`, 1.5 s of silence, the 60 s limit, or the talker leaving. It sends each Turn's `transcript`, which `/transcribe` hands it, to every Member, keeps it, and sends the last 20 as `transcripts` to a Member coming on (see [Kept Transcripts](#kept-transcripts-119)). It keeps the Channel's Transcribe / Private mode, reports it in `joined`, and tells every Member when one of them flips it (see [Private](#private-123)). It forwards audio byte for byte and never echoes it back. It uses hibernating WebSockets, with an automatic `ping`→`pong` reply that doesn't wake the channel. A Member it hasn't heard from for 75 s (`STALE_MS` in `wrangler.jsonc`: no ping, message or Frame) is closed and let go, so a Radio that vanishes without closing doesn't stay listed |
 | `src/transcribe.ts` | `POST /transcribe`: a Turn's WAV in, its words out, from Workers AI Whisper. With `channel`, `who` and `spurt` it also has the Channel send them to every Member as `transcript`, unless the Channel is Private (409). See [Transcripts](#transcripts-post-transcribe-52-104). Also `GET /transcripts`: the Channel's kept Transcripts, 20 at a time |
+| `src/words.ts` | A Turn's words from Whisper, or none for a Turn with no real speech in it (#164). See [No speech, no Transcript](#no-speech-no-transcript-164) |
+| `src/turn-level.ts` | Reads a Turn's WAV and measures its length, peak and RMS level, and roughly how much of it is speech (#169). `words.ts` uses it, and `test/turn-level.mjs` hands it to the laptop tools |
 | `src/params.ts` | The rules for a Channel's name and a Member's name, `/transcribe`'s `channel`, `who` and `spurt`, and `/transcripts`' `channel` and `before` |
 | `src/subprotocol.ts` | Picks the connection's Overline version from the Radio's `Sec-WebSocket-Protocol` offer, as [RFC 0001](../docs/rfcs/0001-overline-subprotocol.md) agrees: the highest `overline.v<N>` it speaks (only `overline.v1`), version 1 with nothing sent back if nothing was offered, or a refusal (400 `No supported Overline version`) if none it speaks was offered. The Durable Object puts the choice on its 101 itself, since the runtime doesn't, and `joined`'s `v` follows it. `test/subprotocol.test.mjs` tests it |
 | `src/frame.ts` | The 8-byte audio header: read it, or drop the frame |
@@ -23,14 +25,15 @@ The shared test token isn't in the repo. Ask Chris for it.
 | `test/recorder-check.mjs` | Checks the recorder with a clean Turn and a Turn with Frames missing (`npm run check:recorder`) |
 | `test/fixtures/turns/` | Noise and short-speech Turns as WAVs, each with Whisper's full answer saved beside it (#169, for #164). Where each one came from is in its [README](test/fixtures/turns/README.md) |
 | `test/whisper-probe.mjs` | Sends each Turn WAV to Workers AI Whisper from this laptop, in four ways (as the service does now, with `vad_filter`, and each of those in English). It saves the answers and prints a table of length, level and words. It uses `test/workers-ai.mjs`, which needs a `wrangler login` or `CLOUDFLARE_API_TOKEN` |
-| `test/turn-level.mjs` | Reads a Turn's WAV and measures its length, peak and RMS level, and roughly how much of it is speech |
+| `test/turn-level.mjs` | `src/turn-level.ts` for the laptop tools and tests |
+| `test/no-speech.test.mjs` | POSTs every Turn in `test/fixtures/turns/` to `/transcribe`, with the model's saved answers standing in for Workers AI: noise gives no Transcript, speech does (#164) |
 | `test/turn-fixtures.mjs` | Makes the synthetic noise Turns, and with `--tts` the spoken ones (needs ffmpeg) |
 | `test/*.test.mjs` | Unit tests for the test Radio and the laptop tools, and `private.test.mjs` and `transcripts.test.mjs`, which run the Channel's Durable Object against a fake of its state (`fake-channel.mjs`) to check the mode and the kept Transcripts survive a fresh instance (`npm run test:unit`) |
 
 
 ## Setup (task 5, done 29 November 2026)
 
-You need Node 22.12 or later. Wrangler is installed here, pinned in `package.json`, rather than globally, so everyone gets the same version.
+You need Node 22.18 or later (the tests load `src/*.ts` with Node's own type stripping). Wrangler is installed here, pinned in `package.json`, rather than globally, so everyone gets the same version.
 
 ```
 cd service
@@ -153,6 +156,17 @@ curl -X POST --data-binary @turn.wav -H 'Content-Type: audio/wav' "http://127.0.
 - **CORS** allows `https://popsradio.chrisbarlow.nz`, and `localhost` or `127.0.0.1` on any port for testing.
 - **Workers AI runs on Cloudflare even under `wrangler dev`,** so a local check makes real, small calls on the account. The binding is `"ai"` in `wrangler.jsonc`.
 - **The contract** is checked by `talk-transcribe.test.mjs` at the repo root: `BASE=http://127.0.0.1:8787 node --test talk-transcribe.test.mjs`. Add `WAV=<file>` for one real Whisper call.
+
+### No speech, no Transcript (#164)
+
+Given a Turn with no speech in it (a click, a breath, room hum, silence), Whisper makes up a stock phrase such as "Thank you." or "You". `src/words.ts` keeps those out, using what #169 measured on the Turns in `test/fixtures/turns/`:
+
+- **The model is asked with `vad_filter: true`,** its voice-activity filter. It empties every noise Turn measured.
+- **If the filter empties a loud Turn with enough speech in it** (peak at least -10 dBFS and at least 0.3 s of speech by level, as `src/turn-level.ts` measures it), the model is asked again without the filter. The filter dropped one loud, clear "Chris?" through an R1's mic. No noise Turn measured was that loud for that long.
+- **The model's `no_speech_prob` isn't used:** Workers AI gives 0 for every segment, speech or noise.
+- **A Turn with no words left** is answered `{"text": ""}`. Nothing is sent to the Channel and nothing is kept.
+
+`FAKE_TRANSCRIPT` stands in for the model's answer, so under `wrangler dev --local` every Turn still gets its words.
 
 ## Kept Transcripts (#119)
 
