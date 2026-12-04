@@ -258,8 +258,12 @@ export const CASES = {
     aimed: (t) => ["owner", "admin", "none"].map((role) => ({ path: `/portal/api/people/${encodeURIComponent(t.who)}`, method: "PATCH", body: { role } })),
     refused: { ...portalOnly(404), admin: 403 },
   },
-  // Removing someone else is #339: today it is refused to everyone, before any register is asked.
-  "DELETE /portal/api/people/:who": { on: "people", aimed: (t) => [{ path: `/portal/api/people/${encodeURIComponent(t.who)}`, method: "DELETE" }], refused: portalOnly(403) },
+  // Removing someone else (#339): B's Persons are no Person in A, 404; Pat has no role, so is 403 first.
+  "DELETE /portal/api/people/:who": { on: "people", aimed: (t) => [{ path: `/portal/api/people/${encodeURIComponent(t.who)}`, method: "DELETE" }], refused: portalOnly(404) },
+  // My Channels (#339) names nothing: the credential's own role, Channels and Radios in A.
+  "GET /portal/api/me": { implicit: () => [{ path: "/portal/api/me" }] },
+  // Signing out a Radio (#339): B's Radio is no Radio of anyone's in A. Every role gets as far as that.
+  "DELETE /portal/api/me/radios/:ref": { on: "radios", aimed: (t) => [{ path: `/portal/api/me/radios/${t.ref}`, method: "DELETE" }], refused: { ...portalOnly(404), person: 404 } },
   // Adding a Person or making an Invite (#338) with one of B's Channels: no such Channel in A.
   "POST /portal/api/people": {
     aimed: (t) => [{ path: "/portal/api/people", method: "POST", body: { who: "nan@example.com", role: "none", channels: [t.ref] } }],

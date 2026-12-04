@@ -29,7 +29,7 @@
 // the register writes their entries in the record of changes.
 
 import { DurableObject } from "cloudflare:workers";
-import { Radios, type CodeEntry, type MemberEntry, type PairAnswer, type PairedRadio, type RadioEdit, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
+import { Radios, type CodeEntry, type MemberEntry, type PairAnswer, type PairedRadio, type RadioAction, type RadioEdit, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
 
 export interface ChannelEntry {
   ref: string;
@@ -46,7 +46,8 @@ export type Resolved = { object: string; ref: string } | "unknown" | "archived";
  * `system`) the move and an Owner added from the config; an Owner's change to a Person's
  * role, and a Person leaving the Account (#337); an Admin adding or removing a Radio (#206),
  * and renaming one or changing its Channels (#280); an Owner or Admin adding a Person, and an
- * Invite made, sent, revoked or used (#338).
+ * Invite made, sent, revoked or used (#338); an Owner or Admin removing a Person, and a
+ * Person signing one of their Radios out (#339).
  */
 export type Action =
   | "created"
@@ -59,10 +60,8 @@ export type Action =
   | "added"
   | "role changed"
   | "left"
-  | "added Radio"
-  | "removed Radio"
-  | "renamed Radio"
-  | "changed Radio Channels"
+  | "removed"
+  | RadioAction
   | InviteAction;
 
 /** What happened to an Invite (#338), as the record of changes says it. */
@@ -98,6 +97,10 @@ export interface PersonEntry {
  * `added` by a Person (#338) has the role they were given in `role`. An Invite's entry
  * has `name` the email it is for and `role` the role it gives; `invite used` is by the
  * Person who accepted it.
+ *
+ * `removed` (#339) has `name` the Person an Owner or Admin removed and `role` the role
+ * they had. A Radio linked to a Person names them in `person`: `removed Radio` when it
+ * went with its Person (removed, or left), and `signed out Radio`, by the Person.
  */
 export interface ChangeEntry {
   at: string; // ISO time
@@ -108,6 +111,7 @@ export interface ChangeEntry {
   from?: string;
   order?: string[];
   role?: Role;
+  person?: string;
 }
 
 /** Why an Admin's change was refused, or the Channel it made or changed. */
@@ -115,6 +119,14 @@ export type Change = ChannelEntry | "taken" | "unknown" | "not archived" | "bad 
 
 /** Why a change to a Person was refused (#337): not in the Account, or the Account's last Owner. */
 export type PersonRefusal = "no person" | "last owner";
+
+/** A Person's own view of the Account (#339, "My Channels"): their role, their Channels in use, and their Radios. */
+export interface Mine {
+  who: string;
+  role: Role;
+  channels: { ref: string; name: string }[];
+  radios: RadioEntry[];
+}
 
 /** Why adding a Person was refused (#338): they're in the Account already, or a Channel given isn't in it. */
 export type AddRefusal = "in already" | "bad channels";
@@ -147,6 +159,7 @@ interface ChangeRow {
   from_name: string | null;
   order_names: string | null;
   role: string | null;
+  person: string | null;
   [key: string]: SqlStorageValue;
 }
 
@@ -159,6 +172,7 @@ const changeEntry = (r: ChangeRow): ChangeEntry => ({
   ...(r.from_name !== null && { from: r.from_name }),
   ...(r.order_names !== null && { order: JSON.parse(r.order_names) as string[] }),
   ...(r.role !== null && { role: r.role as Role }),
+  ...(r.person !== null && { person: r.person }),
 });
 
 interface Row {
@@ -204,6 +218,10 @@ export class Account extends DurableObject<Env> {
     // A Person's role after a `role changed` entry (#337): added to a record made before it.
     if (!this.sql.exec<{ name: string }>("PRAGMA table_info(audit)").toArray().some((c) => c.name === "role")) {
       this.sql.exec("ALTER TABLE audit ADD COLUMN role TEXT");
+    }
+    // The Person a Radio's entry names (#339).
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(audit)").toArray().some((c) => c.name === "person")) {
+      this.sql.exec("ALTER TABLE audit ADD COLUMN person TEXT");
     }
     // Each name once only, so a deleted `family` stays deleted.
     this.sql.exec("CREATE TABLE IF NOT EXISTS moves (name TEXT PRIMARY KEY)");
@@ -413,16 +431,39 @@ export class Account extends DurableObject<Env> {
     return { who, role };
   }
 
-  /** `who` leaves the Account (#337): one `left` entry. The last Owner can't leave. */
-  leave(who: string): true | PersonRefusal {
+  /**
+   * `who` leaves the Account (#337), or `by` removes them (#339), if `may` holds the role
+   * they have: one `left` or `removed` entry. Their Radios here go with them, one `removed
+   * Radio` entry each; their Radios in other Accounts are those Accounts' own. The last
+   * Owner can't go. The refs of the Radios removed, for the caller to close.
+   */
+  removePerson(who: string, by: string, may: readonly Role[]): { radios: string[] } | PersonRefusal | "not yours" {
     who = who.toLowerCase();
+    by = by.toLowerCase();
     const was = this.roleOf(who);
     if (was === null) return "no person";
+    if (!may.includes(was)) return "not yours";
     if (was === "owner" && this.owners() === 1) return "last owner";
     this.sql.exec("DELETE FROM people WHERE who = ?", who);
     this.sql.exec("DELETE FROM person_channels WHERE who = ?", who);
-    this.record(who, "left", { name: who });
-    return true;
+    this.record(by, by === who ? "left" : "removed", by === who ? { name: who } : { name: who, role: was });
+    return { radios: this.radios.removeOf(who, by) };
+  }
+
+  /** `person` signs one of their own Radios out (#339): removed as removeRadio() does. "unknown" for any Radio not theirs. */
+  signOut(ref: string, person: string): true | "unknown" {
+    return this.radios.signOut(ref, person);
+  }
+
+  /** `who`'s own view of the Account (#339): their Channels in use (an Owner's or Admin's are every one), and their Radios; null if not in it. */
+  mine(who: string): Mine | null {
+    who = who.toLowerCase();
+    const role = this.roleOf(who);
+    if (role === null) return null;
+    const live = this.sql.exec<Row>("SELECT * FROM channels WHERE archived = 0 ORDER BY position").toArray();
+    const theirs = role === "none" ? new Set(this.channelsOf(who)) : null;
+    const channels = live.filter((c) => theirs === null || theirs.has(c.ref)).map((c) => ({ ref: c.ref, name: c.name }));
+    return { who, role, channels, radios: this.radios.of(who) };
   }
 
   /** The Account's name, or null until it has one (naming an Account comes with its Invite). */
@@ -550,9 +591,9 @@ export class Account extends DurableObject<Env> {
   }
 
   /** Writes one entry in the record of changes, and a line in the Worker's logs. */
-  private record(admin: string, action: Action, c: { ref?: string; name?: string; from?: string; order?: string[]; role?: Role }): void {
+  private record(admin: string, action: Action, c: { ref?: string; name?: string; from?: string; order?: string[]; role?: Role; person?: string }): void {
     this.sql.exec(
-      "INSERT INTO audit (at, admin, action, ref, name, from_name, order_names, role) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO audit (at, admin, action, ref, name, from_name, order_names, role, person) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       Date.now(),
       admin,
       action,
@@ -561,12 +602,13 @@ export class Account extends DurableObject<Env> {
       c.from ?? null,
       c.order ? JSON.stringify(c.order) : null,
       c.role ?? null,
+      c.person ?? null,
     );
     const what = c.order
       ? `${c.ref ? `${c.ref} ${c.name}: ` : ""}${c.order.join(", ")}`
       : c.role !== undefined
         ? `${c.name} ${c.from} -> ${c.role}`
-        : [c.ref, c.from !== undefined ? `${c.from} -> ${c.name}` : c.name].filter((x) => x !== undefined).join(" ");
+        : [c.ref, c.from !== undefined ? `${c.from} -> ${c.name}` : c.name, c.person && `of ${c.person}`].filter((x) => x !== undefined).join(" ");
     console.log(`portal change: ${admin} ${action}${what ? ` ${what}` : ""}`);
   }
 

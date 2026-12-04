@@ -30,7 +30,8 @@ test("a plain Person can't change the Account's Channels, and nothing is written
 /**
  * Every admin route, and what each role gets (spec #327, "Roles"): Owners do everything;
  * Admins manage Channels and see the Account's Persons, but don't change roles; a plain
- * Person does none of it. Leaving is anyone's own (the last Owner's is below).
+ * Person does none of it. Leaving is anyone's own (the last Owner's is below); removing a
+ * plain Person is an Owner's or Admin's (#339); My Channels is anyone's.
  */
 const ROUTES = [
   // [method, path, body, owner, admin, plain Person]
@@ -43,8 +44,11 @@ const ROUTES = [
   ["GET", "/changes", undefined, 200, 200, 403],
   ["GET", "/people", undefined, 200, 200, 403],
   ["PATCH", "/people/sam%40example.com", { role: "admin" }, 200, 403, 403],
-  ["DELETE", "/people/sam%40example.com", undefined, 403, 403, 403],
+  ["DELETE", "/people/sam%40example.com", undefined, 204, 204, 403],
   ["DELETE", "/people/<self>", undefined, 204, 204, 204],
+  // A Person's own view and their own Radios (#339), whatever their role.
+  ["GET", "/me", undefined, 200, 200, 200],
+  ["DELETE", "/me/radios/0123456789abcdef0123456789abcdef", undefined, 404, 404, 404],
 ];
 
 for (const [i, role] of ["owner", "admin", "none"].entries()) {
@@ -66,6 +70,7 @@ for (const [i, role] of ["owner", "admin", "none"].entries()) {
       assert.equal(entries() - was, wrote, `${role}: ${method} ${path} writes ${wrote} entries`);
       if (path === "/people/<self>" && r.status === 204) await w.seat(AS[role], FIRST, role); // back, for the next route
       if (path === "/people/sam%40example.com" && r.status === 200) reg.setRole("sam@example.com", "none", "setup");
+      if (path === "/people/sam%40example.com" && r.status === 204) await w.seat("sam@example.com", FIRST, "none"); // back, for the next role
     }
   });
 }
