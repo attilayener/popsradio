@@ -75,7 +75,7 @@ export class RadioService {
       const learnt = !Number.isNaN(date);
       if (learnt) this.offset = date - this.now();
       const answer = { status: r.status, body: await r.json().catch(() => null), retryAfter: Number(r.headers.get("retry-after")) || 0 };
-      if (answer.status === 401 && answer.body?.error === "clock" && attempt === 0 && learnt) continue;
+      if (answer.status === 401 && isClock(answer.body) && attempt === 0 && learnt) continue;
       if (answer.status === 410) await this.#renew();
       return answer;
     }
@@ -122,13 +122,16 @@ export class RadioService {
   }
 }
 
+/** The clock refusal: the protocol writes `Clock`, the service sends `clock`, so case is ignored. */
+const isClock = (body) => typeof body?.error === "string" && body.error.toLowerCase() === "clock";
+
 /** What an answer that isn't the one hoped for means. A 429 is "busy": ask again after retryAfter s. */
 function problem(a) {
   // The service's rates: one /radio/pair every 2 s, one list a second. Retry-After is read
   // only once the service exposes it to the page (CORS); till then, 2 s covers both.
   if (a.status === 429) return { state: "busy", retryAfter: a.retryAfter || 2 };
   if (a.status === 0) return { state: "error", why: `can't reach the Channel service (${a.why})` };
-  if (a.status === 401 && a.body?.error === "clock") return { state: "error", why: "this device's clock is more than 5 minutes out: set it right and reload" };
+  if (a.status === 401 && isClock(a.body)) return { state: "error", why: "this device's clock is more than 5 minutes out: set it right and reload" };
   const why = a.body?.error ? `${a.status} ${a.body.error}` : `HTTP ${a.status}`;
   return { state: "error", why, retryAfter: a.retryAfter };
 }
@@ -142,27 +145,35 @@ export class Pairing {
   constructor({ service, onCode, onPaired, onProblem, timers = globalThis }) {
     Object.assign(this, { service, onCode, onPaired, onProblem, timers });
     this.timer = null;
+    this.run = 0; // goes up at each start and stop, so a poll still out from before is dropped
     this.running = false;
   }
 
   async start() {
     this.stop();
     this.running = true;
-    await this.#poll();
+    await this.#poll(this.run);
   }
 
   stop() {
+    this.run++;
     this.running = false;
     if (this.timer) this.timers.clearTimeout(this.timer);
     this.timer = null;
   }
 
-  async #poll() {
+  async #poll(run) {
+    const live = () => this.running && this.run === run;
     this.timer = null;
-    if (!this.running) return;
+    if (!live()) return;
     let wait = POLL_MS;
-    const a = await this.service.pair();
-    if (!this.running) return;
+    let a;
+    try {
+      a = await this.service.pair();
+    } catch (e) {
+      a = { state: "error", why: e.message || String(e) }; // the key store failed, say
+    }
+    if (!live()) return;
     if (a.state === "waiting") this.onCode(a);
     else if (a.state === "removed") wait = 0; // a new key was made: register it now
     else if (a.state === "busy") wait = a.retryAfter * 1000; // asked too soon (a reload, say): not a problem to show
@@ -170,14 +181,14 @@ export class Pairing {
       this.onProblem(a.why);
       wait = Math.max(POLL_MS, (a.retryAfter || 0) * 1000);
     } else if (a.state === "paired") {
-      const got = await this.service.channels();
-      if (!this.running) return;
+      const got = await this.service.channels().catch((e) => ({ state: "error", why: e.message || String(e) }));
+      if (!live()) return;
       if (got.state === "list") {
         this.running = false;
         return this.onPaired(got);
       }
       if (got.state === "error") this.onProblem(got.why);
     }
-    this.timer = this.timers.setTimeout(() => this.#poll(), wait);
+    this.timer = this.timers.setTimeout(() => this.#poll(run), wait);
   }
 }

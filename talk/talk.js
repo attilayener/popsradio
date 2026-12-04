@@ -367,7 +367,8 @@ function refreshList(why) {
     return listing;
   }
   listing = (async () => {
-    const got = await service.channels();
+    // A rejection (the key store failing, say) mustn't leave `listing` set for good.
+    const got = await service.channels().catch((e) => ({ state: "error", why: e.message || String(e) }));
     listing = null;
     if (askAgain && paired) {
       askAgain = false;

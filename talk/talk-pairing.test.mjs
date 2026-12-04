@@ -80,6 +80,13 @@ test("a wrong clock: the browser takes the service's time from Date and tries on
   assert.equal(service.calls.length, 3, "signed with the learnt offset from then on");
 });
 
+test("Clock in the protocol's sentence case is the same refusal as the service's clock", async () => {
+  const { service, radio } = setup({ words: "sentence" });
+  service.skew(10 * 60 * 1000);
+  assert.equal((await radio.pair()).state, "waiting");
+  assert.equal(service.calls.length, 2);
+});
+
 test("without a readable Date, a wrong clock is an error to show, not a loop", async () => {
   const { service, radio } = setup({ exposeDate: false });
   service.skew(10 * 60 * 1000);
@@ -184,6 +191,18 @@ test("a pairing screen asked again too soon waits for Retry-After, and shows no 
   await pairing.start();
   assert.deepEqual(seen, []);
   assert.equal(await timers.run(), 2000, "asks again when the service says it may");
+});
+
+test("started again while a poll is still out (the screen went off and on), only one loop polls", async () => {
+  const { radio } = setup();
+  const timers = fakeTimers();
+  const pairing = new Pairing({ service: radio, timers, onCode: () => {}, onPaired: () => {}, onProblem: () => {} });
+  const first = pairing.start(); // its /radio/pair is still on its way
+  await pairing.start();
+  await first;
+  assert.equal(timers.pending(), 1, "the earlier poll's answer is dropped");
+  pairing.stop();
+  assert.equal(timers.pending(), 0);
 });
 
 test("a list asked for twice within the second says when to ask again", async () => {

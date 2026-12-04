@@ -7,7 +7,7 @@ const ALPHABET = "23456789ABCDEFGHJKMNPQRSTVWXYZ";
 const EMPTY = "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU";
 const b64 = (bytes) => Buffer.from(bytes).toString("base64url");
 
-export function fakeService({ clock = () => Date.now(), exposeDate = true, limits = false } = {}) {
+export function fakeService({ clock = () => Date.now(), exposeDate = true, limits = false, words = "lower" } = {}) {
   const radios = new Map(); // pub → { state, code, expires, name, list }
   const nonces = new Set();
   const calls = [];
@@ -49,7 +49,7 @@ export function fakeService({ clock = () => Date.now(), exposeDate = true, limit
       good = await crypto.subtle.verify({ name: "Ed25519" }, pub, Buffer.from(last.slice(4), "base64url"), new TextEncoder().encode(text));
     } catch {}
     if (!good) return reply(401, { error: "bad signature" });
-    if (Math.abs(Number(p.get("ts")) - (clock() + serviceSkew)) > 5 * 60 * 1000) return reply(401, { error: "clock" });
+    if (Math.abs(Number(p.get("ts")) - (clock() + serviceSkew)) > 5 * 60 * 1000) return reply(401, { error: words === "sentence" ? "Clock" : "clock" });
     const key = p.get("key");
     const r = radios.get(key);
     if (r?.state === "removed") return reply(410, { error: "removed" });
