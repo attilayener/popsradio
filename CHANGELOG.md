@@ -10,7 +10,7 @@ This is the short version. Every pull request, with pictures, is in the [changes
 
 Stage 1c is done: the two R1s talk through our own app.
 
-- **Real audio between R1s.** The R1 app captures the microphone, with Pre-roll so the first word isn't lost, plays the Talker, and makes the Radio sounds. Chris checked it with the R1s in different rooms: speech is clear both ways and the delay feels about half a second. The measured delay is still to come (#47).
+- **Real audio between R1s.** The R1 app captures the microphone, with Pre-roll so the first word isn't lost, plays the Talker, and makes the Radio sounds. Chris checked it with the R1s in different rooms, and over a phone hotspot: speech is clear both ways and the delay feels about half a second. The measured delay is still to come (#47).
 - **The browser Radio talks with the R1s,** with the same audio, sounds and Transcripts.
 - **An ESP32 puck is a Radio.** A Waveshare ESP32-S3 board with a round touch screen talks and listens on a Channel with the others ([video](images/hack-day/hack-day-video1.mp4)). Its microphone and speaker code is still in review (#141).
 - **Transcripts.** The service writes each Turn's words and sends them to every Radio on the Channel. It keeps the last 20 for a Radio coming on. Very short or near-silent Turns get none.

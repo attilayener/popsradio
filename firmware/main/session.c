@@ -4,20 +4,24 @@
 #include "session.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
+#include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "esp_websocket_client.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/ringbuf.h"
 #include "freertos/task.h"
 
+#include "audio.h"
 #include "frame.h"
 #include "preroll.h"
 #include "ptt.h"
@@ -60,6 +64,7 @@ static struct {
     int64_t floor_asked_ms;
 
     uint16_t talker;       /* who else has the Floor, 0 for nobody */
+    bool private_on;       /* the Channel's mode: while Private, no Turn is sent for a Transcript */
     const char *link_note; /* why there is no link, for the screen */
 
     struct {
@@ -80,9 +85,7 @@ static struct {
 
 static esp_websocket_client_handle_t s_ws;
 static RingbufHandle_t s_inbox;
-static session_pcm_sink s_sink;
 static session_view_cb s_view_cb;
-static esp_timer_handle_t s_tone_timer;
 
 static int64_t now_ms(void) {
     return esp_timer_get_time() / 1000;
@@ -97,29 +100,127 @@ static bool post(msg_kind kind, bool down, uint32_t conn, const void *data, size
     return true;
 }
 
-/* ---- TEMPORARY(hack day): a 440 Hz test tone stands in for the microphone until capture exists.
- * 440 Hz at 16 kHz repeats every 400 samples, so one table and a running index keep the phase
- * continuous from Frame to Frame. */
+/* ---- our Turn's recording, for its Transcript (docs/protocol.md, "Transcripts"). The session
+ * task fills it; the upload task POSTs it to /transcribe, so the session never waits on HTTP. */
 
-#define TONE_PERIOD 400
-static int16_t s_tone[TONE_PERIOD];
+#define WAV_HEADER_BYTES 44
+#define REC_MAX_BYTES (62 * 50 * PR_PCM16_BYTES) /* the protocol's longest Turn */
+#define REC_TIMEOUT_MS 30000
 
-static void tone_tick(void *arg) {
-    static size_t at;
-    static int16_t samples[PR_PCM16_SAMPLES];
-    for (size_t i = 0; i < PR_PCM16_SAMPLES; i++) {
-        samples[i] = s_tone[at];
-        at = (at + 1) % TONE_PERIOD;
+static struct {
+    uint8_t *wav; /* in PSRAM: the WAV header, then the Turn as sent */
+    size_t pcm_bytes;
+    bool skip;             /* this Turn began while the last one was still uploading */
+    atomic_bool uploading; /* the upload task is reading wav */
+    uint16_t who, spurt;   /* of the Turn being uploaded */
+    TaskHandle_t task;
+} rec;
+
+static size_t url_encode(char *out, size_t cap, const char *in);
+
+static void rec_begin(void) {
+    /* ponytail: one recording. A Turn that starts while the last is still uploading (a second or
+     * two) gets no Transcript; give the upload its own copy if that shows up in use. */
+    rec.skip = atomic_load(&rec.uploading);
+    if (rec.skip) {
+        /* pcm_bytes stays as it is: the upload task may not have read it yet. */
+        ESP_LOGW(TAG, "the last Turn is still uploading: this Turn gets no Transcript");
+        return;
     }
-    session_send_pcm(samples, PR_PCM16_SAMPLES);
+    rec.pcm_bytes = 0;
 }
 
-static void capture_start(void) {
-    esp_timer_start_periodic(s_tone_timer, 20 * 1000);
+static void rec_add(const uint8_t *pcm) {
+    if (rec.skip || rec.pcm_bytes + PR_PCM16_BYTES > REC_MAX_BYTES) return;
+    memcpy(rec.wav + WAV_HEADER_BYTES + rec.pcm_bytes, pcm, PR_PCM16_BYTES);
+    rec.pcm_bytes += PR_PCM16_BYTES;
 }
 
-static void capture_stop(void) {
-    esp_timer_stop(s_tone_timer);
+static void rec_send(uint16_t who, uint16_t spurt, bool private_on) {
+    if (rec.skip || rec.pcm_bytes == 0) return;
+    /* How loud the Turn was, for tuning PR_MIC_GAIN_DB: full scale is 32767. */
+    const int16_t *samples = (const int16_t *)(rec.wav + WAV_HEADER_BYTES);
+    size_t count = rec.pcm_bytes / 2;
+    int peak = 0;
+    uint64_t squares = 0;
+    for (size_t i = 0; i < count; i++) {
+        int v = samples[i] < 0 ? -samples[i] : samples[i];
+        if (v > peak) peak = v;
+        squares += (uint64_t)(v * v);
+    }
+    ESP_LOGI(TAG, "Turn %u level: rms %d, peak %d of 32767", spurt, (int)sqrt((double)(squares / count)), peak);
+    if (private_on) {
+        ESP_LOGI(TAG, "the Channel is Private: Turn %u is not sent for a Transcript", spurt);
+        rec.pcm_bytes = 0;
+        return;
+    }
+    /* 16 kHz mono 16-bit PCM. Little-endian, as the assert at the top of this file promises. */
+    const uint32_t riff = 36 + (uint32_t)rec.pcm_bytes, fmt_len = 16, rate = 16000, byte_rate = 32000, data = (uint32_t)rec.pcm_bytes;
+    const uint16_t pcm_format = 1, channels = 1, block = 2, bits = 16;
+    uint8_t *h = rec.wav;
+    memcpy(h, "RIFF", 4);
+    memcpy(h + 4, &riff, 4);
+    memcpy(h + 8, "WAVEfmt ", 8);
+    memcpy(h + 16, &fmt_len, 4);
+    memcpy(h + 20, &pcm_format, 2);
+    memcpy(h + 22, &channels, 2);
+    memcpy(h + 24, &rate, 4);
+    memcpy(h + 28, &byte_rate, 4);
+    memcpy(h + 32, &block, 2);
+    memcpy(h + 34, &bits, 2);
+    memcpy(h + 36, "data", 4);
+    memcpy(h + 40, &data, 4);
+
+    rec.who = who;
+    rec.spurt = spurt;
+    rec.skip = true; /* until the next rec_begin: this Turn is handed over */
+    atomic_store(&rec.uploading, true);
+    xTaskNotifyGive(rec.task);
+}
+
+static void rec_task(void *arg) {
+    static char url[640];
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        const unsigned who = rec.who, spurt = rec.spurt;
+        const size_t total = WAV_HEADER_BYTES + rec.pcm_bytes;
+
+        /* wss://host becomes https://host, and ws://host becomes http://host.
+         * TEMPORARY(hack day): the shared test token goes in the URL. */
+        size_t n = (size_t)snprintf(url, sizeof url, "http%s/transcribe?token=", CONFIG_PR_SERVER_URL + 2);
+        n += url_encode(url + n, sizeof url - n, CONFIG_PR_TOKEN);
+        snprintf(url + n, sizeof url - n, "&channel=%s&who=%u&spurt=%u", CONFIG_PR_CHANNEL, who, spurt);
+        const esp_http_client_config_t cfg = {
+            .url = url,
+            .method = HTTP_METHOD_POST,
+            .crt_bundle_attach = esp_crt_bundle_attach,
+            .timeout_ms = REC_TIMEOUT_MS,
+        };
+        esp_http_client_handle_t http = esp_http_client_init(&cfg);
+        if (!http) {
+            ESP_LOGE(TAG, "Transcript of Turn %u: no HTTP client", spurt);
+            atomic_store(&rec.uploading, false);
+            continue;
+        }
+        esp_http_client_set_header(http, "Content-Type", "audio/wav");
+        int64_t began = now_ms();
+        bool sent = esp_http_client_open(http, (int)total) == ESP_OK;
+        for (size_t done = 0; sent && done < total;) {
+            int wrote = esp_http_client_write(http, (const char *)rec.wav + done, (int)(total - done));
+            if (wrote <= 0) sent = false;
+            else done += (size_t)wrote;
+        }
+        atomic_store(&rec.uploading, false); /* the recording is free for the next Turn */
+
+        int status = sent && esp_http_client_fetch_headers(http) >= 0 ? esp_http_client_get_status_code(http) : -1;
+        if (status == 200) {
+            ESP_LOGI(TAG, "Transcript of Turn %u: sent %u bytes, answered in %d ms", spurt, (unsigned)total, (int)(now_ms() - began));
+        } else {
+            ESP_LOGW(TAG, "Transcript of Turn %u failed: %s %d (409 Private, 413 too long, 502 transcription failed)", spurt,
+                     sent ? "HTTP" : "could not send, status", status);
+        }
+        esp_http_client_cleanup(http);
+    }
 }
 
 /* ---- sending */
@@ -142,6 +243,12 @@ static void send_frame(const uint8_t *pcm) {
     }
     s.seq++;
     s.sent++;
+    rec_add(pcm);
+}
+
+static void sound(pr_sound which, const char *name) {
+    ESP_LOGI(TAG, "sound: %s", name);
+    audio_sound(which);
 }
 
 /* ---- the actions core/ptt.c asks for, in ascending bit order as ptt.h requires */
@@ -151,12 +258,13 @@ static void run(unsigned acts) {
         s.spurt++;
         s.seq = 0;
         s.sent = 0;
+        rec_begin();
         ESP_LOGI(TAG, "floor asked (Turn %u)", s.spurt);
         s.floor_asked_ms = now_ms();
         send_text("{\"t\":\"floor\"}");
     }
-    if (acts & PR_ACT_START_CAPTURE) capture_start();
-    if (acts & PR_ACT_STOP_CAPTURE) capture_stop();
+    if (acts & PR_ACT_START_CAPTURE) audio_capture(true);
+    if (acts & PR_ACT_STOP_CAPTURE) audio_capture(false);
     if (acts & PR_ACT_FLUSH_PREROLL) {
         ESP_LOGI(TAG, "Pre-roll: sending %u Frames", (unsigned)s.preroll.count);
         for (const uint8_t *pcm; (pcm = pr_preroll_pop(&s.preroll)) != NULL;) send_frame(pcm);
@@ -168,11 +276,12 @@ static void run(unsigned acts) {
     if (acts & PR_ACT_SEND_END) {
         send_text("{\"t\":\"end\"}");
         ESP_LOGI(TAG, "Turn %u ended: %u Frames sent", s.spurt, s.sent);
+        rec_send(s.you, s.spurt, s.private_on);
     }
-    if (acts & PR_ACT_CHIRP) ESP_LOGI(TAG, "sound: chirp");
-    if (acts & PR_ACT_BUSY) ESP_LOGI(TAG, "sound: busy");
-    if (acts & PR_ACT_NO_LINK) ESP_LOGI(TAG, "sound: no link");
-    if (acts & PR_ACT_ROGER) ESP_LOGI(TAG, "sound: roger");
+    if (acts & PR_ACT_CHIRP) sound(PR_SOUND_CHIRP, "chirp");
+    if (acts & PR_ACT_BUSY) sound(PR_SOUND_BUSY, "busy");
+    if (acts & PR_ACT_NO_LINK) sound(PR_SOUND_NO_LINK, "no link");
+    if (acts & PR_ACT_ROGER) sound(PR_SOUND_ROGER, "roger");
 }
 
 static void on_pcm(const uint8_t *pcm) {
@@ -187,7 +296,7 @@ static const char *name_of(int id) {
     for (int i = 0; i < MAX_MEMBERS; i++) {
         if (s.members[i].id == id && id != 0) return s.members[i].name;
     }
-    return "?";
+    return "Someone"; /* docs/client-behaviour.md: the name for a Member this Radio never saw one for */
 }
 
 static void member_set(int id, const char *name, bool present) {
@@ -211,6 +320,7 @@ static void heard_close(const char *why) {
     ESP_LOGI(TAG, "heard Turn from %u (%s), spurt %u: %u Frames, %u lost to seq gaps (%s)", s.heard.sender,
              name_of(s.heard.sender), s.heard.spurt, s.heard.frames, s.heard.lost, why);
     s.heard.open = false;
+    audio_heard_end();
 }
 
 static void on_frame(const uint8_t *in, size_t len) {
@@ -232,6 +342,7 @@ static void on_frame(const uint8_t *in, size_t len) {
         s.heard.frames = 0;
         s.heard.lost = 0;
         ESP_LOGI(TAG, "hearing Talker %u (%s), spurt %u", h.sender, name_of(h.sender), h.spurt);
+        sound(PR_SOUND_KERCHUNK, "kerchunk");
     }
     uint16_t ahead = (uint16_t)(h.seq - s.heard.next_seq);
     if (ahead >= 0x8000) {
@@ -245,7 +356,7 @@ static void on_frame(const uint8_t *in, size_t len) {
     s.heard.next_seq = (uint16_t)(h.seq + 1);
     s.heard.frames++;
     ESP_LOGD(TAG, "Frame from %u, spurt %u, seq %u", h.sender, h.spurt, h.seq);
-    if (s_sink) s_sink((const int16_t *)(const void *)pcm, PR_PCM16_SAMPLES, h.spurt);
+    audio_heard(&h, pcm);
 }
 
 /* ---- control messages */
@@ -267,6 +378,7 @@ static void on_joined(const cJSON *m) {
         return;
     }
     s.you = (uint16_t)you;
+    s.private_on = cJSON_IsTrue(cJSON_GetObjectItem(m, "private"));
     memset(s.members, 0, sizeof s.members);
     char list[256] = "";
     size_t at = 0;
@@ -294,6 +406,7 @@ static void on_end(int who, const char *reason) {
          * service answers in order, so the echo always comes before the next `granted`. */
         if (s.ptt.state == PR_TALKING) {
             ESP_LOGW(TAG, "the service ended our Turn %u (%s): %u Frames sent", s.spurt, reason, s.sent);
+            rec_send(s.you, s.spurt, s.private_on);
         }
         run(pr_ptt_event(&s.ptt, PR_EV_END_MINE));
         return;
@@ -331,6 +444,9 @@ static void on_text(const char *text, size_t len) {
         }
     } else if (strcmp(t, "end") == 0) {
         on_end(num(m, "who"), str(m, "reason"));
+    } else if (strcmp(t, "private") == 0) {
+        s.private_on = cJSON_IsTrue(cJSON_GetObjectItem(m, "on"));
+        ESP_LOGI(TAG, "%s turned Private %s", str(m, "name"), s.private_on ? "on" : "off");
     }
     cJSON_Delete(m);
 }
@@ -401,6 +517,7 @@ static void publish_view(void) {
     memset(&v, 0, sizeof v); /* padding too: the comparison below is bytewise */
     v.state = s.ptt.state;
     v.held = s.ptt.held;
+    v.private_on = s.private_on;
     if (s.ptt.other_talking) strlcpy(v.talker, name_of(s.talker), sizeof v.talker);
     if (v.state == PR_NO_LINK) strlcpy(v.detail, s.link_note, sizeof v.detail);
     if (memcmp(&v, &shown, sizeof v) == 0) return;
@@ -490,10 +607,6 @@ void session_send_pcm(const int16_t *samples, size_t n) {
     }
 }
 
-void session_set_sink(session_pcm_sink sink) {
-    s_sink = sink;
-}
-
 void session_set_view_cb(session_view_cb cb) {
     s_view_cb = cb;
 }
@@ -514,12 +627,11 @@ void session_start(void) {
     pr_ptt_init(&s.ptt);
     uint8_t *storage = heap_caps_malloc(PR_PREROLL_FRAMES * PR_PCM16_BYTES, MALLOC_CAP_SPIRAM);
     s_inbox = xRingbufferCreateWithCaps(INBOX_BYTES, RINGBUF_TYPE_NOSPLIT, MALLOC_CAP_SPIRAM);
-    assert(storage && s_inbox);
+    rec.wav = heap_caps_malloc(WAV_HEADER_BYTES + REC_MAX_BYTES, MALLOC_CAP_SPIRAM);
+    assert(storage && s_inbox && rec.wav);
+    /* Its stack is in PSRAM: internal memory is short (sdkconfig.defaults), and TLS wants 8 KB. */
+    xTaskCreateWithCaps(rec_task, "transcript", 8 * 1024, NULL, 4, &rec.task, MALLOC_CAP_SPIRAM);
     pr_preroll_init(&s.preroll, storage, PR_PREROLL_FRAMES);
-
-    for (int i = 0; i < TONE_PERIOD; i++) s_tone[i] = (int16_t)lrintf(8000.0f * sinf(2.0f * (float)M_PI * 440.0f * (float)i / 16000.0f));
-    const esp_timer_create_args_t tone = {.callback = tone_tick, .name = "tone"};
-    ESP_ERROR_CHECK(esp_timer_create(&tone, &s_tone_timer));
 
     /* TEMPORARY(hack day): the shared test token goes in the URL. */
     static char url[512];

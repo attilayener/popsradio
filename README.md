@@ -31,7 +31,7 @@ This is a family project. The design is decided, in [Design Decisions](docs/Desi
 
 **What works today:**
 
-- **Hold to talk between Radios** on a shared Channel, one Talker at a time, with the chirp, busy tone and roger beep. A Radio today is a reflashed Rabbit R1 running our app, a browser on [talk.html](https://popsradio.chrisbarlow.nz/talk.html), or an ESP32 puck with a round touch screen.
+- **Hold to talk between Radios** on a shared Channel, one Talker at a time, with the chirp, busy tone and roger beep. A Radio today is a reflashed Rabbit R1 running our app, a browser on [talk.html](https://popsradio.chrisbarlow.nz/talk.html), or an ESP32 puck with a round touch screen. On the 4 December [hack day](docs/Hack%20Day%20Action%20Plan.md) the two R1s talked from different rooms and over a phone hotspot.
 - **The Channel service** is live at `pops-api.chrisbarlow.nz`.
 - **Transcripts.** Each Turn's words appear on every Radio on the Channel, and a Radio coming on gets the last 20. Any Member can turn the Channel Private, which stops them.
 - **[Overline](docs/protocol.md),** the protocol every Radio speaks, is written up as an Internet-Draft, and changes to it go through [RFCs](docs/rfcs/README.md).
@@ -41,6 +41,7 @@ This is a family project. The design is decided, in [Design Decisions](docs/Desi
 - **Sign-in.** Every Radio uses one shared test token, so we can't let other people on yet. Pairing a Radio to a family's Account comes next.
 - **Encryption.** The design seals messages on the radio so the server can't open them. Today they are protected on the way to the service and no further, and the service reads each Turn to write its Transcript unless the Channel is Private.
 - **Audio.** Radios send uncompressed audio unless switched to Opus, which is new.
+- **Delay.** Nobody has measured it yet ([#47](https://github.com/cgbarlow/popsradio/issues/47)). By ear it's about half a second.
 
 What happened when is in the [changelog](CHANGELOG.md). Each day's changes, with pictures, are in the [changes view](https://popsradio.chrisbarlow.nz/tools/changes.html).
 
@@ -48,7 +49,7 @@ What happened when is in the [changelog](CHANGELOG.md). Each day's changes, with
 | --- | --- | --- |
 | 1a | Get two Rabbit R1s ready: reflashed, rooted, the side button as push-to-talk, and Zello as a fallback. Plus the protocol spec v0.1 draft | Done, 28 November |
 | 1b | Before the hack day: the channel service built, deployed and checked, and our app on both R1s, talking R1 to R1 through it (side button included, no audio yet) | Done, 29 November |
-| 1c | [Hack day](docs/Hack%20Day%20Action%20Plan.md): real audio. Capture, playback and sounds in our app, so the two R1s talk through it | Done, 4 December. The delay is still to be measured |
+| 1c | [Hack day](docs/Hack%20Day%20Action%20Plan.md): real audio. Capture, playback and sounds in our app, so the two R1s talk through it | Done, 4 December. The delay is still to be measured ([#47](https://github.com/cgbarlow/popsradio/issues/47)) |
 | 2a | Build the radio from modules: three knobs, a 2.4 inch screen, FM and the mesh radio, about NZ$61 in parts | Next |
 | 2b | Put it on one custom board that opens up for plug-in cards: 10 boards, then 100 base kits at about NZ$44 each to make | After 2a |
 | 3 | A family app for iOS and Android, to talk to Pop's radio from a phone | Later |
@@ -79,7 +80,7 @@ Afterwards the R1s can stay on the same channels as the ESP32 radios. The detail
 - **Opens up.** Take the back off and there are sockets for plug-in cards and sensors, with no soldering. It is the radio Pop's younger self would have opened. For licensed hams, a planned card makes it a 2 m radio, radio to radio. See the [tinkerer's page](https://popsradio.chrisbarlow.nz/tinker.html).
 - **A mesh that is always on.** Every built radio carries a small Meshtastic radio that needs no internet. Radios in range pass short text messages along, so a message can cross a suburb in a power cut. It is connectivity, not a mode: there is nothing for Pop to do. Text only, and best efforts.
 - **Up and about.** If Pop agrees, his radio tells the family when it has first been used each day, and theirs tell him. It never listens, and it is not an alarm.
-- **Private.** Messages are encrypted on the radio. The server passes them on but can't open them, and nobody can switch the microphone on from somewhere else.
+- **Who can hear.** The design encrypts each message on the radio, so the Channel service passes it on without being able to open it. That isn't built yet: for now the service can hear the audio, and it keeps a Transcript of each Turn unless the Channel is Private. Nobody can switch the microphone on from somewhere else.
 - **Looks after itself.** It keeps the last message for 24 hours, tells the family if it goes offline or the battery runs low, and updates itself overnight.
 - **No subscription, ever.** Each set comes with its channels, and their running costs are prepaid for life. More channels can be added later, for life or monthly.
 

@@ -52,6 +52,8 @@ async function post(wav, { answer, fake } = {}) {
         return answer(input);
       },
     },
+    // The Account's register (#203): every name is a Channel, kept in its own object.
+    ACCOUNT: { idFromName: (name) => name, get: () => ({ resolve: async (name) => ({ object: name, ref: name }) }) },
     CHANNEL: {
       idFromName: (name) => name,
       get: () => ({

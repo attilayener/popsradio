@@ -163,6 +163,8 @@ const token = () =>
   process.env.TOKEN ??
   readFileSync(new URL("./service/.dev.vars", import.meta.url), "utf8").match(/^TEST_TOKEN=(.*)$/m)?.[1];
 const CH = `private-${Math.random().toString(36).slice(2, 8)}`;
+// #203: a Channel must exist before a Radio joins it. Made through the admin API (on under wrangler dev with ADMIN_PLACEHOLDER).
+if (BASE) await fetch(`${BASE}/admin/channels?token=${encodeURIComponent(token())}`, { method: "POST", body: JSON.stringify({ name: CH }) });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(pred, ms = 4000) {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) if (pred()) return true;

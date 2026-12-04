@@ -224,7 +224,7 @@ Everything a builder needs has a free option. The only thing anyone pays us for 
 | Speaker and battery cell | Buy locally | Not in the kit; fitted in a built radio |
 | Service | Run your own copy | Channels, from the same price list |
 
-**Kit or built.** A kit is suggested at NZ$89 to 99 for the first 100, towards NZ$79 at 1,000; channels are bought from the price list. A built radio comes with its channels paid for life, like any set. The detail is in [Design Decisions](Design%20Decisions.md#how-people-get-one).
+**Kit or built.** The base kit is suggested at NZ$59 to 69, with the mesh card at NZ$29 and the 4G card at NZ$45 to 55, before the case, speaker and cell; channels are bought from the price list. A built radio comes with its channels paid for life, like any set. The detail is in [Design Decisions](Design%20Decisions.md#how-people-get-one).
 
 **Joining our service.** A newly flashed radio makes its own key pair and shows or speaks a claim code. The builder adds it to their channels in the store or the family app. From then on it signs in and gets updates like any radio we sold.
 
