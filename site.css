@@ -91,11 +91,12 @@ section.alt { background: var(--bg2); }
 .trybox { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 40px; align-items: start; }
 .sim { background: var(--panel); border: 1.5px solid var(--line); border-radius: calc(var(--radius) + 4px); padding: 20px; }
 .sim svg { display: block; width: 100%; height: auto; user-select: none; -webkit-user-select: none; touch-action: none; }
-.dial { position: relative; margin: 14px 4px 8px; background: var(--dial-bg); color: var(--dial-ink); border-radius: calc(var(--radius) / 2); border: 1.5px solid var(--line); height: 58px; overflow: hidden; }
+.dial { position: relative; margin: 14px 4px 8px; background: var(--dial-bg); color: var(--dial-ink); border-radius: calc(var(--radius) / 2); border: 1.5px solid var(--line); height: 58px; padding: 4px 8px; overflow: hidden; }
 .dial::before { content: ""; position: absolute; left: 0; right: 0; top: 6px; height: 10px; background: repeating-linear-gradient(90deg, currentColor 0 1.5px, transparent 1.5px 12px); opacity: .55; }
-.dial-scale { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(4, 1fr); }
+/* The dial's padding keeps TALK and PLAY off the edge on a phone. The needle lives in here, so its % follows the padding. */
+.dial-scale { position: relative; height: 100%; display: grid; grid-template-columns: repeat(4, 1fr); }
 .dial-scale button { border: 0; background: transparent; color: inherit; font: 600 0.85rem "IBM Plex Mono", monospace; letter-spacing: 0.08em; padding-top: 18px; cursor: pointer; }
-.needle { position: absolute; left: 12.5%; top: 2px; bottom: 2px; width: 3px; background: var(--needle); border-radius: 2px; transform: translateX(-50%); transition: left .45s cubic-bezier(.3,.7,.3,1); box-shadow: 0 0 6px var(--needle); }
+.needle { position: absolute; left: 12.5%; top: -2px; bottom: -2px; width: 3px; background: var(--needle); border-radius: 2px; transform: translateX(-50%); transition: left .45s cubic-bezier(.3,.7,.3,1); box-shadow: 0 0 6px var(--needle); }
 .hint { text-align: center; color: var(--muted); font-size: 0.92rem; min-height: 3em; margin: 10px 0; }
 .ptt { display: block; width: 100%; border: 0; border-radius: 16px; padding: 18px; cursor: pointer; background: #ea6a1f; color: #fff; font: 700 1.15rem "Atkinson Hyperlegible", sans-serif; box-shadow: inset 0 -5px 0 #b84d10; touch-action: none; user-select: none; -webkit-user-select: none; }
 .ptt.down { transform: translateY(3px); box-shadow: inset 0 -2px 0 #8f3a0b; background: #c95713; }
