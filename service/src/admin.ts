@@ -22,6 +22,10 @@
 // Every change that alters a paired Radio's Channel list sends {"t":"channels"} to
 // that Radio's connections (#207, RFC 0004; see src/channel-list.ts).
 //
+// A paired Radio's Channels, name and removal, and a Channel's Members, are in
+// src/radios.ts (#280): /portal/api/radios, /portal/api/channels/<ref>/members, and the
+// same under /admin.
+//
 // ChangeEntry is in src/account.ts. The Admin is the email from Access's token,
 // `service:<client id>` for an Access service token, or `local` for /admin/channels.
 //
@@ -37,6 +41,7 @@ import { account, CHANNEL_RE } from "./params.ts";
 import { tokenOk } from "./token.ts";
 import { accessAdmin } from "./access.ts";
 import { changed } from "./channel-list.ts";
+import { memberRoutes, radioRoutes } from "./radios.ts";
 
 const json = (body: object | null, status = 200) =>
   new Response(body === null ? null : JSON.stringify(body), { status, headers: body === null ? {} : { "Content-Type": "application/json" } });
@@ -73,7 +78,8 @@ export async function admin(request: Request, env: Env, url: URL): Promise<Respo
   const on = (env as Env & { ADMIN_PLACEHOLDER?: string }).ADMIN_PLACEHOLDER === "on";
   if (!on || !(await tokenOk(url.searchParams.get("token"), env))) return new Response("Not found\n", { status: 404 });
   if (url.pathname === "/admin/changes") return changes(request, env, url);
-  return changed(env, () => channels(request, env, url.pathname.replace(/^\/admin\/channels/, ""), "local"));
+  if (url.pathname === "/admin/radios" || url.pathname.startsWith("/admin/radios/")) return radioRoutes(request, env, url.pathname.slice("/admin/radios".length), "local");
+  return channelsOrMembers(request, env, url.pathname.replace(/^\/admin\/channels/, ""), "local");
 }
 
 /** /portal/api/channels and /portal/api/changes: the Portal's way in, for Admins that Access let through. */
@@ -81,7 +87,18 @@ export async function portalApi(request: Request, env: Env, url: URL): Promise<R
   const by = await accessAdmin(request, env);
   if (!by) return json({ error: "Sign in through the Portal" }, 401);
   if (url.pathname === "/portal/api/changes") return changes(request, env, url);
-  return changed(env, () => channels(request, env, url.pathname.replace(/^\/portal\/api\/channels/, ""), by));
+  if (url.pathname === "/portal/api/radios" || url.pathname.startsWith("/portal/api/radios/")) return radioRoutes(request, env, url.pathname.slice("/portal/api/radios".length), by);
+  return channelsOrMembers(request, env, url.pathname.replace(/^\/portal\/api\/channels/, ""), by);
+}
+
+/**
+ * A Channel's Members, the Radios linked to it (#280, src/radios.ts), which tell the Radio
+ * themselves; or the Channels' routes, whose changes tell every Radio whose list they alter.
+ */
+function channelsOrMembers(request: Request, env: Env, path: string, by: string): Promise<Response> {
+  const members = /^\/([0-9a-f]{32})\/members(\/.*)?$/.exec(path);
+  if (members) return memberRoutes(request, env, members[1], members[2] ?? "", by);
+  return changed(env, () => channels(request, env, path, by));
 }
 
 /** The record of changes, newest first: `limit` of them, 50 unless it says, 500 at most. */

@@ -13,6 +13,7 @@
 // none. Deleting a Channel keeps its entries.
 
 import { DurableObject } from "cloudflare:workers";
+import { editRadio, NO_RADIOS, removeRadio, view, type RadioEdit, type RadioRefusal, type RadioStore, type RadioView } from "./radios.ts";
 
 export interface ChannelEntry {
   ref: string;
@@ -24,13 +25,19 @@ export interface ChannelEntry {
 /** What a Channel name means in the Account: its Durable Object, or why there is none. */
 export type Resolved = { object: string; ref: string } | "unknown" | "archived";
 
-/** What an Admin did to a Channel, as the record of changes says it. */
-export type Action = "created" | "renamed" | "reordered" | "archived" | "brought back" | "deleted";
+/**
+ * What an Admin did to a Channel, or to a Radio (#280), as the record of changes says it.
+ * `renamed` is either: an entry about a Radio says so with `radio`.
+ */
+export type Action = "created" | "renamed" | "reordered" | "archived" | "brought back" | "deleted" | "paired" | "channels changed" | "removed";
 
 /**
  * One entry in the record of changes (#252). `ref` and `name` are the Channel's, its
  * name after the change; `from` is its name before a rename. A reorder is about every
  * Channel, so its `ref` and `name` are null and `order` gives their names in the new order.
+ *
+ * An entry about a Radio (#280) has `radio: true`, and its `ref` and `name` are the
+ * Radio's; on `paired` and `channels changed`, `order` gives its Channels' names in its order.
  */
 export interface ChangeEntry {
   at: string; // ISO time
@@ -40,6 +47,7 @@ export interface ChangeEntry {
   name: string | null;
   from?: string;
   order?: string[];
+  radio?: true;
 }
 
 /** Why an Admin's change was refused, or the Channel it made or changed. */
@@ -66,6 +74,7 @@ interface ChangeRow {
   name: string | null;
   from_name: string | null;
   order_names: string | null;
+  radio: number;
   [key: string]: SqlStorageValue;
 }
 
@@ -77,6 +86,7 @@ const changeEntry = (r: ChangeRow): ChangeEntry => ({
   name: r.name,
   ...(r.from_name !== null && { from: r.from_name }),
   ...(r.order_names !== null && { order: JSON.parse(r.order_names) as string[] }),
+  ...(r.radio === 1 && { radio: true as const }),
 });
 
 interface Row {
@@ -92,6 +102,8 @@ const entry = (r: Row): ChannelEntry => ({ ref: r.ref, name: r.name, position: r
 
 export class Account extends DurableObject<Env> {
   private sql: SqlStorage;
+  /** The Account's Radios. TEMPORARY(#206): none until pairing lands; then pairing's own store. */
+  radioStore: RadioStore = NO_RADIOS;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -116,6 +128,9 @@ export class Account extends DurableObject<Env> {
       name TEXT,
       from_name TEXT,
       order_names TEXT)`);
+    // 1 for an entry about a Radio (#280). Added to a record that was written without it.
+    const auditColumns = this.sql.exec<{ name: string }>("PRAGMA table_info(audit)").toArray().map((c) => c.name);
+    if (!auditColumns.includes("radio")) this.sql.exec("ALTER TABLE audit ADD COLUMN radio INTEGER NOT NULL DEFAULT 0");
     // Each name once only, so a deleted `family` stays deleted.
     this.sql.exec("CREATE TABLE IF NOT EXISTS moves (name TEXT PRIMARY KEY)");
     const moved = new Set(this.sql.exec<{ name: string }>("SELECT name FROM moves").toArray().map((r) => r.name));
@@ -218,15 +233,59 @@ export class Account extends DurableObject<Env> {
     return true;
   }
 
+  /** Every paired Radio in the Account (#280), by name. */
+  radios(): RadioView[] {
+    return this.radioStore.paired().sort((a, b) => a.name.localeCompare(b.name)).map(view);
+  }
+
+  /** A Channel's Members (#280): the paired Radios with it on their list, by name, and its object. */
+  members(channel: string): { object: string; radios: RadioView[] } | "unknown" {
+    const row = this.byRef(channel);
+    if (!row) return "unknown";
+    return { object: row.object, radios: this.radios().filter((r) => r.channels.includes(channel)) };
+  }
+
+  /**
+   * Adds the Radio `ref` to a Channel, last on its list, or takes it off (#280): the same
+   * change as editRadio() with its Channels.
+   */
+  setMember(channel: string, ref: string, member: boolean, admin: string): RadioView | RadioRefusal | "no channel" {
+    if (!this.byRef(channel)) return "no channel";
+    const radio = this.radioStore.byRef(ref);
+    if (!radio || radio.state !== "paired") return "unknown";
+    const rest = radio.channels.filter((c) => c !== channel);
+    const channels = member ? (radio.channels.includes(channel) ? radio.channels : [...rest, channel]) : rest;
+    return this.editRadio(ref, { channels }, admin);
+  }
+
+  /** An Admin's change to a paired Radio's name or Channels (#280), recorded if it changed anything. */
+  editRadio(ref: string, edit: RadioEdit, admin: string): RadioView | RadioRefusal {
+    const done = editRadio(this.radioStore, this.list(), ref, edit);
+    if (typeof done === "string") return done;
+    if (done.note) this.record(admin, done.note.action, { ref, name: done.radio.name, from: done.note.from, order: done.note.order, radio: true });
+    return view(done.radio);
+  }
+
+  /**
+   * Removes a paired Radio for good (#280, RFC 0003). Returns the objects of the Channels in
+   * use, so the caller can close the Radio's connections on any of them.
+   */
+  removeRadio(ref: string, admin: string): { objects: string[] } | "unknown" {
+    const gone = removeRadio(this.radioStore, ref);
+    if (typeof gone === "string") return gone;
+    this.record(admin, "removed", { ref, name: gone.name, radio: true });
+    return { objects: this.sql.exec<{ object: string }>("SELECT object FROM channels WHERE archived = ?", IN_USE).toArray().map((r) => r.object) };
+  }
+
   /** The newest `limit` entries in the record of changes, newest first. */
   changes(limit: number): ChangeEntry[] {
     return this.sql.exec<ChangeRow>("SELECT * FROM audit ORDER BY id DESC LIMIT ?", limit).toArray().map(changeEntry);
   }
 
   /** Writes one entry in the record of changes, and a line in the Worker's logs. */
-  private record(admin: string, action: Action, c: { ref?: string; name?: string; from?: string; order?: string[] }): void {
+  private record(admin: string, action: Action, c: { ref?: string; name?: string; from?: string; order?: string[]; radio?: boolean }): void {
     this.sql.exec(
-      "INSERT INTO audit (at, admin, action, ref, name, from_name, order_names) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO audit (at, admin, action, ref, name, from_name, order_names, radio) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       Date.now(),
       admin,
       action,
@@ -234,8 +293,10 @@ export class Account extends DurableObject<Env> {
       c.name ?? null,
       c.from ?? null,
       c.order ? JSON.stringify(c.order) : null,
+      c.radio ? 1 : 0,
     );
-    const what = c.order ? c.order.join(", ") : `${c.ref} ${c.from !== undefined ? `${c.from} -> ` : ""}${c.name}`;
+    const subject = `${c.radio ? "Radio " : ""}${c.ref} ${c.from !== undefined ? `${c.from} -> ` : ""}${c.name}`;
+    const what = c.order ? (c.ref ? `${subject}: ${c.order.join(", ")}` : c.order.join(", ")) : subject;
     console.log(`portal change: ${admin} ${action} ${what}`);
   }
 

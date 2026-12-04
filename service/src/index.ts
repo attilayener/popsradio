@@ -22,15 +22,15 @@ export default {
     if (url.pathname === "/") return new Response("Pop's Radio channel service, protocol v0.1\n");
     if (url.pathname === "/transcribe") return transcribe(request, env, url);
     if (url.pathname === "/transcripts") return transcripts(request, env, url);
-    if (url.pathname === "/admin/channels" || url.pathname.startsWith("/admin/channels/") || url.pathname === "/admin/changes") return admin(request, env, url);
-    if (url.pathname === "/portal/api/channels" || url.pathname.startsWith("/portal/api/channels/") || url.pathname === "/portal/api/changes") {
+    // TEMPORARY(#206): a stand-in paired Radio, for local checks only (src/paired.ts), by its key.
+    if (/^\/admin\/radios\/[A-Za-z0-9_-]{43}$/.test(url.pathname)) return standInAdmin(request, env, url, changed);
+    if (/^\/admin\/(channels|radios)(\/|$)/.test(url.pathname) || url.pathname === "/admin/changes") return admin(request, env, url);
+    if (/^\/portal\/api\/(channels|radios)(\/|$)/.test(url.pathname) || url.pathname === "/portal/api/changes") {
       return portalApi(request, env, url);
     }
     // A paired Radio's Channel list, and joining by reference (#207, RFC 0004).
     if (url.pathname === "/radio/channels") return radioChannels(request, env, url);
     if (BY_REFERENCE.test(url.pathname)) return joinByReference(request, env, url);
-    // TEMPORARY(#206): a stand-in paired Radio, for local checks only (src/paired.ts).
-    if (url.pathname.startsWith("/admin/radios/")) return standInAdmin(request, env, url, changed);
 
     // The name URL, for unpaired Radios and talk.html during the move (RFC 0004).
     const m = PATH_RE.exec(url.pathname);

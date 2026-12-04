@@ -554,6 +554,30 @@ const loggedByName = await logHas(`joined by name: name="Pop" channel=${lounge.n
 if (loggedByName !== null) check(loggedByName, "the Worker logs joined by name for the join by name");
 await fetch(`${BASE}/admin/radios/${me.key}?token=${encodeURIComponent(TOKEN ?? "")}`, { method: "DELETE" });
 for (const r of [kitchenR1, byName]) await r.close();
+// The Admin's changes to a paired Radio and a Channel's Members (#280). TEMPORARY(#206):
+// no Radio can pair until pairing lands, so the routes answer, with nothing to change.
+// Then a scripted Radio pairs here and is changed, renamed and removed end to end.
+console.log("\nPaired Radios and a Channel's Members (#280)");
+const radiosApi = (path, method = "GET", body) =>
+  fetch(`${BASE}/admin/radios${path}?token=${encodeURIComponent(TOKEN)}`, {
+    method,
+    ...(body !== undefined && { body: JSON.stringify(body), headers: { "Content-Type": "application/json" } }),
+  });
+const radios = await radiosApi("").then((r) => r.json());
+check(Array.isArray(radios.list), `GET /admin/radios lists the paired Radios (${radios.list?.length})`);
+const someChannel = (await adminApi("").then((r) => r.json())).list.find((c) => !c.archived);
+const members = await adminApi(`/${someChannel.ref}/members`).then((r) => r.json());
+check(Array.isArray(members.list), `GET /admin/channels/<ref>/members lists its Members (${members.list?.length})`);
+const before280 = (await changes("&limit=500").then((r) => r.json())).list.length;
+const nobody = "f".repeat(32);
+const refused280 = [
+  (await radiosApi(`/${nobody}`, "PATCH", { name: "Nobody" })).status,
+  (await radiosApi(`/${nobody}`, "DELETE")).status,
+  (await adminApi(`/${someChannel.ref}/members/${nobody}`, "PUT")).status,
+];
+check(refused280.every((s) => s === 404), `changing, removing or adding a Radio that isn't paired is 404 (${refused280.join(", ")})`);
+check((await changes("&limit=500").then((r) => r.json())).list.length === before280, "and writes nothing in the record of changes");
+check((await fetch(`${BASE}/portal/api/radios`)).status === 401, "GET /portal/api/radios without an Access token is 401");
 
 console.log(`\nA Member that goes silent (no pings, no close; dropped after ${STALE_MS / 1000} s)`);
 check(ghostOpened && ghostJoined?.you === 2, "Ghost joins as 2, after Watcher");
