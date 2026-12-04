@@ -13,7 +13,7 @@ The Rabbit R1 hardware, flashed with LineageOS and running our app. One kind of 
 _Avoid_: rabbit, handset
 
 **Channel**:
-A group of Radios that hear each other. Each Channel has its own opaque reference; its **Channel name**, such as `kitchen`, is only a label, so two people's Channels may share a name and still be different Channels. Its Account tells the Channel service which Channel a name means. An Admin archives a Channel before it can be deleted; an archived Channel leaves every Radio but keeps its Transcripts.
+A group of Radios that hear each other. Each Channel has its own opaque reference; its **Channel name**, such as `kitchen`, is only a label, so two people's Channels may share a name and still be different Channels. Its Account tells the Channel service which Channel a name means. An Owner or Admin archives a Channel before it can be deleted; an archived Channel leaves every Radio but keeps its Transcripts.
 _Avoid_: room, group, chat
 
 **Channel name**:
@@ -21,7 +21,7 @@ The label people see and type for a Channel, such as `kitchen`. Unique within it
 _Avoid_: channel id, slug
 
 **Member**:
-A Radio linked to a Channel. It stays a Member while it is off the Channel. One person's browser and R1 are two Members.
+A Radio linked to a Channel. It stays a Member while it is off the Channel. One Person's browser and R1 are two Members.
 _Avoid_: participant, peer, user
 
 **On the Channel**:
@@ -56,27 +56,49 @@ _Avoid_: caption, subtitles, voice-to-text
 A Channel mode in which no Turn is transcribed or kept. Its opposite is Transcribe, the default.
 _Avoid_: incognito, off the record, mute
 
+## People
+
+**Account**:
+A group of people, such as a family, a team or friends. It owns Channels and Radios, has a region its new Channels are made in, and every Radio acts for exactly one Account.
+_Avoid_: tenant, organisation, household, workspace
+
+**Person**:
+Someone who signs in. A Person can be in several Accounts, with a role or none in each. A Person is not a Member: a Member is a Radio on a Channel, and one Person's Radios are several Members.
+_Avoid_: user, member, login, account holder, profile
+
+**Owner**:
+A Person's role in an Account that lets them do everything in it, including making Owners and Admins, choosing its region and deleting it. Every Account has at least one Owner.
+_Avoid_: superuser, operator, account holder
+
+**Admin**:
+A Person's role in an Account that lets them manage its Channels, its Radios and the Persons with no role. A Person with no role just uses their Channels.
+_Avoid_: user, superuser, operator
+
+**Steward**:
+Someone who runs the service for every Account: approves Applications, sees each Account's usage and quota, and can suspend an Account. A Steward belongs to no Account through that role and never sees any Account's Channels or Transcripts.
+_Avoid_: superuser, moderator, admin, operator
+
+**Invite**:
+A one-use link, lasting 7 days, that brings a Person into an Account with a role and, for a Person with no role, their Channels.
+_Avoid_: invitation code, Pairing code, invite code
+
+**Application**:
+A request to join the beta, reviewed by a Steward.
+_Avoid_: signup, waitlist entry, registration
+
 ## Building
 
 **Portal**:
-The website, at `/portal` on the site, where an Admin manages Channels and which Radios are their Members, and adds new Radios.
+The website, at `/portal` on the site, where a Person sees their Accounts and Channels, an Owner or Admin manages an Account's Channels, Radios and Persons, and a Steward reviews Applications.
 _Avoid_: admin, dashboard, console
 
-**Account**:
-What owns Channels and Radios. Channel names are unique within an Account, and every Radio and browser acts for one. There is one Account for now; later each person or household has their own.
-_Avoid_: tenant, organisation, household, workspace
-
 **Pairing code**:
-The short code a Radio that hasn't been added shows, as six characters and as a QR code, so an Admin can add it in the Portal. It proves the Radio's own key and lasts ten minutes.
+The short code a Radio that hasn't been added shows, as six characters and as a QR code, so an Owner or Admin can add it in the Portal. It proves the Radio's own key and lasts ten minutes.
 _Avoid_: activation code, PIN, invite
 
 **Radio key**:
 The key pair a Radio makes for itself and signs its requests with. The private half never leaves the Radio; the Channel service knows the Radio by the public half. A removed Radio makes a new one.
 _Avoid_: device key, credential, identity
-
-**Admin**:
-A person who signs in to the Portal and manages an Account. For now a few named people manage the one Account.
-_Avoid_: user, operator, superuser
 
 **RFC**:
 A numbered proposal to change Overline's wire, in `docs/rfcs/`. Both people accept it before it goes into the spec.
