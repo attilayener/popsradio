@@ -6,6 +6,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { portalApi } from "../src/admin.ts";
 
+// Workers' own, for the test token; node has none.
+crypto.subtle.timingSafeEqual ??= (a, b) => Buffer.from(a).equals(Buffer.from(b));
+
 const TEAM = "team.cloudflareaccess.com";
 const AUD = "aud-of-the-portal-app";
 
@@ -101,4 +104,22 @@ test("GET /portal/api/changes without a good Access token is 401", async () => {
 test("anything but GET on /portal/api/changes is 405", async () => {
   const { env } = envWith();
   assert.equal((await call(env, "/portal/api/changes", { method: "POST", body: {}, email: "chris@example.com" })).status, 405);
+});
+
+test("a Steward gets in as any Person does, and is recorded by their email (#330)", async () => {
+  const { env, calls } = envWith();
+  env.STEWARDS = "chris@example.com";
+  assert.equal((await call(env, "/portal/api/channels", { method: "POST", body: { name: "kitchen" }, email: "chris@example.com" })).status, 201);
+  assert.deepEqual(calls, [["create", "kitchen", "chris@example.com"]]);
+});
+
+test("a refused change writes nothing: no Access token, a bad one, or only the test token (#330)", async () => {
+  const { env, calls } = envWith();
+  env.TEST_TOKEN = "the-test-token";
+  const url = "https://popsradio.chrisbarlow.nz/portal/api/channels";
+  const post = (u, headers = {}) => portalApi(new Request(u, { method: "POST", headers, body: JSON.stringify({ name: "kitchen" }) }), env, new URL(u));
+  assert.equal((await post(url)).status, 401);
+  assert.equal((await post(url, { "Cf-Access-Jwt-Assertion": "not.a.token" })).status, 401);
+  assert.equal((await post(`${url}?token=the-test-token`)).status, 401);
+  assert.deepEqual(calls, []);
 });

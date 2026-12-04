@@ -5,7 +5,7 @@
 import { admin, portalApi } from "./admin";
 import { account, CHANNEL_RE, validName } from "./params";
 import { agree, NO_VERSION } from "./subprotocol";
-import { tokenOk } from "./token";
+import { identify } from "./identity";
 import { transcribe, transcripts } from "./transcribe";
 
 export { Channel } from "./channel";
@@ -26,7 +26,7 @@ export default {
     const m = PATH_RE.exec(url.pathname);
     if (!m) return new Response("Not found\n", { status: 404 });
 
-    if (!(await tokenOk(url.searchParams.get("token"), env))) return new Response("Unauthorised\n", { status: 401 });
+    if ((await identify(request, env)).kind !== "radio") return new Response("Unauthorised\n", { status: 401 });
     const channel = m[1];
     const name = url.searchParams.get("name") ?? "";
     if (!CHANNEL_RE.test(channel) || !validName(name)) return new Response("Bad channel or name\n", { status: 400 });

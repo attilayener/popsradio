@@ -101,22 +101,25 @@ async function teamKeys(issuer: string, fresh: boolean): Promise<JsonWebKey[]> {
   return keys;
 }
 
-/** The Admin (email, or service:<client id>) if the request came through Access for the Portal app, else null. */
-export async function accessAdmin(request: Request, env: Env): Promise<string | null> {
+/**
+ * Who a Cf-Access-Jwt-Assertion token names (their email, or service:<client id>) if it
+ * is a good Access token for the Portal app, else null. Only the identity seam
+ * (src/identity.ts) asks: it reads the header.
+ */
+export async function accessWho(jwt: string, env: Env): Promise<string | null> {
   const { ACCESS_AUD: aud = "", ACCESS_TEAM_DOMAIN: team = "" } = env;
   const issuer = team ? `https://${team}` : "";
-  const jwt = request.headers.get("Cf-Access-Jwt-Assertion");
   const now = Math.floor(Date.now() / 1000);
   try {
-    let got = await verifyAccess(jwt, { aud, issuer, keys: issuer && jwt ? await teamKeys(issuer, false) : [], now });
+    let got = await verifyAccess(jwt, { aud, issuer, keys: issuer ? await teamKeys(issuer, false) : [], now });
     if (got === "unknown key") got = await verifyAccess(jwt, { aud, issuer, keys: await teamKeys(issuer, true), now });
     if (typeof got === "string") {
-      console.log(`portal api refused: ${got}`);
+      console.log(`access token refused: ${got}`);
       return null;
     }
     return got.admin;
   } catch (e) {
-    console.log(`portal api refused: ${e}`);
+    console.log(`access token refused: ${e}`);
     return null;
   }
 }

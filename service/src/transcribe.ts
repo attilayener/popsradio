@@ -28,7 +28,7 @@
 // wrangler.jsonc or on the deployed service.
 
 import { account, transcriptTarget, transcriptsQuery } from "./params";
-import { tokenOk } from "./token";
+import { identify } from "./identity";
 import { MODEL, turnWords } from "./words";
 
 // The longest Turn: 60 s from the grant (the service's limit), up to 1 s of Pre-roll
@@ -58,7 +58,7 @@ function json(body: object, status: number, request: Request): Response {
 export async function transcribe(request: Request, env: Env, url: URL): Promise<Response> {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request) });
   if (request.method !== "POST") return json({ error: "POST a WAV" }, 405, request);
-  if (!(await tokenOk(url.searchParams.get("token"), env))) return json({ error: "Unauthorised" }, 401, request);
+  if ((await identify(request, env)).kind !== "radio") return json({ error: "Unauthorised" }, 401, request);
 
   const target = transcriptTarget(url.searchParams);
   if (target === "bad") return json({ error: "Bad channel, who or spurt" }, 400, request);
@@ -96,7 +96,7 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
 export async function transcripts(request: Request, env: Env, url: URL): Promise<Response> {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(request) });
   if (request.method !== "GET") return json({ error: "GET only" }, 405, request);
-  if (!(await tokenOk(url.searchParams.get("token"), env))) return json({ error: "Unauthorised" }, 401, request);
+  if ((await identify(request, env)).kind !== "radio") return json({ error: "Unauthorised" }, 401, request);
   const query = transcriptsQuery(url.searchParams);
   if (query === "bad") return json({ error: "Bad channel or before" }, 400, request);
   const found = await account(env).resolve(query.channel);

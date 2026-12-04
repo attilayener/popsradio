@@ -36,7 +36,10 @@
   "vars": {
     "STALE_MS": "75000",
     "ACCESS_TEAM_DOMAIN": "cgbarlow.cloudflareaccess.com",
-    "ACCESS_AUD": "cb933427c5071849e27ab82c00de2318bc98b898791ebd8f1bca8dd0424dd665"
+    "ACCESS_AUD": "cb933427c5071849e27ab82c00de2318bc98b898791ebd8f1bca8dd0424dd665",
+    // The Stewards (#330, src/identity.ts): emails, or service:<client id> for an
+    // Access service token, separated by commas or spaces. Empty by default; set by hand.
+    "STEWARDS": ""
   },
   // Free-plan Durable Objects must be SQLite-backed.
   "migrations": [

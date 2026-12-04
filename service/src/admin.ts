@@ -2,8 +2,8 @@
 // Pop's Radio's own, not Overline. Every answer is JSON.
 //
 // The Portal reaches it at popsradio.chrisbarlow.nz/portal/api/channels, behind
-// Cloudflare Access, and the service checks Access's token on every request (#204,
-// src/access.ts). The paths below are relative to that, or to /admin/channels.
+// Cloudflare Access, and the service checks Access's token on every request (#204),
+// through the identity seam (src/identity.ts): a Person or a Steward gets in. The paths below are relative to that, or to /admin/channels.
 //
 //   GET    /admin/channels              {"list": [Channel, …]} in order, archived ones included
 //   POST   /admin/channels              {"name"} → 201 Channel, last in the order; 409 if the name is taken
@@ -31,8 +31,7 @@
 
 import type { Change } from "./account.ts";
 import { account, CHANNEL_RE } from "./params.ts";
-import { tokenOk } from "./token.ts";
-import { accessAdmin } from "./access.ts";
+import { hasTestToken, identify } from "./identity.ts";
 
 const json = (body: object | null, status = 200) =>
   new Response(body === null ? null : JSON.stringify(body), { status, headers: body === null ? {} : { "Content-Type": "application/json" } });
@@ -67,15 +66,16 @@ const goodName = (n: unknown): n is string => typeof n === "string" && CHANNEL_R
 /** /admin/channels and /admin/changes: the local-only way in, behind ADMIN_PLACEHOLDER and the test token. */
 export async function admin(request: Request, env: Env, url: URL): Promise<Response> {
   const on = (env as Env & { ADMIN_PLACEHOLDER?: string }).ADMIN_PLACEHOLDER === "on";
-  if (!on || !(await tokenOk(url.searchParams.get("token"), env))) return new Response("Not found\n", { status: 404 });
+  if (!on || !hasTestToken(await identify(request, env))) return new Response("Not found\n", { status: 404 });
   if (url.pathname === "/admin/changes") return changes(request, env, url);
   return channels(request, env, url.pathname.replace(/^\/admin\/channels/, ""), "local");
 }
 
 /** /portal/api/channels and /portal/api/changes: the Portal's way in, for Admins that Access let through. */
 export async function portalApi(request: Request, env: Env, url: URL): Promise<Response> {
-  const by = await accessAdmin(request, env);
-  if (!by) return json({ error: "Sign in through the Portal" }, 401);
+  const who = await identify(request, env);
+  if (who.kind !== "person" && who.kind !== "steward") return json({ error: "Sign in through the Portal" }, 401);
+  const by = who.who;
   if (url.pathname === "/portal/api/changes") return changes(request, env, url);
   return channels(request, env, url.pathname.replace(/^\/portal\/api\/channels/, ""), by);
 }
