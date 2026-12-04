@@ -1,6 +1,10 @@
-// The Radio-facing pairing (RFC 0003): POST /radio/pair, and `pairing(env)`, the Account's
-// check of a request signed with a Radio's key, which the identity seam asks
-// (src/identity.ts). No route reads a signature: they ask the seam, and the seam asks this.
+// The Radio-facing pairing (RFC 0003): POST /radio/pair, and `pairing(env)`, the check of
+// a request signed with a Radio's key, which the identity seam asks (src/identity.ts). No
+// route reads a signature: they ask the seam, and the seam asks this.
+//
+// Per Account (#334): the directory says which Account a key is in, and that Account's own
+// register knows the Radio. A key in no Account is `not paired` (403), whether it is
+// waiting for an Admin in the directory or unknown.
 //
 // Every answer on /radio/ is JSON, errors as {"error": "..."}, and carries Date, which a
 // Radio sets its clock by (RFC 0003, "Clocks"). talk.html pairs from the site, so these
@@ -8,7 +12,7 @@
 
 import { identify, type RadioCheck } from "./identity.ts";
 import { checkSigned } from "./signed.ts";
-import { account } from "./params.ts";
+import { directory, registerOf } from "./which-account.ts";
 import { allowedOrigin } from "./transcribe.ts";
 import type { PairedRadio } from "./radios.ts";
 
@@ -32,24 +36,27 @@ const json = (request: Request, body: object, status = 200, more: Record<string,
   });
 
 /**
- * The Account's check of a signed request, all five of RFC 0003's steps: the parameters,
- * the signature, the clock, the key (403 `not paired`, 410 `removed`), the nonce. For
- * #207's routes, through the identity seam. A paired Radio comes back as #207's PairedRadio.
+ * The check of a signed request, all five of RFC 0003's steps: the parameters, the
+ * signature, the clock, the key (403 `not paired` in no Account; then its Account's own:
+ * 403 `not paired` or 410 `removed`), the nonce. For every route, through the identity
+ * seam. A paired Radio comes back as #207's PairedRadio.
  */
 export function pairing(env: Env): RadioCheck & { verify(request: Request, url: URL, body: Uint8Array | null): Promise<{ radio: PairedRadio } | { status: number; error: string }> } {
   return {
     async verify(request, _url, body) {
       const signed = await checkSigned(request, body);
       if ("status" in signed) return signed;
-      return account(env).admit(signed.key, signed.nonce);
+      const account = await directory(env).accountOfKey(signed.key);
+      if (account === null) return { status: 403, error: "not paired" };
+      return registerOf(env, account).admit(signed.key, signed.nonce);
     },
   };
 }
 
 /**
  * For POST /radio/pair only: steps 1 to 3, the parameters, the signature and the clock.
- * Steps 4 and 5 are the registration's own (`Account.pair`), which takes an unknown key
- * where every other route refuses it.
+ * Steps 4 and 5 are the registration's own (`Directory.pair`, or `Account.pair` for a key
+ * in an Account), which takes an unknown key where every other route refuses it.
  */
 const registering: RadioCheck = {
   async verify(request, _url, body) {
@@ -84,7 +91,10 @@ export async function radioPair(request: Request, env: Env): Promise<Response> {
     return json(request, { error: "model is 1 to 32 characters" }, 400);
   }
 
-  const answer = await account(env).pair(who.key, nonce, model, await ipHash(request));
+  // A key in an Account is that Account's to answer; any other waits in the directory.
+  const ip = await ipHash(request);
+  const here = await directory(env).pair(who.key, nonce, model, ip);
+  const answer = "account" in here ? await registerOf(env, here.account).pair(who.key, nonce, model, ip) : here;
   const retry: Record<string, string> = "retryAfter" in answer && answer.retryAfter ? { "Retry-After": String(Math.max(1, answer.retryAfter)) } : {};
   return json(request, answer.body, answer.status, retry);
 }

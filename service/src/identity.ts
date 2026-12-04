@@ -9,7 +9,8 @@
 //      Person, by their email (or `service:<client id>` for an Access service token);
 //      a Steward if that is on the STEWARDS list.
 //   2. a `sig` query parameter: a request signed with a Radio's key (RFC 0003), which
-//      the Account's pairing checks. A Radio, by its key.
+//      the pairing checks (src/radio.ts): the directory says which Account has the key,
+//      and that Account's register knows the Radio (#206, #334). A Radio, by its key.
 //   3. a `token` query parameter. TEMPORARY(hack day): the shared test token
 //      (src/token.ts). A Radio with no key of its own.
 //
@@ -24,6 +25,7 @@
 
 import { accessPerson } from "./access.ts";
 import { tokenOk } from "./token.ts";
+import { pairing } from "./radio.ts";
 
 /** What the Account's pairing knows of a Radio. #207's PairedRadio (src/paired.ts) is one. */
 export interface KnownRadio {
@@ -54,20 +56,9 @@ export type Identity =
 export interface IdentifyOpts {
   /** The request's body, for a signed request: its signature covers it. */
   body?: Uint8Array | null;
-  /** The Account's pairing, which checks Radio keys. */
+  /** The pairing, which checks Radio keys. `pairing(env)` (src/radio.ts) unless given. */
   pairing?: RadioCheck;
 }
-
-/**
- * TEMPORARY(#206, #207): main has no pairing yet, so no Radio key is known and every
- * signed request is nobody, 403 `not paired`. When #207 lands, `identify` gets its
- * `pairing(env)` here in place of this.
- */
-const NO_PAIRING: RadioCheck = {
-  async verify() {
-    return { status: 403, error: "not paired" };
-  },
-};
 
 /** Who is asking: a Person, a Steward, a Radio, or nobody. */
 export async function identify(request: Request, env: Env, opts: IdentifyOpts = {}): Promise<Identity> {
@@ -78,7 +69,7 @@ export async function identify(request: Request, env: Env, opts: IdentifyOpts = 
   const url = new URL(request.url);
   let refused: { status: number; error: string } | undefined;
   if (url.searchParams.has("sig")) {
-    const got = await (opts.pairing ?? NO_PAIRING).verify(request, url, opts.body ?? null);
+    const got = await (opts.pairing ?? pairing(env)).verify(request, url, opts.body ?? null);
     if ("radio" in got) return { kind: "radio", key: got.radio.key, radio: got.radio };
     console.log(`radio signature refused: ${got.status} ${got.error}`);
     refused = { status: got.status, error: got.error };

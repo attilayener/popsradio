@@ -18,7 +18,7 @@
 //   and loud room noise peaked at -15 dBFS. The risk accepted: noise louder than
 //   that, for longer, gets the plain answer, stock phrase and all (#172's case).
 
-import { measure, readWav, type Level } from "./turn-level";
+import { measure, readWav, type Level } from "./turn-level.ts";
 
 export const MODEL = "@cf/openai/whisper-large-v3-turbo";
 /** Not sent to the model: less speech by level than this (s), or a lower peak (dBFS). */

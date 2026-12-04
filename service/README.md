@@ -15,9 +15,9 @@ The shared test token isn't in the repo. Ask Chris for it.
 | `src/turn-level.ts` | Reads a Turn's WAV and measures its length, peak and RMS level, and roughly how much of it is speech (#169). `words.ts` uses it, and `test/turn-level.mjs` hands it to the laptop tools |
 | `src/params.ts` | The rules for a Channel's name and a Member's name, `/transcribe`'s `channel`, `who` and `spurt`, and `/transcripts`' `channel` and `before`. Also `account()`, the one Account's Durable Object |
 | `src/account.ts` | The Account's register of Channels: each one's reference, Channel name, order and archived flag, and the Durable Object that holds it. See [The Account's Channels](#the-accounts-channels-203) |
-| `src/admin.ts` | The admin API for the register: list, create, rename, reorder, archive and delete. Deployed only behind Cloudflare Access, at `/portal/api/channels` |
-| `src/radios.ts` | The Account's Radios (#206): each one's public key, its Pairing code while it waits, and its name and Channels once an Admin adds it. Also the nonces and the limits. See [Pairing a Radio](#pairing-a-radio-206) |
-| `src/radio.ts` | `POST /radio/pair`, the Radio-facing route ([RFC 0003](../docs/rfcs/0003-radio-keys-and-pairing.md)), and `pairing(env)`, the Account's check of a signed request that the identity seam asks |
+| `src/admin.ts` | The admin API for an Account: its Channels (list, create, rename, reorder, archive and delete), its record of changes, its Persons' roles and its Radios, each route with its role rule, and the Accounts a Person is in. Deployed only behind Cloudflare Access, under `/portal/api` |
+| `src/radios.ts` | A store of Radios (#206): each one's public key, its Pairing code while it waits, and its name and Channels once an Admin adds it. Also the nonces and the limits. Keys waiting for an Admin are in the directory's; paired Radios in their Account's. See [Pairing a Radio](#pairing-a-radio-206) |
+| `src/radio.ts` | `POST /radio/pair`, the Radio-facing route ([RFC 0003](../docs/rfcs/0003-radio-keys-and-pairing.md)), and `pairing(env)`, the check of a signed request that the identity seam asks: the directory says which Account has the key, and that Account's register knows the Radio |
 | `src/signed.ts` | The checks on a Radio's signed request that need no state: the four parameters, the Ed25519 signature over the signed text, and the clock. Only the pairing calls it |
 | `src/identity.ts` | The identity seam (#330): turns any request into a Person, a Steward, a Radio or nobody. Every route asks it; nothing else reads a token or signature. See [Who is asking](#who-is-asking-330) |
 | `src/access.ts` | The check on Cloudflare Access's token, which the identity seam uses (#204) |
@@ -39,7 +39,7 @@ The shared test token isn't in the repo. Ask Chris for it.
 | `test/turn-level.mjs` | `src/turn-level.ts` for the laptop tools and tests |
 | `test/no-speech.test.mjs` | POSTs every Turn in `test/fixtures/turns/` to `/transcribe`, with the model's saved answers standing in for Workers AI: noise gives no Transcript, speech does (#164) |
 | `test/turn-fixtures.mjs` | Makes the synthetic noise Turns, and with `--tts` the spoken ones (needs ffmpeg) |
-| `test/*.test.mjs` | Unit tests for the test Radio and the laptop tools, and `private.test.mjs` and `transcripts.test.mjs`, which run the Channel's Durable Object against a fake of its state (`fake-channel.mjs`) to check the mode and the kept Transcripts survive a fresh instance; and `access.test.mjs` and `admin.test.mjs`, for the Access check and which Admin a change through the Portal is recorded as (`npm run test:unit`) |
+| `test/*.test.mjs` | Unit tests for the test Radio and the laptop tools, and `private.test.mjs` and `transcripts.test.mjs`, which run the Channel's Durable Object against a fake of its state (`fake-channel.mjs`) to check the mode and the kept Transcripts survive a fresh instance; and `access.test.mjs` and `admin.test.mjs`, for the Access check and which Admin a change through the Portal is recorded as; `which-account.test.mjs`, `roles.test.mjs` and `pairing-accounts.test.mjs`, for Accounts, roles and pairing a Radio in an Account (`npm run test:unit`) |
 
 
 ## Setup (task 5, done 29 November 2026)
@@ -149,9 +149,44 @@ What we learned on the first deploy:
   ```
   Check the line has an address before adding it. A command that comes back empty leaves a broken line behind.
 
+## Accounts and the directory (#334)
+
+Each Account has its own register, as spec #327 and ADR 0002 set out: one `Account` Durable Object, keyed by the Account's id, holding its Channels, its record of changes, its region and its Persons with their roles. A small service-wide **directory**, one `Directory` object (`src/directory.ts`), sits outside every Account: it says which Accounts a Person (by email, or `service:<client id>` for an Access service token) is in and with what role, and which Account a Radio key is in. It never holds Channels, Transcripts or a Radio's details. Invites, Stewards and Applications join it with their tickets; the Stewards stay the `STEWARDS` var for now.
+
+Every route asks the identity seam who is asking, then `accountOf` in `src/which-account.ts` which Account that is, and uses only that Account's register:
+
+- a **Person** or **Steward**: the Account the request names in its `Pops-Account` header, if the directory has them in it; with none named, the one Account they're in. In none, or not in the one named: **404 `No such Account`**, and nothing is read or written. In several with none named: **400** (see Roles below)
+- a **Radio** by its key: the Account the directory has its key in; in none, 404. No key is in it until pairing (#206) writes it there
+- `TEMPORARY(hack day):` the **test token**: the first Account. So `/admin/*`, joining by name, `/transcribe` and `/transcripts` with the token work as before
+
+**Today's Account is the first Account.** Its id is the id of the object today's one Account has always had (`idFromName("account")`), so nothing is copied or moved: its Channels, their objects with their Transcripts, and its record of changes stay where they are. The first time the directory is asked anything after a deploy, it has that register move in, once only: `family`, `test` and `puck-test` if they aren't there yet (only the first Account gets them: they name today's objects), region `oc`, and its Owners from the `FIRST_ACCOUNT_OWNERS` var (Chris and Richard), with one `moved in` entry by `system` in its record of changes. A restart writes nothing more. An Owner added to `FIRST_ACCOUNT_OWNERS` later is added once, with one `added` entry; one removed from it later stays in the Account.
+
+**Scripts' Access service tokens** need to be in the Account too. Their client IDs stay out of the repo, so they go in an optional secret, `FIRST_ACCOUNT_SCRIPTS`, as `service:<client id>`s separated by spaces: `npx wrangler secret put FIRST_ACCOUNT_SCRIPTS`. Without it, a script's request is 404 `No such Account`. Set it any time: the next start adds each one once.
+
+`test/which-account.test.mjs` runs the real Worker, directory and registers (on Node's SQLite) with Access tokens signed in the test: today's Account, built as the deployed service stores it, is reachable the same way before and after the move, and two Accounts' Persons and Radio keys reach only their own.
+
+### Roles (#337)
+
+Each Person has a role in each Account they're in, kept in the Account's own register (the truth; the directory indexes it): **Owner**, **Admin**, or none (a plain Person). Every Portal route checks it, deny by default: a route with no role rule is refused to everyone, **403**, as is a role its rule doesn't name, and nothing is written.
+
+| Route (under `/portal/api`) | Owner | Admin | Plain Person |
+|---|---|---|---|
+| `GET /accounts` | yes | yes | yes |
+| Every `/channels` route, `GET /changes`, `GET /people` | yes | yes | 403 |
+| `PATCH /people/<who>` `{"role": "owner"\|"admin"\|"none"}` | yes | 403 | 403 |
+| `DELETE /people/<who>`: leaving, your own only for now (removing someone else is #339) | yes | yes | yes |
+
+- **`GET /portal/api/accounts`** answers `{"who", "list": [{"account", "name", "role"}, …]}`: every Account the Person is in, oldest first, with their role in each. `name` is null until naming an Account arrives with its Invite. It acts in no Account, so a Person in none gets an empty list.
+- **Every other route acts in one Account**: the one named in the **`Pops-Account`** header (its `account` id from the list), or, with none named, the one Account the Person is in. In several and naming none: **400**. Naming one they aren't in, or one that doesn't exist: **404 `No such Account`**, the same as an Account that isn't there.
+- **`PATCH /people/<who>`**: `<who>` is the Person's email (or `service:<client id>`), URL-encoded. 200 `{"who", "role"}`; 404 if they aren't in the Account; 400 for a bad role. The same role again changes nothing and writes nothing.
+- **An Account always has an Owner.** Making the last Owner an Admin or plain, or the last Owner leaving, is **409**, and writes nothing.
+- A role change writes one `role changed` entry (`name` is the Person, `from` their role before, `role` after); leaving writes one `left` entry, by the Person. The register changes first and the directory's index after, so a retry after a failed index puts it right.
+
+`test/roles.test.mjs` runs every route as each role, makes and removes Admins and Owners, refuses the last Owner, and lists and names a Person's two Accounts.
+
 ## The Account's Channels (#203)
 
-The service keeps a register of the one Account's Channels, as spec #200 and [ADR 0001](../docs/adr/0001-channel-identity-is-a-reference.md) set out. It is one Durable Object, `Account`, with a SQLite table. Each Channel has:
+The service keeps a register of each Account's Channels, as spec #200 and [ADR 0001](../docs/adr/0001-channel-identity-is-a-reference.md) set out. Each Channel has:
 
 - an opaque reference, 32 hex digits, which never changes
 - a Channel name, unique within the Account, archived Channels' names included
@@ -160,7 +195,7 @@ The service keeps a register of the one Account's Channels, as spec #200 and [AD
 
 **Joining by name.** `/channel/<name>/ws` looks the name up in the register. An unknown name is **400 `No such Channel`**, and an archived one is **400 `The Channel is archived`**. The spec already answers 400 for a bad channel, so this needs no wire change. The register checks the name after the token, name, WebSocket and subprotocol checks, so those answers are as before. `/transcribe` and `/transcripts` look the name up the same way, and answer 400 with the same errors. A Radio can no longer make a Channel by naming it: an Admin creates it.
 
-**`family` and `test` moved in.** The register adds them the first time it starts, in that order, mapped to the Durable Objects they always had (made from their names). So their kept Transcripts stay, and Radios join them as before. A Channel created later is held in an object made from its reference, so renaming it moves nothing.
+**`family`, `test` and `puck-test` moved in**, into the first Account only (see above), mapped to the Durable Objects they always had (made from their names). So their kept Transcripts stay, and Radios join them as before. A Channel created later is held in an object made from its reference, so renaming it moves nothing.
 
 **The admin API** is Pop's Radio's own, not Overline. Every answer is JSON:
 
@@ -184,7 +219,7 @@ A Channel is `{"ref", "name", "position", "archived"}`. A name follows the join 
 Every route asks one function, `identify` in `src/identity.ts`, who sent the request, and gets exactly one of:
 
 - a **Person**: Access's token checked out; their email, or `service:<client id>` for a service token
-- a **Steward**: a Person on the `STEWARDS` list, a plain var in `wrangler.jsonc` of emails or `service:<client id>`s, separated by commas or spaces. Empty by default; set by hand
+- a **Steward**: a Person on the `STEWARDS` list, a plain var in `wrangler.jsonc` of emails or `service:<client id>`s, separated by commas or spaces. Chris and Richard, the first Stewards (#334)
 - a **Radio**: by its key, from a request signed as RFC 0003 says, checked by the Account's pairing. Main has no pairing yet (`TEMPORARY(#206, #207)`), so every signed request is nobody, 403 `not paired`. `TEMPORARY(hack day):` the shared test token is a Radio with no key of its own
 - **nobody**
 
@@ -203,13 +238,14 @@ curl -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret:
 | `GET /portal/api/changes?limit=N` | `{"list": [Change, …]}`, newest first. `limit` is 50 if left out, and 500 at most; one that isn't a whole number from 1 is 400. Behind the same Access check: 401 otherwise |
 | `GET /admin/changes?limit=N` | The same, under the local-only rule below |
 
-A Change is `{"at", "admin", "action", "ref", "name"}`, and sometimes `from` or `order`:
+A Change is `{"at", "admin", "action", "ref", "name"}`, and sometimes `from`, `order` or `role`:
 
 - `at`: when, as an ISO time (`2026-12-05T01:02:03.456Z`)
-- `admin`: who. The email from Access's token; `service:<client id>` for an Access service token, which has no email; or `local` for `/admin/channels`
-- `action`: `created`, `renamed`, `reordered`, `archived`, `brought back` or `deleted`; or for a Radio, `added Radio` or `removed Radio`
-- `ref` and `name`: the Channel (or the Radio), by its reference and its name after the change (on `deleted`, its name when it was deleted)
-- `from`: on `renamed` only, its name before
+- `admin`: who. The email from Access's token; `service:<client id>` for an Access service token, which has no email; `local` for `/admin/channels`; or `system` for what the service does itself (#334)
+- `action`: `created`, `renamed`, `reordered`, `archived`, `brought back` or `deleted`; for a Radio, `added Radio` or `removed Radio`; `role changed` or `left` (#337, see Roles); and, by `system`, `moved in` (once, when today's Account moved into its own register; `ref` and `name` null) or `added` (an Owner added from `FIRST_ACCOUNT_OWNERS` or `FIRST_ACCOUNT_SCRIPTS`; `name` is who)
+- `ref` and `name`: the Channel (or the Radio), by its reference and its name after the change (on `deleted`, its name when it was deleted). On `role changed` and `left`, `ref` is null and `name` is the Person
+- `from`: on `renamed`, its name before; on `role changed`, the Person's role before
+- `role`: on `role changed` only, the Person's role after
 - `order`: on `reordered` only, every Channel's name in the new order. A reorder is one entry about every Channel, so its `ref` and `name` are `null`
 
 **`/admin/channels` is for local checks.** It answers only when the `ADMIN_PLACEHOLDER` var is `on`, and then only with the test token as `?token=`. Otherwise it answers 404 for everything, as if it weren't there. `wrangler.jsonc` never sets the var, so a deploy has it off. Set it for `wrangler dev` only, with `--var ADMIN_PLACEHOLDER:on` (CI does) or a line in `.dev.vars`. Under `wrangler dev`, the request's host is the deployed domain, so the service can't use the host to tell this laptop from production.
@@ -237,7 +273,9 @@ Every answer on `/radio/` is JSON and carries `Date`, which the Radio sets its c
 
 **The limits.** At most 10 new keys an hour from one address; at most 100 keys waiting, after which a new key pushes out the one registered longest ago; at most one `/radio/pair` every 2 seconds per key. The address is kept only as a hash, and only for the hour. A waiting key is forgotten an hour after its last code ran out.
 
-**The Admin's side**, behind Cloudflare Access like the Channels (and under `/admin/radios` by the local-only rule):
+**Per Account (#334).** A new key is in no Account: it waits in the directory, with its code. An Admin adds it in the Account their Portal request is in (the `Pops-Account` header, or their one Account), and the directory then has the key in that Account, which keeps the Radio's name and Channels. From then on the key reaches that Account only: a signed request is checked against the directory first (a key in no Account, waiting or unknown, is 403 `not paired`), then against its Account's register (410 `removed`, 401 `replayed`). Its Channel names are that Account's, so another Account's Channel is to it as a Channel in no Account. Radios paired in today's Account before the directory existed are put in it when it moves in.
+
+**The Admin's side**, behind Cloudflare Access like the Channels (and under `/admin/radios` by the local-only rule), for an Owner or an Admin:
 
 | Request | Does |
 |---|---|
@@ -245,13 +283,13 @@ Every answer on `/radio/` is JSON and carries `Date`, which the Radio sets its c
 | `GET /portal/api/radios/code/<code>` | What a live code belongs to: `{"model", "name", "registered"}`. `name` is set for a paired Radio left with no Channels |
 | `POST /portal/api/radios` `{"code", "name", "channels": [ref, …]}` | 201 and the Radio. 404 for a wrong, expired or used code; 400 for a code with a character outside the alphabet, a bad name, or Channels that are empty, repeated, unknown or archived; 409 if another Radio has the name |
 | `DELETE /portal/api/radios/<ref>` | 204. The Radio's key is refused with 410 from then on, for good |
-| `POST /portal/api/radios/forget-waiting` | `{"forgot": n}`: forgets every key still waiting for an Admin |
+| `POST /portal/api/radios/forget-waiting` | `{"forgot": n}`: forgets every key still waiting for an Admin. Waiting keys are in no Account, so this is the directory's whole list |
 
 A Radio is `{"ref", "name", "model", "channels": [{"ref", "name"}, …], "addedBy", "addedAt"}`. A code may be typed in either case, with spaces or hyphens anywhere. Claiming a code ends it. Claiming the code of a paired Radio with no Channels updates that Radio rather than adding another.
 
 **Channels and Radios.** A Radio's Channels are references into the register. An archived Channel is off every Radio: it drops out of the Radio's list, and a Radio left with none waits for an Admin again. A deleted Channel is taken off every Radio for good.
 
-**For the tickets that build on this.** `pairing(env)` in `src/radio.ts` is the real check for #207's signed routes: all five of RFC 0003's steps, giving #207's PairedRadio (`{ref, key, name, channels}`) or the refusal (403 `not paired`, 410 `removed`, 401 `replayed`). The seam still uses its `TEMPORARY(#206, #207)` stand-in until #207 plugs this in. For #280's edits, `Account.radioStore()` is the RadioStore seam (`byRef`, `byName`, `save`, `paired`); saving a record as `removed` refuses its key with 410.
+**For the tickets that build on this.** `pairing(env)` in `src/radio.ts` is the real check for #207's signed routes: all five of RFC 0003's steps, giving #207's PairedRadio (`{ref, key, name, channels}`) or the refusal (403 `not paired`, 410 `removed`, 401 `replayed`). The seam uses it for every route, so a paired Radio can already join by name with its own key. `/transcribe` doesn't hand the seam its body yet, so a signed Turn is refused (#207). For #280's edits, `Account.radioStore()` is the RadioStore seam (`byRef`, `byName`, `save`, `paired`); saving a record as `removed` refuses its key with 410.
 
 **Not yet.** Nothing but `/radio/pair` is signed so far: the Radio's Channel list and joining by reference are #207. Removing a Radio doesn't close its connections yet, because connections aren't tied to a key until #207. The shared token still lets any Radio join by name. Changing a paired Radio's name or Channels afterwards is #280.
 

@@ -40,6 +40,8 @@ function envWith() {
     {},
     {
       get: (_, method) => (...args) => {
+        // Who is asking, and their role (#337): an Owner, and not one of the calls checked below.
+        if (method === "roleOf") return "owner";
         calls.push([method, ...args]);
         if (method === "changes") return [{ at: "2026-12-05T01:02:03.000Z", admin: "chris@example.com", action: "created", ref: "a".repeat(32), name: "kitchen" }];
         if (method === "reorder") return [];
@@ -47,7 +49,15 @@ function envWith() {
       },
     },
   );
-  const env = { ACCESS_AUD: AUD, ACCESS_TEAM_DOMAIN: TEAM, ACCOUNT: { idFromName: (n) => n, get: () => register } };
+  // The directory (#334): chris@example.com and the service token are in the Account "a1".
+  const members = ["chris@example.com", "service:abc123.access"];
+  const directory = { accountsOf: async (who) => (members.includes(who) ? [{ account: "a1", role: "owner" }] : []) };
+  const env = {
+    ACCESS_AUD: AUD,
+    ACCESS_TEAM_DOMAIN: TEAM,
+    ACCOUNT: { idFromString: (id) => id, get: (id) => (assert.equal(id, "a1"), register) },
+    DIRECTORY: { idFromName: (n) => n, get: () => directory },
+  };
   return { env, calls };
 }
 
@@ -121,5 +131,22 @@ test("a refused change writes nothing: no Access token, a bad one, or only the t
   assert.equal((await post(url)).status, 401);
   assert.equal((await post(url, { "Cf-Access-Jwt-Assertion": "not.a.token" })).status, 401);
   assert.equal((await post(`${url}?token=the-test-token`)).status, 401);
+  assert.deepEqual(calls, []);
+});
+
+test("a Person Access let in who is in no Account gets 404 on every route, and nothing is written (#334)", async () => {
+  const { env, calls } = envWith();
+  for (const [path, method, body] of [
+    ["/portal/api/channels", "GET"],
+    ["/portal/api/channels", "POST", { name: "kitchen" }],
+    [`/portal/api/channels/${"a".repeat(32)}`, "PATCH", { name: "pantry" }],
+    ["/portal/api/changes", "GET"],
+  ]) {
+    const r = await call(env, path, { method, body, email: "stranger@example.com" });
+    assert.equal(r.status, 404, `${method} ${path}`);
+    assert.deepEqual(await r.json(), { error: "No such Account" });
+  }
+  env.STEWARDS = "steward@example.com";
+  assert.equal((await call(env, "/portal/api/channels", { email: "steward@example.com" })).status, 404, "a Steward in no Account too");
   assert.deepEqual(calls, []);
 });

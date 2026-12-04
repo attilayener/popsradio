@@ -14,8 +14,8 @@
      /portal/api/channels, at this origin, behind the same sign-in.
      ?v=: bump when portal.css or the scripts change (GitHub Pages caches 10 min). -->
 <link rel="stylesheet" href="/site.css">
-<link rel="stylesheet" href="/portal/portal.css?v=206">
-<script type="module" src="/portal/page.js?v=206"></script>
+<link rel="stylesheet" href="/portal/portal.css?v=334-206">
+<script type="module" src="/portal/page.js?v=334-206"></script>
 </head>
 <body>
 <header class="top">
@@ -29,6 +29,19 @@
   <h1>Portal</h1>
   <p class="muted">Manage the Account's Channels and Radios.</p>
 
+  <!-- The Account switcher (#337): the Person's Accounts and their role in each. With
+       one Account, its name; with several, a choice. -->
+  <div id="account-bar" class="account-bar" hidden>
+    <label for="account" id="account-label">Account</label>
+    <select id="account" hidden></select>
+    <span id="account-only" class="account-name" hidden></span>
+    <span id="role" class="role"></span>
+  </div>
+
+  <p id="status" class="status" role="status" aria-live="polite" hidden></p>
+  <p id="no-role" class="note" hidden></p>
+
+  <div id="manage" hidden>
   <!-- The menu (#253): one part at a time, the chosen one kept in the URL's hash. -->
   <nav class="menu" aria-label="Portal">
     <div role="tablist" aria-label="Portal">
@@ -38,8 +51,6 @@
       <button type="button" role="tab" id="tab-changes" aria-controls="panel-changes" aria-selected="false" tabindex="-1">Recent changes</button>
     </div>
   </nav>
-
-  <p id="status" class="status" role="status" aria-live="polite" hidden></p>
 
   <section id="panel-channels" role="tabpanel" aria-labelledby="tab-channels" tabindex="0">
     <p class="muted">The Account's Channels, in order. Each one's link opens talk.html on that Channel; it grants nothing.</p>
@@ -98,11 +109,12 @@
   </section>
 
   <section id="panel-changes" role="tabpanel" aria-labelledby="tab-changes" tabindex="0" hidden>
-    <p class="muted">Who changed which Channel or Radio, and when, newest first.</p>
+    <p class="muted">Who changed the Account's Channels, Radios and roles, and when, newest first.</p>
     <ol id="changes" class="changes" aria-label="Recent changes"></ol>
     <p id="changes-note" class="muted" hidden></p>
     <button id="more-changes" class="btn small" type="button" hidden>Show more</button>
   </section>
+  </div>
 </main>
 
 <dialog id="confirm" aria-labelledby="confirm-text">

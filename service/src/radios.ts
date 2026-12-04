@@ -70,6 +70,18 @@ export interface CodeEntry {
   registered: string; // ISO time
 }
 
+/** A key waiting for an Admin, as the directory hands it to the Account an Admin adds it to (#334). */
+export interface Waiting {
+  ref: string;
+  key: string;
+  model: string | null;
+  code: string;
+  expires: number;
+  registered: number;
+  lastPair: number;
+  nonces: { nonce: string; at: number }[];
+}
+
 /** Why an Admin's claim or removal was refused. */
 export type Refused = "bad code" | "no code" | "bad name" | "taken" | "bad channels" | "unknown";
 
@@ -202,23 +214,22 @@ export class Radios {
   }
 
   /** What a live code belongs to, so the Portal can show it before the Admin names the Radio. */
-  peek(typed: string): CodeEntry | "bad code" | "no code" {
-    const row = this.byCode(typed);
+  peek(typed: string, pairedOnly = false): CodeEntry | "bad code" | "no code" {
+    const row = this.byCode(typed, pairedOnly);
     if (typeof row === "string") return row;
     return { model: row.model, name: row.name, registered: new Date(row.registered).toISOString() };
   }
 
   /**
    * An Admin adds the Radio a live code belongs to, with a name and Channels in order.
-   * A paired Radio with no Channels is updated rather than added again.
+   * A paired Radio with no Channels is updated rather than added again. `pairedOnly`: only
+   * such a Radio, as in an Account, where a key waits in the directory instead (#334).
    */
-  claim(typed: string, name: string, channels: string[], admin: string): RadioEntry | Refused {
-    const row = this.byCode(typed);
+  claim(typed: string, name: string, channels: string[], admin: string, pairedOnly = false): RadioEntry | Refused {
+    const row = this.byCode(typed, pairedOnly);
     if (typeof row === "string") return row;
-    if (!validName(name)) return "bad name";
-    if (this.sql.exec("SELECT 1 FROM radios WHERE name = ? AND state = ? AND ref != ?", name, PAIRED, row.ref).toArray().length) return "taken";
-    const live = new Set(this.sql.exec<{ ref: string }>("SELECT ref FROM channels WHERE archived = 0").toArray().map((c) => c.ref));
-    if (channels.length === 0 || new Set(channels).size !== channels.length || !channels.every((c) => live.has(c))) return "bad channels";
+    const unfit = this.checkClaim(name, channels, row.ref);
+    if (unfit !== null) return unfit;
     const now = this.now();
     this.sql.exec(
       "UPDATE radios SET state = ?, name = ?, channels = ?, code = NULL, expires = NULL, added_by = ?, added_at = ? WHERE ref = ?",
@@ -231,6 +242,75 @@ export class Radios {
     );
     this.record(admin, "added Radio", { ref: row.ref, name });
     return this.entry(this.byRef(row.ref)!);
+  }
+
+  /** Why a Radio (other than `ref`) can't be added with this name and these Channels, or null if it can. */
+  checkClaim(name: string, channels: string[], ref = ""): "bad name" | "taken" | "bad channels" | null {
+    if (!validName(name)) return "bad name";
+    if (this.sql.exec("SELECT 1 FROM radios WHERE name = ? AND state = ? AND ref != ?", name, PAIRED, ref).toArray().length) return "taken";
+    const live = new Set(this.sql.exec<{ ref: string }>("SELECT ref FROM channels WHERE archived = 0").toArray().map((c) => c.ref));
+    if (channels.length === 0 || new Set(channels).size !== channels.length || !channels.every((c) => live.has(c))) return "bad channels";
+    return null;
+  }
+
+  /**
+   * The waiting key a live code belongs to, taken out of this store with its nonces, for
+   * the Account an Admin adds it to (#334): the directory's side of a claim.
+   */
+  take(typed: string): Waiting | "bad code" | "no code" {
+    const row = this.byCode(typed);
+    if (typeof row === "string") return row;
+    const nonces = this.sql.exec<{ nonce: string; at: number }>("SELECT nonce, at FROM nonces WHERE key = ?", row.key).toArray().map((n) => ({ nonce: n.nonce, at: n.at }));
+    this.sql.exec("DELETE FROM nonces WHERE key = ?", row.key);
+    this.sql.exec("DELETE FROM radios WHERE ref = ?", row.ref);
+    return { ref: row.ref, key: row.key, model: row.model, code: row.code!, expires: row.expires!, registered: row.registered, lastPair: row.last_pair, nonces };
+  }
+
+  /** Puts back a waiting key that take() handed out, when the Account refused it after all. */
+  restore(w: Waiting): void {
+    this.sql.exec(
+      "INSERT OR IGNORE INTO radios (ref, key, model, state, code, expires, registered, last_pair) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      w.ref,
+      w.key,
+      w.model,
+      WAITING,
+      w.code,
+      w.expires,
+      w.registered,
+      w.lastPair,
+    );
+    for (const n of w.nonces) this.sql.exec("INSERT OR IGNORE INTO nonces (key, nonce, at) VALUES (?, ?, ?)", w.key, n.nonce, n.at);
+  }
+
+  /**
+   * An Admin adds a waiting key the directory handed over (take()), with a name and
+   * Channels in order: the Account's side of a claim. Its ref, model and seen nonces come with it.
+   */
+  adopt(w: Waiting, name: string, channels: string[], admin: string): RadioEntry | Refused {
+    const unfit = this.checkClaim(name, channels, w.ref);
+    if (unfit !== null) return unfit;
+    if (this.byKey(w.key) || this.byRef(w.ref)) return "no code"; // not a key this Account has seen
+    this.sql.exec(
+      "INSERT INTO radios (ref, key, model, name, channels, state, registered, last_pair, added_by, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      w.ref,
+      w.key,
+      w.model,
+      name,
+      JSON.stringify(channels),
+      PAIRED,
+      w.registered,
+      w.lastPair,
+      admin,
+      this.now(),
+    );
+    for (const n of w.nonces) this.sql.exec("INSERT OR IGNORE INTO nonces (key, nonce, at) VALUES (?, ?, ?)", w.key, n.nonce, n.at);
+    this.record(admin, "added Radio", { ref: w.ref, name });
+    return this.entry(this.byRef(w.ref)!);
+  }
+
+  /** The key of every Radio that isn't waiting: paired, or removed and refused. */
+  keys(): string[] {
+    return this.sql.exec<{ key: string }>("SELECT key FROM radios WHERE state != ?", WAITING).toArray().map((r) => r.key);
   }
 
   /** Every paired Radio, by name, with its Channels in order. */
@@ -280,10 +360,11 @@ export class Radios {
   }
 
   /** The Radio a live code belongs to. The code as typed: either case, spaces or hyphens anywhere. */
-  private byCode(typed: string): Row | "bad code" | "no code" {
+  private byCode(typed: string, pairedOnly = false): Row | "bad code" | "no code" {
     const code = typed.toUpperCase().replace(/[\s-]/g, "");
     if (!CODE_RE.test(code)) return "bad code";
-    const row = this.sql.exec<Row>("SELECT * FROM radios WHERE code = ? AND expires > ? AND state != ?", code, this.now(), REMOVED).toArray()[0];
+    const [a, b] = pairedOnly ? [PAIRED, PAIRED] : [WAITING, PAIRED];
+    const row = this.sql.exec<Row>("SELECT * FROM radios WHERE code = ? AND expires > ? AND state IN (?, ?)", code, this.now(), a, b).toArray()[0];
     return row ?? "no code";
   }
 
