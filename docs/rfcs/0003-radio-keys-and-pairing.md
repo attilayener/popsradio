@@ -1,6 +1,6 @@
 # RFC 0003: Radio keys and pairing
 
-Status: accepted
+Status: accepted; folded into the spec by #283
 Issue: #201
 Authors: Chris Barlow, Richard Fortune (drafted by Chris's agent)
 
