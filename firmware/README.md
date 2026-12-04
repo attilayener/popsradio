@@ -11,8 +11,11 @@ It speaks [Overline](../docs/protocol.md) through the plain C in [`core/`](../co
 ## Using it
 
 - **Hold the screen to talk,** anywhere between the two rows of buttons, or hold the BOOT button on the edge. Let go to listen.
-- **The buttons at the top** set the speaker's volume, and the ones at the bottom the microphone's gain. The puck keeps both across restarts. Touching a row never starts a Turn.
+- **The buttons at the top** set the speaker's volume, and the ones at the bottom the microphone's gain. Neither goes low enough to leave the puck silent or deaf. The puck keeps both across restarts. Touching a row never starts a Turn.
 - **The screen** shows one word in one colour, as [client behaviour](../docs/client-behaviour.md) sets out for every Radio. While you talk, a row of bars moves with your voice, so you can see the microphone hears you.
+- **The screen sleeps** after 30 seconds with no touch and no Turn. The puck stays on the Channel, and a Turn coming in lights the screen again.
+- **Touching a dark screen only wakes it,** because you can't see what you're pressing. Touch again to talk. BOOT wakes it and talks in one press.
+- **On battery the screen is dimmer** than on USB power.
 
 ## Build and flash
 
