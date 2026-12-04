@@ -147,7 +147,7 @@ dialog .row { justify-content: flex-end; }
 .presence { font-size: 0.85rem; color: var(--muted); }
 .presence.on { color: var(--good); font-weight: 700; }
 .presence.on::before { content: "● "; }
-.add-member select {
+.add-member select, .link-person select {
   font: 700 0.95rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel);
   border: 1.5px solid var(--line); border-radius: 12px; padding: 6px 12px; min-height: 40px; flex: 1; min-width: 10rem;
 }
@@ -158,3 +158,7 @@ dialog .row { justify-content: flex-end; }
 .mine h3 { font-size: 1.05rem; margin: 22px 0 4px; }
 .mine #my-accounts li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .mine #my-accounts .account-name { font-weight: 700; }
+
+/* Linking a Radio to a Person (#340). */
+.link-person { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.link-confirm { margin-top: 4px; }

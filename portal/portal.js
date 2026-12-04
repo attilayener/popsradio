@@ -22,9 +22,11 @@ export const SIGNED_OUT = "Your sign-in has run out. Reload the page to sign in 
 
 /** An answer the Admin should see: the service's words, and its status. */
 export class PortalError extends Error {
-  constructor(message, status) {
+  /** `data`: the answer's JSON, for a refusal that carries more than its words (#340's extra Channels). */
+  constructor(message, status, data = null) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -56,7 +58,7 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account
     // A page that isn't JSON is Access's sign-in page, served in place of the API.
     if (!json && res.ok) throw new PortalError(SIGNED_OUT, res.status);
     const data = json ? await res.json().catch(() => null) : null;
-    if (!res.ok) throw new PortalError(data?.error ?? `The Portal answered ${res.status}`, res.status);
+    if (!res.ok) throw new PortalError(data?.error ?? `The Portal answered ${res.status}`, res.status, data);
     return data;
   }
   return {
@@ -88,6 +90,10 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account
     members: async (channel) => (await call("GET", `/${channel}/members`)).list,
     addMember: (channel, radio) => call("PUT", `/${channel}/members/${radio}`),
     takeOff: (channel, radio) => call("DELETE", `/${channel}/members/${radio}`),
+    // Linking a paired Radio to a Person, and a Person's Channels (#340).
+    linkRadio: (ref, who, confirm = false) => call("PUT", `/${ref}/person`, confirm ? { who, confirm: true } : { who }, RADIOS),
+    unlinkRadio: (ref) => call("DELETE", `/${ref}/person`, undefined, RADIOS),
+    setPersonChannels: (who, channels) => call("PUT", `/${encodeURIComponent(who)}/channels`, { channels }, PEOPLE),
   };
 }
 
@@ -320,6 +326,12 @@ export function changeParts(e) {
       return e.person ? ["removed Radio ", radio, " with ", { person: e.person }] : ["removed Radio ", radio];
     case "signed out Radio":
       return ["signed out Radio ", radio];
+    case "linked Radio":
+      return ["linked Radio ", radio, " to ", { person: e.person }, ...(e.order?.length ? [", giving them ", ...nameList(e.order)] : [])];
+    case "unlinked Radio":
+      return ["unlinked Radio ", radio, " from ", { person: e.person }];
+    case "changed Person Channels":
+      return e.order?.length ? ["gave ", person, " the Channels ", ...nameList(e.order)] : ["took every Channel from ", person];
     case "removed":
       return ["removed ", person, ...(ROLE_GIVEN[e.role] ? [",", ROLE_GIVEN[e.role], ","] : []), " from the Account"];
     case "renamed Radio":
@@ -478,9 +490,41 @@ export function hasChannel(radio, ref) {
   return radio.channels.some((c) => c.ref === ref);
 }
 
-/** The Radios a Channel can add: those without it, by name. */
+/** The Radios a Channel can add: those without it and with Channels of their own (not linked, #340), by name. */
 export function notMembers(radios, channel) {
-  return radios.filter((r) => !hasChannel(r, channel)).sort((a, b) => a.name.localeCompare(b.name));
+  return radios.filter((r) => !hasChannel(r, channel) && editsOwnChannels(r)).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// Linking a paired Radio to a Person (#340): it follows their Channels, live, so its own
+// Channels aren't edited. PUT /portal/api/radios/<ref>/person refuses with 409 and
+// {extra: [{ref, name}]} when the link would give the Person Channels they don't have, and
+// the Admin confirms first.
+
+/** A linked Radio's Channels, as the Radios tab heads them: "Channels from <Person>"; null for one not linked. */
+export function linkedText(radio) {
+  return radio.person ? `Channels from ${radio.person}` : null;
+}
+
+/** Whether the Radio's own Channels are edited here: not a linked one's, which are its Person's. */
+export function editsOwnChannels(radio) {
+  return !radio.person;
+}
+
+/** The Channels a refused link would give the Person, for the confirm; null for any other refusal. */
+export function linkExtra(error) {
+  return error?.status === 409 && Array.isArray(error.data?.extra) ? error.data.extra : null;
+}
+
+/** The Persons a Radio can be linked to: everyone in the Account but the one it follows, Owners first. */
+export function linkChoices(people, radio) {
+  return peopleInOrder(people.filter((p) => p.who !== radio.person));
+}
+
+/** The words of the link confirm. */
+export function linkConfirmText(radioName, who, extra) {
+  const names = extra.map((c) => c.name);
+  const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
+  return `Linking ${radioName} gives ${who} ${list} too, and every Radio linked to them follows. Give them ${names.length > 1 ? "these Channels" : "this Channel"}?`;
 }
 
 /** A Channel's Members in words: how many, and how many are on it now. */
