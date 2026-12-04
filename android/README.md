@@ -88,7 +88,7 @@ That gives `app/build/outputs/apk/debug/app-debug.apk`, about 4 MB. The first bu
 tools/r1/install-app.sh <adb serial> "R1 B"      # channel defaults to family
 ```
 
-This installs the APK, makes the two-button screen the home app, turns off the lock screen and LineageOS's "Discover Trust" hint, and stops the R1 waking itself after screen-off (Trust warnings and dozing off). It then names the R1 and opens the radio screen to check it joins. Restart the R1 afterwards to clear any Trust alert already showing.
+This installs the APK, makes the two-button screen the home app, turns off the lock screen and LineageOS's "Discover Trust" hint, and stops the R1 waking itself after screen-off (Trust warnings and dozing off). It sets the display size and text size to small, as on R1 A and B, so more of a Transcript fits a line and the R1's small dialogs fit on screen, and turns on adb over Wi-Fi (below). It then names the R1 and opens the radio screen to check it joins. Restart the R1 afterwards to clear any Trust alert already showing.
 
 **While the radio screen is open, the R1 stays awake on purpose,** because the skeleton disconnects when its screen turns off. To save battery it dims to its lowest brightness after 30 s with nothing happening, and brightens at once when someone talks, a Member comes or goes, or the button, wheel or screen is touched (#96). Letting it sleep properly is #97. On the home buttons it sleeps after the normal 60 seconds. To change the name or channel later:
 
