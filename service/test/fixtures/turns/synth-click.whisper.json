@@ -1,0 +1,126 @@
+{
+  "model": "@cf/openai/whisper-large-v3-turbo",
+  "asks": {
+    "plain": {},
+    "vad": {
+      "vad_filter": true
+    },
+    "en": {
+      "language": "en"
+    },
+    "vad_en": {
+      "vad_filter": true,
+      "language": "en"
+    }
+  },
+  "at": "2026-12-04T01:00:28.399Z",
+  "answers": {
+    "plain": {
+      "transcription_info": {
+        "language": "ru",
+        "language_probability": 0.163330078125,
+        "duration": 0.3,
+        "duration_after_vad": 0.3
+      },
+      "text": "Продолжение следует...",
+      "word_count": 2,
+      "segments": [
+        {
+          "start": 0,
+          "end": 0.12,
+          "text": " Продолжение следует...",
+          "temperature": 0,
+          "avg_logprob": -0.14931640326976775,
+          "compression_ratio": 0.8333333333333334,
+          "no_speech_prob": 0,
+          "words": [
+            {
+              "word": " Продолжение",
+              "start": 0,
+              "end": 0
+            },
+            {
+              "word": " следует...",
+              "start": 0,
+              "end": 0.12
+            }
+          ],
+          "word_count": 2
+        }
+      ],
+      "vtt": "WEBVTT\n\n00:00.000 --> 00:00.000\n Продолжение\n\n00:00.000 --> 00:00.120\n следует...\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 0.23315118851999997
+      }
+    },
+    "vad": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 0.51708984375,
+        "duration": 0.3,
+        "duration_after_vad": 0
+      },
+      "text": "",
+      "word_count": 0,
+      "segments": [],
+      "vtt": "WEBVTT\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 0.23315118851999997
+      }
+    },
+    "en": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 1,
+        "duration": 0.3,
+        "duration_after_vad": 0.3
+      },
+      "text": "",
+      "word_count": 0,
+      "segments": [],
+      "vtt": "WEBVTT\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 0.23315118851999997
+      }
+    },
+    "vad_en": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 1,
+        "duration": 0.3,
+        "duration_after_vad": 0
+      },
+      "text": "",
+      "word_count": 0,
+      "segments": [],
+      "vtt": "WEBVTT\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 0.23315118851999997
+      }
+    }
+  }
+}

@@ -20,6 +20,10 @@ The shared test token isn't in the repo. Ask Chris for it.
 | `test/tone-talker-check.mjs` | Checks the tone talker from a second Member (`npm run check:tone`) |
 | `test/recorder.mjs` | The laptop recorder: a listening Member that saves each Turn as a WAV file, to test any Radio's capture. See [Laptop test tools](#laptop-test-tools) |
 | `test/recorder-check.mjs` | Checks the recorder with a clean Turn and a Turn with Frames missing (`npm run check:recorder`) |
+| `test/fixtures/turns/` | Noise and short-speech Turns as WAVs, each with Whisper's full answer saved beside it (#169, for #164). Where each one came from is in its [README](test/fixtures/turns/README.md) |
+| `test/whisper-probe.mjs` | Sends each Turn WAV to Workers AI Whisper from this laptop, in four ways (as the service does now, with `vad_filter`, and each of those in English). It saves the answers and prints a table of length, level and words. It uses `test/workers-ai.mjs`, which needs a `wrangler login` or `CLOUDFLARE_API_TOKEN` |
+| `test/turn-level.mjs` | Reads a Turn's WAV and measures its length, peak and RMS level, and roughly how much of it is speech |
+| `test/turn-fixtures.mjs` | Makes the synthetic noise Turns, and with `--tts` the spoken ones (needs ffmpeg) |
 | `test/*.test.mjs` | Unit tests for the test Radio and the laptop tools, and `private.test.mjs` and `transcripts.test.mjs`, which run the Channel's Durable Object against a fake of its state (`fake-channel.mjs`) to check the mode and the kept Transcripts survive a fresh instance (`npm run test:unit`) |
 
 

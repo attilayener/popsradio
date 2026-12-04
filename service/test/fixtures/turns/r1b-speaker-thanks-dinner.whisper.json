@@ -1,0 +1,255 @@
+{
+  "model": "@cf/openai/whisper-large-v3-turbo",
+  "asks": {
+    "plain": {},
+    "vad": {
+      "vad_filter": true
+    },
+    "en": {
+      "language": "en"
+    },
+    "vad_en": {
+      "vad_filter": true,
+      "language": "en"
+    }
+  },
+  "at": "2026-12-04T00:56:46.904Z",
+  "answers": {
+    "plain": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 0.99951171875,
+        "duration": 3.56,
+        "duration_after_vad": 3.56
+      },
+      "text": "Thank you. Dinner's at 6.",
+      "word_count": 5,
+      "segments": [
+        {
+          "start": 0.8200000000000003,
+          "end": 2.82,
+          "text": " Thank you. Dinner's at 6.",
+          "temperature": 0,
+          "avg_logprob": -0.4833096807653254,
+          "compression_ratio": 0.7575757575757576,
+          "no_speech_prob": 0,
+          "words": [
+            {
+              "word": " Thank",
+              "start": 0.8200000000000003,
+              "end": 1.46
+            },
+            {
+              "word": " you.",
+              "start": 1.46,
+              "end": 1.78
+            },
+            {
+              "word": " Dinner's",
+              "start": 1.94,
+              "end": 2.4
+            },
+            {
+              "word": " at",
+              "start": 2.4,
+              "end": 2.5
+            },
+            {
+              "word": " 6.",
+              "start": 2.5,
+              "end": 2.82
+            }
+          ],
+          "word_count": 5
+        }
+      ],
+      "vtt": "WEBVTT\n\n00:00.820 --> 00:01.460\n Thank\n\n00:01.460 --> 00:01.780\n you.\n\n00:01.940 --> 00:02.400\n Dinner's\n\n00:02.400 --> 00:02.500\n at\n\n00:02.500 --> 00:02.820\n 6.\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 2.766727437104
+      }
+    },
+    "vad": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 0.99951171875,
+        "duration": 3.56,
+        "duration_after_vad": 2.584
+      },
+      "text": "Thank you. Dinner's at 6.",
+      "word_count": 5,
+      "segments": [
+        {
+          "start": 0.98,
+          "end": 2.84,
+          "text": " Thank you. Dinner's at 6.",
+          "temperature": 0,
+          "avg_logprob": -0.31445313583720813,
+          "compression_ratio": 0.7575757575757576,
+          "no_speech_prob": 0,
+          "words": [
+            {
+              "word": " Thank",
+              "start": 0.98,
+              "end": 1.48
+            },
+            {
+              "word": " you.",
+              "start": 1.48,
+              "end": 1.78
+            },
+            {
+              "word": " Dinner's",
+              "start": 1.94,
+              "end": 2.4
+            },
+            {
+              "word": " at",
+              "start": 2.4,
+              "end": 2.52
+            },
+            {
+              "word": " 6.",
+              "start": 2.52,
+              "end": 2.84
+            }
+          ],
+          "word_count": 5
+        }
+      ],
+      "vtt": "WEBVTT\n\n00:00.980 --> 00:01.480\n Thank\n\n00:01.480 --> 00:01.780\n you.\n\n00:01.940 --> 00:02.400\n Dinner's\n\n00:02.400 --> 00:02.520\n at\n\n00:02.520 --> 00:02.840\n 6.\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 2.766727437104
+      }
+    },
+    "en": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 1,
+        "duration": 3.56,
+        "duration_after_vad": 3.56
+      },
+      "text": "Thank you. Dinner's at 6.",
+      "word_count": 5,
+      "segments": [
+        {
+          "start": 0.8200000000000003,
+          "end": 2.82,
+          "text": " Thank you. Dinner's at 6.",
+          "temperature": 0,
+          "avg_logprob": -0.4833096807653254,
+          "compression_ratio": 0.7575757575757576,
+          "no_speech_prob": 0,
+          "words": [
+            {
+              "word": " Thank",
+              "start": 0.8200000000000003,
+              "end": 1.46
+            },
+            {
+              "word": " you.",
+              "start": 1.46,
+              "end": 1.78
+            },
+            {
+              "word": " Dinner's",
+              "start": 1.94,
+              "end": 2.4
+            },
+            {
+              "word": " at",
+              "start": 2.4,
+              "end": 2.5
+            },
+            {
+              "word": " 6.",
+              "start": 2.5,
+              "end": 2.82
+            }
+          ],
+          "word_count": 5
+        }
+      ],
+      "vtt": "WEBVTT\n\n00:00.820 --> 00:01.460\n Thank\n\n00:01.460 --> 00:01.780\n you.\n\n00:01.940 --> 00:02.400\n Dinner's\n\n00:02.400 --> 00:02.500\n at\n\n00:02.500 --> 00:02.820\n 6.\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 2.766727437104
+      }
+    },
+    "vad_en": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 1,
+        "duration": 3.56,
+        "duration_after_vad": 2.584
+      },
+      "text": "Thank you. Dinner's at 6.",
+      "word_count": 5,
+      "segments": [
+        {
+          "start": 0.98,
+          "end": 2.84,
+          "text": " Thank you. Dinner's at 6.",
+          "temperature": 0,
+          "avg_logprob": -0.31445313583720813,
+          "compression_ratio": 0.7575757575757576,
+          "no_speech_prob": 0,
+          "words": [
+            {
+              "word": " Thank",
+              "start": 0.98,
+              "end": 1.48
+            },
+            {
+              "word": " you.",
+              "start": 1.48,
+              "end": 1.78
+            },
+            {
+              "word": " Dinner's",
+              "start": 1.94,
+              "end": 2.4
+            },
+            {
+              "word": " at",
+              "start": 2.4,
+              "end": 2.52
+            },
+            {
+              "word": " 6.",
+              "start": 2.52,
+              "end": 2.84
+            }
+          ],
+          "word_count": 5
+        }
+      ],
+      "vtt": "WEBVTT\n\n00:00.980 --> 00:01.480\n Thank\n\n00:01.480 --> 00:01.780\n you.\n\n00:01.940 --> 00:02.400\n Dinner's\n\n00:02.400 --> 00:02.520\n at\n\n00:02.520 --> 00:02.840\n 6.\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 2.766727437104
+      }
+    }
+  }
+}

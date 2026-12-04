@@ -1,0 +1,144 @@
+{
+  "model": "@cf/openai/whisper-large-v3-turbo",
+  "asks": {
+    "plain": {},
+    "vad": {
+      "vad_filter": true
+    },
+    "en": {
+      "language": "en"
+    },
+    "vad_en": {
+      "vad_filter": true,
+      "language": "en"
+    }
+  },
+  "at": "2026-12-04T01:00:41.332Z",
+  "answers": {
+    "plain": {
+      "transcription_info": {
+        "language": "pt",
+        "language_probability": 0.2052001953125,
+        "duration": 1,
+        "duration_after_vad": 1
+      },
+      "text": "Obrigado.",
+      "word_count": 1,
+      "segments": [
+        {
+          "start": 0,
+          "end": 0.04,
+          "text": " Obrigado.",
+          "temperature": 0,
+          "avg_logprob": -0.3850911557674408,
+          "compression_ratio": 0.5294117647058824,
+          "no_speech_prob": 0,
+          "words": [
+            {
+              "word": " Obrigado.",
+              "start": 0,
+              "end": 0.04
+            }
+          ],
+          "word_count": 1
+        }
+      ],
+      "vtt": "WEBVTT\n\n00:00.000 --> 00:00.040\n Obrigado.\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 0.7771706284
+      }
+    },
+    "vad": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 0.51708984375,
+        "duration": 1,
+        "duration_after_vad": 0
+      },
+      "text": "",
+      "word_count": 0,
+      "segments": [],
+      "vtt": "WEBVTT\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 0.7771706284
+      }
+    },
+    "en": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 1,
+        "duration": 1,
+        "duration_after_vad": 1
+      },
+      "text": "Thank you.",
+      "word_count": 2,
+      "segments": [
+        {
+          "start": 0,
+          "end": 0.04,
+          "text": " Thank you.",
+          "temperature": 0,
+          "avg_logprob": -0.3821614633003871,
+          "compression_ratio": 0.5555555555555556,
+          "no_speech_prob": 0,
+          "words": [
+            {
+              "word": " Thank",
+              "start": 0,
+              "end": 0.04
+            },
+            {
+              "word": " you.",
+              "start": 0.04,
+              "end": 0.04
+            }
+          ],
+          "word_count": 2
+        }
+      ],
+      "vtt": "WEBVTT\n\n00:00.000 --> 00:00.040\n Thank\n\n00:00.040 --> 00:00.040\n you.\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 0.7771706284
+      }
+    },
+    "vad_en": {
+      "transcription_info": {
+        "language": "en",
+        "language_probability": 1,
+        "duration": 1,
+        "duration_after_vad": 0
+      },
+      "text": "",
+      "word_count": 0,
+      "segments": [],
+      "vtt": "WEBVTT\n\n",
+      "usage": {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "neurons": 0.7771706284
+      }
+    }
+  }
+}
