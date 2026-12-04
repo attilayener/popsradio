@@ -39,6 +39,30 @@ function devToken() {
   }
 }
 
+/**
+ * Makes a Channel through the admin API (#203), as a check needs one before a Radio
+ * can join it. Returns its reference. Throws with the reason if the API refuses: it is
+ * on only under `wrangler dev` with ADMIN_PLACEHOLDER=on, and needs the test token.
+ */
+export async function makeChannel(name, { base = BASE, token = TOKEN } = {}) {
+  const res = await fetch(`${base}/admin/channels?token=${encodeURIComponent(token ?? "")}`, {
+    method: "POST",
+    body: JSON.stringify({ name }),
+    headers: { "Content-Type": "application/json" },
+  });
+  if (res.status !== 201) {
+    throw new Error(`couldn't make Channel ${name} through the admin API (HTTP ${res.status}): it needs wrangler dev with --var ADMIN_PLACEHOLDER:on, and the test token`);
+  }
+  return (await res.json()).ref;
+}
+
+/** Archives and deletes a Channel that makeChannel made, with its Transcripts. */
+export async function dropChannel(ref, { base = BASE, token = TOKEN } = {}) {
+  const at = `${base}/admin/channels/${ref}?token=${encodeURIComponent(token ?? "")}`;
+  await fetch(at, { method: "PATCH", body: JSON.stringify({ archived: true }), headers: { "Content-Type": "application/json" } });
+  await fetch(at, { method: "DELETE" });
+}
+
 /** How often a Radio pings: every 30 s (protocol v0.1). */
 export const PING_MS = 30_000;
 

@@ -11,6 +11,7 @@ import { Radio, silentSource } from "./talk-radio.js";
 import { sendTurn } from "./talk-transcript.js";
 import { PCM_BYTES } from "./talk-wire.js";
 import { privateChip } from "./talk-private.js";
+import { makeChannel } from "./service/test/radio.mjs";
 
 class FakeWS {
   static last = null;
@@ -164,7 +165,8 @@ const token = () =>
   readFileSync(new URL("./service/.dev.vars", import.meta.url), "utf8").match(/^TEST_TOKEN=(.*)$/m)?.[1];
 const CH = `private-${Math.random().toString(36).slice(2, 8)}`;
 // #203: a Channel must exist before a Radio joins it. Made through the admin API (on under wrangler dev with ADMIN_PLACEHOLDER).
-if (BASE) await fetch(`${BASE}/admin/channels?token=${encodeURIComponent(token())}`, { method: "POST", body: JSON.stringify({ name: CH }) });
+// Throws, failing the file with the reason, if the admin API refuses.
+if (BASE) await makeChannel(CH, { base: BASE, token: token() });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(pred, ms = 4000) {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) if (pred()) return true;
