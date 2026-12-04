@@ -156,6 +156,7 @@ class ChannelClient(
         own.reset()
         sink.stop()
         main.removeCallbacks(frameTick)
+        main.removeCallbacks(ping); main.removeCallbacks(pongMissed) // the old socket's, so they can't touch the next
         socket = null
         you = 0
         Log.i(TAG, "Disconnected: $why")
@@ -194,7 +195,7 @@ class ChannelClient(
                 return@post
             }
             agreed = answer
-            Log.i(TAG, "Subprotocol: offered ${Subprotocol.OFFER}, the service answered ${response.header(Subprotocol.HEADER) ?: "nothing"}")
+            Log.i(TAG, "Subprotocol: offered ${Subprotocol.OFFER}, the service answered ${(answer as Subprotocol.Answer.Agreed).subprotocol ?: "nothing"}")
             main.removeCallbacks(ping)
             main.postDelayed(ping, PING_MS)
         }.let { }
@@ -224,13 +225,12 @@ class ChannelClient(
             webSocket.close(1000, null)
         }
 
+        // scheduleReconnect clears the ping timers; a replaced socket's late close leaves the new one's alone.
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = main.post {
-            main.removeCallbacks(ping); main.removeCallbacks(pongMissed)
             if (webSocket === socket) scheduleReconnect("closed ($code)")
         }.let { }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = main.post {
-            main.removeCallbacks(ping); main.removeCallbacks(pongMissed)
             val why = response?.code?.let { "HTTP $it" } ?: (t.message ?: t.javaClass.simpleName)
             if (webSocket === socket) scheduleReconnect(why)
         }.let { }
