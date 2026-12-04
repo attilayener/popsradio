@@ -331,7 +331,7 @@ export function changeParts(e) {
     case "unlinked Radio":
       return ["unlinked Radio ", radio, " from ", { person: e.person }];
     case "changed Person Channels":
-      return e.order?.length ? ["gave ", person, " the Channels ", ...nameList(e.order)] : ["took every Channel from ", person];
+      return e.order?.length ? ["gave ", person, " the Channels ", ...nameList(e.order)] : ["took ", person, "'s Channels away"];
     case "removed":
       return ["removed ", person, ...(ROLE_GIVEN[e.role] ? [",", ROLE_GIVEN[e.role], ","] : []), " from the Account"];
     case "renamed Radio":

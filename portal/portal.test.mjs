@@ -641,5 +641,5 @@ test("linking, unlinking and a Person's Channels are worded in Recent changes", 
   assert.deepEqual(changeParts(e("linked Radio", "Spare", { person: "pat@x.nz", order: ["shed"] })), ["linked Radio ", { radio: "Spare" }, " to ", { person: "pat@x.nz" }, ", giving them ", { name: "shed" }]);
   assert.equal(changeText(e("unlinked Radio", "Spare", { person: "pat@x.nz" })), "unlinked Radio Spare from pat@x.nz");
   assert.equal(changeText(e("changed Person Channels", "pat@x.nz", { ref: null, order: ["kitchen", "hall"] })), "gave pat@x.nz the Channels kitchen, hall");
-  assert.equal(changeText(e("changed Person Channels", "pat@x.nz", { ref: null, order: [] })), "took every Channel from pat@x.nz");
+  assert.equal(changeText(e("changed Person Channels", "pat@x.nz", { ref: null, order: [] })), "took pat@x.nz's Channels away");
 });

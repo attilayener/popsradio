@@ -490,11 +490,6 @@ export class Account extends DurableObject<Env> {
     return this.radios.unlink(ref, by);
   }
 
-  /** Whether the paired Radio `ref` follows a Person's Channels (#340), and whose. */
-  radioPerson(ref: string): string | null | "unknown" {
-    return this.radios.personOf(ref);
-  }
-
   /**
    * Sets a Person with no role's Channels (#340), for `by`: live Channels of the Account,
    * each once. One `changed Person Channels` entry, or none if they're the same. Every

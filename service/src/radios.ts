@@ -262,7 +262,8 @@ export class Radios {
     const unfit = this.checkClaim(name, channels, row.ref);
     if (unfit !== null) return unfit;
     const now = this.now();
-    // Added again by its code with Channels of its own, it no longer follows a Person (#340).
+    // Added again by its code with Channels of its own, it no longer follows a Person (#340): that is its own entry.
+    if (row.person !== null) this.record(admin, "unlinked Radio", { ref: row.ref, name: row.name ?? name, person: row.person });
     this.sql.exec(
       "UPDATE radios SET state = ?, name = ?, channels = ?, code = NULL, expires = NULL, added_by = ?, added_at = ?, person = NULL WHERE ref = ?",
       PAIRED,
@@ -494,7 +495,8 @@ export class Radios {
   /**
    * A Radio's Channels' refs: its own, or, linked to a Person (#340), theirs, live, in the
    * Account's order. A Person with no role has the Channels they were given; an Owner or
-   * Admin has every one. Only an Account's store has Persons: a waiting key is never linked.
+   * Admin has every one in use (an archived one isn't theirs to keep through an unlink).
+   * Only an Account's store has Persons: a waiting key is never linked.
    */
   private channelRefs(row: Row): string[] {
     if (row.person === null) return JSON.parse(row.channels) as string[];
@@ -503,7 +505,7 @@ export class Radios {
     const q =
       role === "none"
         ? this.sql.exec<{ ref: string }>("SELECT c.ref FROM person_channels p JOIN channels c ON c.ref = p.ref WHERE p.who = ? ORDER BY c.position", row.person)
-        : this.sql.exec<{ ref: string }>("SELECT ref FROM channels ORDER BY position");
+        : this.sql.exec<{ ref: string }>("SELECT ref FROM channels WHERE archived = 0 ORDER BY position");
     return q.toArray().map((r) => r.ref);
   }
 

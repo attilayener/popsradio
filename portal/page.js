@@ -19,7 +19,7 @@ let channels = [];
 let radios = []; // the paired Radios (#206)
 let radiosLoaded = false;
 let pairing = null; // the code being added, once looked up
-let members = new Map(); // each live Channel's ref -> its Members, each {ref, name, model, on} (#280)
+let members = new Map(); // each live Channel's ref -> its Members, each {ref, name, model, person, on} (#280, #340)
 let editing = null; // the Radio whose Channels are being changed: {ref, ticked: Set of refs} (#280)
 let linking = null; // a link waiting for the Admin to confirm the Channels it gives: {ref, who, extra} (#340)
 let editingPerson = null; // the Person whose Channels are being changed: {who, ticked: Set of refs} (#340)
@@ -160,7 +160,7 @@ function membersBlock(c) {
         el("span", { className: `presence${m.on ? " on" : ""}`, textContent: m.on ? "on now" : "not on now" }),
         // A linked Radio (#340) has its Person's Channels: changed on the People tab, not here.
         m.person
-          ? el("span", { className: "small muted", textContent: linkedText(m) })
+          ? el("span", { className: "small muted", textContent: `Follows ${m.person}'s Channels` })
           : button("Take off", () => act(() => api.takeOff(c.ref, m.ref), `Took ${m.name} off ${c.name}. It hears about it at once.`), "btn small", `Take ${m.name} off ${c.name}`))));
     ul.setAttribute("aria-label", `Radios with ${c.name}`);
     block.append(ul);
@@ -476,20 +476,22 @@ function linkRow(r) {
 async function linkTo(r, person, confirmed = false) {
   if (busy) return;
   let extra = null;
+  let linked = false;
   await act(async () => {
     try {
       await api.linkRadio(r.ref, person, confirmed);
       linking = null;
+      linked = true;
     } catch (e) {
       extra = linkExtra(e);
       if (!extra) throw e;
     }
-  }, `Linked ${r.name} to ${person}. It has their Channels now, and hears about it at once.`);
+  });
   if (extra) {
     linking = { ref: r.ref, who: person, extra };
-    say("");
     draw();
-  } else {
+  } else if (linked) {
+    say(`Linked ${r.name} to ${person}. It has their Channels now, and hears about it at once.`);
     loadPeople(); // the Person may have been given Channels
   }
 }
