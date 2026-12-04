@@ -44,3 +44,13 @@ Playback starts 80 ms after the first Frame of a Turn arrives, to absorb uneven 
 - **The filled chip is the steady marker** while the Channel is Private; there is no separate label.
 - **When the mode changes,** every Radio shows a line like "Bob turned Private on" or "Bob turned transcripts back on" for 5 s, and plays a short two-note chime: falling for Private, rising for Transcribe.
 - **A dimmed screen brightens** for the change; a sleeping R1 is not woken for it.
+
+## The Channel list
+
+A paired Radio fetches a new Channel list at the times [Overline lists](protocol.md#the-channel-list), such as after a `channels` message or a refused join. It then compares the list with the Channel it is on, by the Channel's reference:
+
+- **Its Channel is still listed:** it stays on it and leaves the connection alone. A renamed Channel is still listed, because its reference is the same and only its Channel name changed. The Radio shows the new name.
+- **Its Channel is gone from the list:** it leaves that Channel and joins the first Channel on the list.
+- **The list is empty:** it shows its pairing screen.
+
+Decided on #291.

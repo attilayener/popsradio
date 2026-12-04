@@ -1,6 +1,6 @@
 # RFC 0004: The Channel list and joining by reference
 
-Status: accepted
+Status: accepted; folded into the spec by #283
 Issue: #202
 Authors: Chris Barlow, Richard Fortune (drafted by Chris's agent)
 
@@ -238,5 +238,12 @@ The open questions, each settled as recommended:
 2. The `channels` message, with an hourly fetch using `If-None-Match` as a backstop.
 3. The path is `/ref/<ref>/ws`.
 4. Joining by name is a shortcut, listed in the appendix and retired by the three conditions above.
+
+Clarified when folded in, 5 December 2026, by Chris Barlow (#283, #290):
+
+- `GET /radio/channels` takes no token: the signature is enough.
+- Error texts are in sentence case everywhere: `Not paired` and `Removed` on the Channel list and on Transcripts by reference as on the join.
+- The name URL keeps answering **400** for an unknown name (`No such Channel`) and an archived one (`The Channel is archived`), and the spec says so in its table of answers. With `channel=`, `/transcribe` and `/transcripts` answer the same.
+- What a Radio does when its list changes is client behaviour, written up in `docs/client-behaviour.md` by #291.
 
 [RFC 9110]: https://www.rfc-editor.org/rfc/rfc9110

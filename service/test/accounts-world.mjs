@@ -1,0 +1,147 @@
+// The service with many Accounts, under Node (#334): the real Worker, the real
+// directory and each Account's real register on Node's SQLite, and stand-in Channel
+// objects that keep Transcripts. Access tokens are signed here, as Access signs them.
+// `restart()` makes fresh instances over the same storage, as a deploy does.
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import { sqlStorage } from "./sql-storage.mjs";
+
+// Lets Node load the Worker: a stand-in for cloudflare:workers, and ".ts" on its imports.
+register(
+  "data:text/javascript," +
+    encodeURIComponent(`
+      export function resolve(spec, ctx, next) {
+        if (spec === "cloudflare:workers")
+          return { shortCircuit: true, url: "data:text/javascript,export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }" };
+        return next(/^\\.\\/[\\w-]+$/.test(spec) ? spec + ".ts" : spec, ctx);
+      }`),
+);
+// Workers' own, for the test token; Node has none.
+crypto.subtle.timingSafeEqual ??= (a, b) => Buffer.from(a).equals(Buffer.from(b));
+
+const { Account } = await import("../src/account.ts");
+const { Directory } = await import("../src/directory.ts");
+const worker = (await import("../src/index.ts")).default;
+
+export const TOKEN = "the-test-token";
+const TEAM = "team.cloudflareaccess.com";
+const AUD = "aud-of-the-portal-app";
+
+const pair = await crypto.subtle.generateKey(
+  { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+  true,
+  ["sign", "verify"],
+);
+const keys = [{ ...(await crypto.subtle.exportKey("jwk", pair.publicKey)), kid: "k1" }];
+globalThis.fetch = async (url) => {
+  assert.equal(String(url), `https://${TEAM}/cdn-cgi/access/certs`);
+  return Response.json({ keys });
+};
+const b64url = (bytes) => Buffer.from(bytes).toString("base64url");
+const part = (o) => b64url(new TextEncoder().encode(JSON.stringify(o)));
+
+/** An Access token for `claims`, such as {email} or {common_name} for a service token. */
+export async function accessToken(claims) {
+  const now = Math.floor(Date.now() / 1000);
+  const head = `${part({ alg: "RS256", kid: "k1", typ: "JWT" })}.${part({ aud: [AUD], iss: `https://${TEAM}`, iat: now, exp: now + 3600, ...claims })}`;
+  const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, new TextEncoder().encode(head));
+  return `${head}.${b64url(new Uint8Array(sig))}`;
+}
+
+/** The id the stand-in namespace gives the object named `name`, as `idFromName(name).toString()` would. */
+export const idOf = (name) => `id(${name})`;
+/** The first Account's id: its register is the object today's one Account has always had. */
+export const FIRST = idOf("account");
+
+/**
+ * A service. `vars` are its plain vars and secrets. `stores` holds each object's SQL
+ * storage by id, and `transcripts` each Channel object's kept Transcripts by its name;
+ * pass in another world's to carry them over.
+ */
+export function world(vars = {}, { stores = new Map(), transcripts = new Map(), channelCalls = [] } = {}) {
+  const sql = (id) => {
+    if (!stores.has(id)) stores.set(id, sqlStorage());
+    return stores.get(id);
+  };
+  const registers = new Map();
+  let dir = null;
+  const env = {
+    ACCESS_AUD: AUD,
+    ACCESS_TEAM_DOMAIN: TEAM,
+    TEST_TOKEN: TOKEN,
+    ADMIN_PLACEHOLDER: "on",
+    FAKE_TRANSCRIPT: "Dinner's at six",
+    FIRST_ACCOUNT_OWNERS: "chris@example.com Richard@Example.com",
+    ...vars,
+    ACCOUNT: {
+      idFromName: (name) => ({ toString: () => idOf(name) }),
+      idFromString: (id) => id,
+      get(id) {
+        assert.equal(typeof id, "string", "a register is reached by its Account's id");
+        if (!registers.has(id)) registers.set(id, new Account({ storage: { sql: sql(id) } }, env));
+        return registers.get(id);
+      },
+    },
+    DIRECTORY: {
+      idFromName: (name) => (assert.equal(name, "directory"), name),
+      get: () => (dir ??= new Directory({ storage: { sql: sql("directory") } }, env)),
+    },
+    CHANNEL: {
+      idFromName: (name) => name,
+      get: (object) => ({
+        fetch: async (request) => (channelCalls.push(["join", object, new URL(request.url).searchParams.get("name")]), new Response(`joined ${object}`)),
+        transcripts: async (before) => (transcripts.get(object) ?? []).filter((t) => t.at < before),
+        isPrivate: async () => false,
+        channels: async (radios) => (channelCalls.push(["channels", object, radios]), 0),
+        transcript: async (who, spurt, text) => (channelCalls.push(["transcript", object, who, spurt, text]), "sent"),
+        setArchived: async (archived) => void channelCalls.push(["setArchived", object, archived]),
+        erase: async () => (channelCalls.push(["erase", object]), void transcripts.delete(object)),
+      }),
+    },
+  };
+
+  /** The Worker's answer to `path`, as the test token, a Person (`as` an email) or a service token (`as` `service:<id>`). */
+  async function call(path, { method = "GET", body, rawBody, as, token, headers = {} } = {}) {
+    const h = { ...headers };
+    if (as) h["Cf-Access-Jwt-Assertion"] = await accessToken(as.startsWith("service:") ? { common_name: as.slice(8) } : { email: as });
+    if (body !== undefined) h["Content-Type"] = "application/json";
+    const url = new URL(`https://pops-api.chrisbarlow.nz${path}`);
+    if (token) url.searchParams.set("token", token);
+    const sent = rawBody ?? (body !== undefined ? JSON.stringify(body) : undefined);
+    return worker.fetch(new Request(url, { method, headers: h, ...(sent !== undefined && { body: sent }) }), env);
+  }
+
+  /** Joins a Channel by name as the test token, as a Radio does; the object it reached, or the refusal. */
+  async function join(channel, name = "Pop", token = TOKEN) {
+    const before = channelCalls.length;
+    const r = await call(`/channel/${channel}/ws?name=${name}`, { token, headers: { Upgrade: "websocket", "Sec-WebSocket-Protocol": "overline.v1" } });
+    const reached = channelCalls.slice(before).find((c) => c[0] === "join");
+    return reached ? reached[1] : `${r.status} ${(await r.text()).trim()}`;
+  }
+
+  return {
+    env,
+    call,
+    join,
+    stores,
+    transcripts,
+    channelCalls,
+    /** The register of Account `id`, as its object sees itself. */
+    register: (id) => env.ACCOUNT.get(id),
+    /** The directory's own storage, for setting up Accounts this ticket can't make yet. */
+    directorySql: () => sql("directory"),
+    /**
+     * Puts `who` in Account `account` with `role`, in both the register and the directory,
+     * as adding a Person (#338) will. For setting up tests: the Account's record of
+     * changes gets the register's `added` entry.
+     */
+    async seat(who, account, role) {
+      await env.DIRECTORY.get().firstAccount(); // the first Account moves in before anyone is seated
+      env.ACCOUNT.get(account).addPerson(who, role);
+      sql("directory").exec("INSERT OR IGNORE INTO accounts (id, created) VALUES (?, 0)", account);
+      sql("directory").exec("INSERT INTO persons (who, account, role) VALUES (?, ?, ?)", who.toLowerCase(), account, role);
+    },
+    /** A fresh service over the same storage, as after a deploy. */
+    restart: (more = {}) => world({ ...vars, ...more }, { stores, transcripts, channelCalls }),
+  };
+}

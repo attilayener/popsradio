@@ -40,7 +40,10 @@ interface Member {
 // A socket's attachment: the Member, and when we last heard from it other than
 // by an automatic ping (it starts as the time it joined).
 // `ended` is the Member's last Turn, until its words arrive from /transcribe.
+// `radio` is the paired Radio's reference, for a join by reference (#207, RFC 0004):
+// what channels() looks for.
 interface Attachment extends Member {
+  radio?: string;
   seen?: number;
   ended?: { spurt: number; at: number };
 }
@@ -101,12 +104,17 @@ export class Channel extends DurableObject<Env> {
   }
 
   // A new client. The Worker has already checked the token, channel, name and subprotocol.
+  // A join by reference (RFC 0004) also carries `radio`, the paired Radio's reference,
+  // and is refused 404 rather than 400 while the Channel is closed, so the Radio fetches
+  // its list again.
   async fetch(request: Request): Promise<Response> {
-    const name = new URL(request.url).searchParams.get("name") ?? "";
+    const params = new URL(request.url).searchParams;
+    const name = params.get("name") ?? "";
+    const radio = params.get("radio") ?? undefined;
     const agreed = agree(request.headers.get("Sec-WebSocket-Protocol"));
     if (!agreed) return new Response(`${NO_VERSION}\n`, { status: 400 });
     const closed = await this.ctx.storage.get<"archived" | "deleted">(CLOSED_KEY);
-    if (closed) return new Response(CLOSED_ANSWER[closed], { status: 400 });
+    if (closed) return new Response(CLOSED_ANSWER[closed], { status: radio ? 404 : 400 });
     await this.dropSilent(); // so joined never lists a Member that's gone
     const isPrivate = await this.isPrivate();
     const kept = await this.transcripts();
@@ -120,7 +128,7 @@ export class Channel extends DurableObject<Env> {
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
     const me: Member = { id, name };
-    server.serializeAttachment({ ...me, seen: Date.now() } satisfies Attachment);
+    server.serializeAttachment({ ...me, ...(radio && { radio }), seen: Date.now() } satisfies Attachment);
 
     send(server, {
       t: "joined",
@@ -188,6 +196,19 @@ export class Channel extends DurableObject<Env> {
     await this.ctx.storage.put(transcriptKey(at), kept);
     this.broadcast({ t: "transcript", ...kept });
     return "sent";
+  }
+
+  /**
+   * Tells every connection of these paired Radios that its Channel list changed
+   * (RFC 0004, {"t":"channels"}). Returns how many it told.
+   */
+  async channels(radios: string[]): Promise<number> {
+    const told = this.openSockets().filter((ws) => {
+      const radio = attachmentOf(ws)?.radio;
+      return radio !== undefined && radios.includes(radio);
+    });
+    for (const ws of told) send(ws, { t: "channels" });
+    return told.length;
   }
 
   /** Up to 20 kept Transcripts, oldest first: the last ones, or those that ended before `before`. */

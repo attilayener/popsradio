@@ -116,10 +116,11 @@ export function readFrame(bytes) {
  * It sends `{"t":"ping"}` every `ping` ms (30 s, as the protocol asks); `ping: false` never pings.
  * `protocols` is the Sec-WebSocket-Protocol offer, such as ["overline.v1"] (RFC 0001);
  * left out, it offers none, as today's Radios do. `ws.protocol` is what the service chose.
+ * `url` joins there instead of by name, such as a signed join by reference (RFC 0004).
  */
-export function radio(channel, name, { base = BASE, token = TOKEN, keep = true, ping = PING_MS, protocols } = {}) {
+export function radio(channel, name, { base = BASE, token = TOKEN, keep = true, ping = PING_MS, protocols, url: given } = {}) {
   const wsBase = base.replace(/\/$/, "").replace(/^http/, "ws");
-  const url = `${wsBase}/channel/${channel}/ws?token=${encodeURIComponent(token ?? "")}&name=${encodeURIComponent(name)}`;
+  const url = given?.replace(/^http/, "ws") ?? `${wsBase}/channel/${channel}/ws?token=${encodeURIComponent(token ?? "")}&name=${encodeURIComponent(name)}`;
   const ws = new WebSocket(url, protocols);
   ws.binaryType = "arraybuffer";
   const controlListeners = [];

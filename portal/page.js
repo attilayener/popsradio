@@ -1,12 +1,19 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=253-menu";
-import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=253-menu";
-import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=253-menu";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=334-206";
+import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=334-206";
+import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=334-206";
+import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=334-206";
+import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=334-206";
 
-const api = portalApi();
+let accounts = []; // the Person's Accounts, with their role in each (#337)
+let current = null; // the chosen Account's id, which every call names
+const api = portalApi(undefined, () => current);
 const $ = (id) => document.getElementById(id);
 let channels = [];
+let radios = []; // the paired Radios (#206)
+let radiosLoaded = false;
+let pairing = null; // the code being added, once looked up
 let busy = false;
 let loaded = false;
 let changesLimit = CHANGES_FIRST; // how many recent changes to show (#253)
@@ -69,18 +76,22 @@ async function act(change, done) {
     busy = false;
     draw();
     loadChanges(); // the change just made, or anyone else's
+    loadRadios(); // a Channel's new name, or a Radio added
   }
 }
 
 /** The recent changes (#253), newest first, from GET /portal/api/changes. */
 async function loadChanges() {
   const note = $("changes-note");
+  const asked = current;
   try {
     const list = await api.changes(changesLimit);
+    if (asked !== current) return; // another Account was chosen meanwhile: its own call draws it
     changesGot = list.length;
     $("changes").replaceChildren(...list.map(changeItem));
     note.textContent = list.length ? "" : "No changes yet.";
   } catch (e) {
+    if (asked !== current) return;
     changesGot = 0;
     note.textContent = `Couldn't load the recent changes. ${e.message}`;
   }
@@ -89,7 +100,10 @@ async function loadChanges() {
 }
 
 function changeItem(e) {
-  const what = changeParts(e).map((p) => (typeof p === "string" ? p : el("span", { className: "name", textContent: p.name })));
+  const what = changeParts(e).map((p) => {
+    if (typeof p === "string") return p;
+    return p.person !== undefined ? el("span", { className: "person", textContent: p.person }) : el("span", { className: "name", textContent: p.name });
+  });
   const when = el("time", { dateTime: e.at, textContent: whenText(e.at) });
   when.title = new Date(e.at).toLocaleString();
   return el("li", {},
@@ -157,6 +171,7 @@ function confirmDelete(c) {
   say("");
   const d = $("confirm");
   $("confirm-text").textContent = deleteWarning(c.name);
+  $("confirm-yes").textContent = "Delete";
   d.returnValue = "";
   d.onclose = () => {
     if (d.returnValue === "delete") act(() => api.remove(c.ref), `Deleted ${c.name} and its Transcripts.`);
@@ -172,7 +187,113 @@ function draw() {
   $("none-archived").hidden = !loaded || archived.length > 0;
   $("tab-archived").textContent = archivedLabel(archived.length);
   for (const b of $("add").querySelectorAll("button")) b.disabled = busy;
+  $("account").disabled = busy; // one Account's change finishes before another is chosen
+  drawRadios();
 }
+
+// Radios (#206): add one by its Pairing code, list them, remove one.
+
+async function loadRadios() {
+  const asked = current;
+  try {
+    const list = await api.radios();
+    if (asked !== current) return; // another Account was chosen meanwhile: its own call draws it
+    radios = list;
+    radiosLoaded = true;
+  } catch (e) {
+    if (asked !== current) return;
+    if (radiosLoaded) say(e.message, true);
+  }
+  drawRadios();
+}
+
+function radioItem(r) {
+  const when = el("time", { dateTime: r.addedAt, textContent: whenText(r.addedAt) });
+  return el("li", {},
+    el("div", { className: "head" },
+      el("span", { className: "name", textContent: r.name }),
+      el("span", { className: "model", textContent: r.model ?? "" })),
+    el("p", { className: "on" }, el("span", { className: "muted", textContent: "Channels: " }), radioChannelsText(r)),
+    el("p", { className: "small muted" }, "Added by ", adminText(r.addedBy), ", ", when),
+    el("div", { className: "actions" }, button("Remove…", () => confirmRemove(r), "btn small danger")));
+}
+
+function drawRadios() {
+  $("radios").replaceChildren(...radios.map(radioItem));
+  $("none-radios").hidden = !radiosLoaded || radios.length > 0;
+  for (const b of document.querySelectorAll("#pair button, #pair-details button")) b.disabled = busy;
+}
+
+function confirmRemove(r) {
+  say("");
+  const d = $("confirm");
+  $("confirm-text").textContent = removeWarning(r.name);
+  $("confirm-yes").textContent = "Remove";
+  d.returnValue = "";
+  d.onclose = () => {
+    if (d.returnValue === "delete") act(() => api.removeRadio(r.ref), `Removed ${r.name}.`);
+  };
+  d.showModal();
+}
+
+/** Looks a code up, then asks for the Radio's name and Channels. */
+async function lookUp(typed) {
+  say("");
+  const input = $("pair-code");
+  const code = asCode(typed);
+  const problem = codeProblem(code);
+  fieldProblem(input, $("pair-code-problem"), problem);
+  if (problem) return input.focus();
+  try {
+    const found = await api.peekCode(code);
+    pairing = code;
+    $("pair-found").textContent = foundText(found);
+    $("radio-name").value = found.name ?? "";
+    const live = inOrder(channels).live;
+    $("radio-channels").replaceChildren(...live.map((c) => el("label", {}, el("input", { type: "checkbox", value: c.ref }), c.name)));
+    if (!live.length) $("radio-channels").append(el("p", { className: "muted", textContent: "There are no Channels yet. Add one on the Channels tab first." }));
+    for (const id of ["radio-name-problem", "radio-channels-problem"]) $(id).hidden = true;
+    $("pair-details").hidden = false;
+    $("radio-name").focus();
+  } catch (e) {
+    fieldProblem(input, $("pair-code-problem"), e.message);
+    input.focus();
+  }
+}
+
+function endPairing() {
+  pairing = null;
+  $("pair-details").hidden = true;
+  $("pair-code").value = "";
+}
+
+$("pair").onsubmit = (e) => {
+  e.preventDefault();
+  lookUp($("pair-code").value);
+};
+
+$("pair-code").addEventListener("input", () => fieldProblem($("pair-code"), $("pair-code-problem"), null));
+$("pair-cancel").onclick = () => { endPairing(); say(""); };
+
+$("pair-details").onsubmit = (e) => {
+  e.preventDefault();
+  const nameInput = $("radio-name");
+  const name = nameInput.value.trim();
+  const nameProblemText = radioNameProblem(name);
+  fieldProblem(nameInput, $("radio-name-problem"), nameProblemText);
+  const ticked = new Set([...$("radio-channels").querySelectorAll("input:checked")].map((i) => i.value));
+  const chosen = tickedInOrder(channels, ticked);
+  const channelsProblem = chosen.length ? null : "Tick at least one Channel.";
+  $("radio-channels-problem").textContent = channelsProblem ?? "";
+  $("radio-channels-problem").hidden = !channelsProblem;
+  if (nameProblemText) return nameInput.focus();
+  if (channelsProblem) return;
+  const code = pairing;
+  act(async () => {
+    await api.addRadio(code, name, chosen);
+    endPairing();
+  }, `Added ${name}. It goes to its first Channel within a few seconds.`);
+};
 
 $("add").onsubmit = (e) => {
   e.preventDefault();
@@ -214,4 +335,70 @@ addEventListener("hashchange", () => showTab(tabFromHash(location.hash)));
 showTab(tabFromHash(location.hash));
 
 nameField($("new-name"), $("new-name-problem"));
-act(() => api.list());
+
+// The Account switcher (#337).
+
+/** The browser's saved choice, if it lets the page keep one. */
+const saved = {
+  get: () => { try { return localStorage.getItem(ACCOUNT_KEY); } catch { return null; } },
+  set: (id) => { try { localStorage.setItem(ACCOUNT_KEY, id); } catch { /* not kept: the first Account next time */ } },
+};
+
+/** Shows the chosen Account: its Channels for an Owner or Admin, or a note for a Person with no role. */
+function openAccount() {
+  const i = accounts.findIndex((a) => a.account === current);
+  const a = accounts[i];
+  $("account-bar").hidden = !a;
+  $("manage").hidden = true;
+  $("no-role").hidden = true;
+  channels = [];
+  loaded = false;
+  radios = [];
+  radiosLoaded = false;
+  changesLimit = CHANGES_FIRST;
+  draw();
+  $("changes").replaceChildren();
+  if (!a) return say("You aren't in an Account yet. Ask an Owner or Admin of one to add you.");
+  saved.set(a.account);
+  $("account-only").textContent = accountLabel(a, i);
+  $("role").textContent = roleText(a.role);
+  $("role").dataset.role = a.role;
+  if (!canManage(a.role)) {
+    $("no-role").textContent = noRoleNote(accountLabel(a, i));
+    $("no-role").hidden = false;
+    return say("");
+  }
+  $("manage").hidden = false;
+  return act(() => api.list());
+}
+
+$("account").onchange = (e) => {
+  current = e.target.value;
+  say("");
+  openAccount();
+};
+
+async function start() {
+  try {
+    accounts = (await api.accounts()).list;
+  } catch (e) {
+    return say(e.message, true);
+  }
+  current = chooseAccount(accounts, saved.get());
+  const several = accounts.length > 1;
+  $("account").hidden = !several;
+  $("account-only").hidden = several;
+  $("account-label").htmlFor = several ? "account" : "";
+  $("account").replaceChildren(...switcherOptions(accounts).map((o) => el("option", { value: o.value, textContent: o.text, selected: o.value === current })));
+  await openAccount();
+  if (fromQr) lookUp(fromQr);
+}
+
+// The QR code on a Radio's screen opens /portal/add?code=…, which comes here with the code.
+const fromQr = new URLSearchParams(location.search).get("code");
+if (fromQr) {
+  history.replaceState(null, "", `${location.pathname}#radios`);
+  showTab("radios");
+  $("pair-code").value = fromQr;
+}
+start();
