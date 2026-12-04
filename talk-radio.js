@@ -21,7 +21,7 @@
 // onPrivate({ on, name }): a Member flipped the Channel's mode: on is true for Private,
 //   false for Transcribe, and name is who flipped it. radio.setPrivate(on) flips it.
 
-import { channelUrl, backoffMs, readFrame, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js";
+import { channelUrl, backoffMs, readFrame, agreedVersion, SUBPROTOCOL, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js";
 import { Turn } from "./talk-turn.js";
 import { keptList } from "./talk-transcript.js";
 
@@ -154,12 +154,16 @@ export class Radio {
 
   #connect() {
     if (!this.running) return;
-    const ws = new this.WebSocketImpl(channelUrl(this.base, this.channel, this.token, this.name));
+    // The subprotocol agrees the version before anything is sent. A browser fails the
+    // connection itself if the service answers one we didn't offer, or none.
+    const ws = new this.WebSocketImpl(channelUrl(this.base, this.channel, this.token, this.name), [SUBPROTOCOL]);
     ws.binaryType = "arraybuffer";
     this.ws = ws;
+    this.version = null;
     ws.onopen = () => {
       if (ws !== this.ws) return;
-      this.attempt = 0;
+      this.version = agreedVersion(ws.protocol);
+      if (this.version == null) return this.#protocolError(`the service answered ${ws.protocol || "no subprotocol"}, not ${SUBPROTOCOL}`);
       this.#schedulePing();
     };
     ws.onmessage = (e) => {
@@ -206,6 +210,20 @@ export class Radio {
     this.#refresh();
   }
 
+  /**
+   * The service broke the version agreement: a fault on its side, not something to
+   * work round. Close as a protocol error, log it, and reconnect with the usual backoff.
+   */
+  #protocolError(why) {
+    const ws = this.ws;
+    console.warn(`talk: protocol error: ${why}`);
+    this.#dropped(`Protocol error: ${why}`);
+    // 1002 is the spec's code, but a browser may only send 1000 or 3000 to 4999 and
+    // throws for 1002; then a plain close, with the reason, is what it can do (raised
+    // on #152). A close reason is at most 123 bytes.
+    try { ws?.close(1002, why); } catch { try { ws?.close(1000, `protocol error: ${why}`.slice(0, 120)); } catch {} }
+  }
+
   #schedulePing() {
     this.#timer("ping", PING_MS, () => {
       this.#rawSend('{"t":"ping"}'); // exactly this, so the service's automatic reply answers
@@ -227,6 +245,8 @@ export class Radio {
         this.#clearTimer("pong");
         break;
       case "joined":
+        if (m.v !== this.version) return this.#protocolError(`joined says v ${m.v} on ${SUBPROTOCOL}`);
+        this.attempt = 0; // only a good joined resets the backoff, so a faulty service is retried ever more slowly
         this.#clearTimer("grace");
         this.you = m.you;
         this.turn.sender = m.you;

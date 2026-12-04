@@ -90,7 +90,7 @@ test("olderTranscripts gives the page's entries, and an empty list when there ar
 
 class FakeWS {
   static last = null;
-  constructor() { this.readyState = 1; FakeWS.last = this; }
+  constructor() { this.readyState = 1; this.protocol = "overline.v1"; FakeWS.last = this; }
   send() {}
   close() { this.readyState = 3; }
   from(m) { this.onmessage?.({ data: JSON.stringify(m) }); }

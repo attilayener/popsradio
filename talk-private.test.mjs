@@ -14,7 +14,7 @@ import { privateChip } from "./talk-private.js";
 
 class FakeWS {
   static last = null;
-  constructor() { this.readyState = 1; this.sent = []; FakeWS.last = this; }
+  constructor() { this.readyState = 1; this.protocol = "overline.v1"; this.sent = []; FakeWS.last = this; }
   send(d) { if (typeof d === "string") this.sent.push(JSON.parse(d)); }
   close() { this.readyState = 3; }
   from(m) { this.onmessage?.({ data: JSON.stringify(m) }); }
