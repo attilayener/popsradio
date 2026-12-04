@@ -15,7 +15,8 @@ class TurnSender(private val source: FrameSource, private val out: Out) {
     interface Out {
         fun floor()
         fun end()
-        fun frame(bytes: ByteArray)
+        /** One Frame for the wire, and the PCM it was made from (for the Transcript). */
+        fun frame(bytes: ByteArray, pcm: ByteArray)
     }
 
     enum class State { IDLE, ASKING_HELD, ASKING_RELEASED, SENDING }
@@ -98,8 +99,8 @@ class TurnSender(private val source: FrameSource, private val out: Out) {
     }
 
     private fun flush() {
-        for (audio in source.drain()) {
-            out.frame(FrameHeader(FrameHeader.CODEC_PCM, you, spurt, seq).frame(audio))
+        for (f in source.drain()) {
+            out.frame(FrameHeader(f.codec, you, spurt, seq).frame(f.payload), f.pcm)
             seq = (seq + 1) and 0xffff
         }
     }

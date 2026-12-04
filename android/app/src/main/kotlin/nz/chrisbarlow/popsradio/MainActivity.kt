@@ -43,6 +43,10 @@ import java.time.LocalDate
  *
  * Name, channel and microphone source can be set once over adb, and are remembered:
  *   adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es name "R1 A" --es channel family --es mic voice
+ *
+ * Which codec it sends (#55, [SendCodec]) is set the same way, and takes effect from the next press:
+ *   adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es codec 1   # Opus
+ *   adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es codec 0   # raw PCM, the default
  */
 class MainActivity : Activity(), ChannelClient.Events {
 
@@ -168,6 +172,15 @@ class MainActivity : Activity(), ChannelClient.Events {
         i.getStringExtra("channel")?.let { prefs.edit().putString("channel", it).apply() }
         i.getStringExtra("mic")?.let { prefs.edit().putString("mic", it).apply() }
         mic = prefs.getString("mic", null) ?: DEFAULT_MIC
+        // The send-codec switch (#55): takes effect from the next press, so no restart is needed.
+        i.getStringExtra(SendCodec.PREF)?.let { s ->
+            val c = SendCodec.parse(s)
+            if (c == null) Log.w(ChannelClient.TAG, "Ignoring --es codec $s: use 0 or 1")
+            else prefs.edit().putInt(SendCodec.PREF, c).apply()
+        }
+        val codec = SendCodec.remembered(prefs.getInt(SendCodec.PREF, SendCodec.DEFAULT))
+        if (codec != sendCodec) Log.i(ChannelClient.TAG, "Send codec: ${SendCodec.describe(codec)}, from the next press")
+        sendCodec = codec
         @SuppressLint("HardwareIds")
         val fallback = "R1-" + (Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: "0000").takeLast(4)
         name = prefs.getString("name", null) ?: fallback
@@ -178,9 +191,12 @@ class MainActivity : Activity(), ChannelClient.Events {
     /** The microphone source: "voice" (VOICE_COMMUNICATION, the default) or "mic" (MIC). */
     private var micIn: MicSource? = null
 
+    /** The codec this R1's Turns go out in (#55, [SendCodec]): codec 0 unless `--es codec 1`. Main thread. */
+    private var sendCodec = SendCodec.DEFAULT
+
     private fun micSource() =
-        if (mic == "mic") MicSource(MediaRecorder.AudioSource.MIC, "MIC")
-        else MicSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "VOICE_COMMUNICATION")
+        if (mic == "mic") MicSource(MediaRecorder.AudioSource.MIC, "MIC") { sendCodec }
+        else MicSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "VOICE_COMMUNICATION") { sendCodec }
 
     private fun restart() {
         client?.stop()
@@ -605,6 +621,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     }
 
     override fun onJoined(you: Int, members: Map<Int, String>, talking: Int?) {
+        Log.i(ChannelClient.TAG, "Sending ${SendCodec.describe(sendCodec)}; playing codec 0 and codec 1")
         onChannel.joined(); dropNote = null
         scheduleGraceOver()
         this.you = you

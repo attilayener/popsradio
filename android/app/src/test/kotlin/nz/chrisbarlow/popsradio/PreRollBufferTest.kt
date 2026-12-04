@@ -5,7 +5,7 @@ import org.junit.Test
 
 /** Pre-roll, protocol v0.1: keep up to 50 Frames (1 s) until they can be sent. */
 class PreRollBufferTest {
-    private val b = PreRollBuffer(maxFrames = 50)
+    private val b = PreRollBuffer<ByteArray>(maxFrames = 50)
     private fun f(tag: Int) = byteArrayOf(tag.toByte())
     private fun tags(list: List<ByteArray>) = list.map { it[0].toInt() }
 

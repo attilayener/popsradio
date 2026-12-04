@@ -70,7 +70,7 @@ class ChannelClient(
     private val own = OwnTurnCollector(object : TurnSender.Out {
         override fun floor() { framesSent = 0; mode.turnStarted(); Log.d(TAG, "→ floor"); send(JSONObject().put("t", "floor")) }
         override fun end() { Log.d(TAG, "→ end, after $framesSent Frames"); send(JSONObject().put("t", "end")) }
-        override fun frame(bytes: ByteArray) { framesSent++; socket?.send(bytes.toByteString()) }
+        override fun frame(bytes: ByteArray, pcm: ByteArray) { framesSent++; socket?.send(bytes.toByteString()) }
     }) { transcribe(it) }
 
     private val turn = TurnSender(source, own)

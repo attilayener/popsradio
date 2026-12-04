@@ -8,20 +8,20 @@ package nz.chrisbarlow.popsradio
  * hear. [discard] starts the next press with the cap again. Thread-safe: the capture
  * thread adds, the main thread drains.
  */
-class PreRollBuffer(private val maxFrames: Int = 50) {
-    private val frames = ArrayDeque<ByteArray>()
+class PreRollBuffer<T>(private val maxFrames: Int = 50) {
+    private val frames = ArrayDeque<T>()
 
     /** Frames dropped because the buffer was full, since it was made. */
     var dropped = 0; private set
 
     private var live = false
 
-    @Synchronized fun add(frame: ByteArray) {
+    @Synchronized fun add(frame: T) {
         if (!live && frames.size >= maxFrames) { frames.removeFirst(); dropped++ }
         frames.addLast(frame)
     }
 
-    @Synchronized fun drain(): List<ByteArray> {
+    @Synchronized fun drain(): List<T> {
         live = true
         return frames.toList().also { frames.clear() }
     }

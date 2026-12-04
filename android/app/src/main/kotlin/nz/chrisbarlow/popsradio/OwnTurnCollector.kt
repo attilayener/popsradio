@@ -28,13 +28,13 @@ class OwnTurnCollector(private val out: TurnSender.Out, private val onTurn: (Tur
         out.floor()
     }
 
-    override fun frame(bytes: ByteArray) {
-        out.frame(bytes)
+    override fun frame(bytes: ByteArray, pcm: ByteArray) {
+        out.frame(bytes, pcm)
         val h = FrameHeader.read(bytes) ?: return
-        // TEMPORARY(hack day): codec 0 only, and only whole 20 ms Frames.
-        if (h.codec != FrameHeader.CODEC_PCM || bytes.size - FrameHeader.BYTES != FrameHeader.PCM_BYTES) return
+        // Whatever the codec, the WAV is the PCM the Frame was made from (#55): only whole 20 ms.
+        if (pcm.size != FrameHeader.PCM_BYTES) return
         who = h.sender; spurt = h.spurt
-        pcm.write(bytes, FrameHeader.BYTES, FrameHeader.PCM_BYTES)
+        this.pcm.write(pcm)
     }
 
     override fun end() {

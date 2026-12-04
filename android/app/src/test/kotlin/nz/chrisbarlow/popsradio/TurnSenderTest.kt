@@ -15,7 +15,7 @@ class TurnSenderTest {
         override fun start() { calls += "start" }
         override fun stop() { calls += "stop" }
         override fun discard() { calls += "discard"; queued.clear() }
-        override fun drain(): List<ByteArray> = buildList { while (queued.isNotEmpty()) add(queued.removeFirst()) }
+        override fun drain(): List<SourceFrame> = buildList { while (queued.isNotEmpty()) add(SourceFrame.pcm(queued.removeFirst())) }
     }
 
     private val wire = mutableListOf<String>()
@@ -27,7 +27,7 @@ class TurnSenderTest {
         turn = TurnSender(source, object : TurnSender.Out {
             override fun floor() { wire += "floor" }
             override fun end() { wire += "end" }
-            override fun frame(bytes: ByteArray) {
+            override fun frame(bytes: ByteArray, pcm: ByteArray) {
                 val h = FrameHeader.read(bytes)!!
                 wire += "frame s${h.sender} t${h.spurt} q${h.seq} a${bytes[8]}"
             }
@@ -156,8 +156,8 @@ class TurnSenderTest {
         s.start()
         val got = s.drain()
         assertEquals(1, got.size)
-        assertEquals(640, got[0].size)
-        assertTrue(got[0].all { it == 0.toByte() })
+        assertEquals(640, got[0].payload.size)
+        assertTrue(got[0].payload.all { it == 0.toByte() })
         s.stop()
         assertEquals(0, s.drain().size)
     }

@@ -29,9 +29,14 @@ import kotlin.math.sqrt
  * The RECORD_AUDIO permission is granted at install (`adb install -g`), so nobody taps
  * a dialog on the R1.
  */
-class MicSource(private val audioSource: Int, private val sourceName: String) : FrameSource {
-    // TEMPORARY(hack day): raw 16 kHz PCM (codec 0); Opus (codec 1) comes in protocol v0.2.
-    private val buffer = PreRollBuffer(maxFrames = PRE_ROLL_FRAMES)
+class MicSource(
+    private val audioSource: Int,
+    private val sourceName: String,
+    /** The send-codec switch (#55, [SendCodec]), read at each press. */
+    sendCodec: () -> Int = { SendCodec.DEFAULT },
+) : FrameSource {
+    /** The press's Frames, in the codec the switch said at button down, waiting as Pre-roll (#55). */
+    private val capture = TurnCapture(sendCodec, MediaCodecOpusEncoder::create, maxFrames = PRE_ROLL_FRAMES)
     /** The open microphone, if any. Its thread sets this back to null if the microphone fails. */
     private val reader = AtomicReference<Reader?>(null)
     private var openedForPress = false
@@ -52,23 +57,27 @@ class MicSource(private val audioSource: Int, private val sourceName: String) : 
 
     override fun close() {
         endPress()
+        capture.discard()
         reader.getAndSet(null)?.running = false
     }
 
     override fun start() {
-        buffer.discard()
+        val t0 = SystemClock.elapsedRealtime()
+        val codec = capture.start()
+        if (codec == FrameHeader.CODEC_OPUS) Log.i(TAG, "Sending codec 1 (Opus): encoder ready in ${SystemClock.elapsedRealtime() - t0} ms")
         if (reader.get() == null) { open(); openedForPress = true }
-        press = Press(SystemClock.elapsedRealtime())
+        press = Press(t0)
     }
 
-    override fun drain(): List<ByteArray> = buffer.drain()
+    override fun drain(): List<SourceFrame> = capture.drain()
 
     override fun stop() {
         endPress()
+        capture.stop()
         if (openedForPress) { openedForPress = false; reader.getAndSet(null)?.running = false }
     }
 
-    override fun discard() = buffer.discard()
+    override fun discard() = capture.discard()
 
     private val mute = CaptureMute()
 
@@ -80,7 +89,7 @@ class MicSource(private val audioSource: Int, private val sourceName: String) : 
         press = null
         val rms = if (p.frames > 0) sqrt(p.sumSquares / (p.frames * SAMPLES)) else 0.0
         Log.i(TAG, "Kept ${p.frames} Frames ($sourceName), RMS ${dbfs(rms)} dBFS, peak ${dbfs(p.peak.toDouble())} dBFS, " +
-            "${buffer.dropped} dropped from a full Pre-roll so far")
+            "${capture.dropped} dropped from a full Pre-roll so far, ${capture.encodeFailures} Opus encode failures")
     }
 
     /** Reads the microphone 20 ms at a time, on its own thread, while the source is open. */
@@ -128,7 +137,7 @@ class MicSource(private val audioSource: Int, private val sourceName: String) : 
                     if (p.frames == 0) Log.i(TAG, "First kept Frame ${SystemClock.elapsedRealtime() - p.downAt} ms after button down")
                     for (s in samples) { p.sumSquares += s * s.toDouble(); if (abs(s.toInt()) > p.peak) p.peak = abs(s.toInt()) }
                     p.frames++
-                    buffer.add(PreRollBuffer.toLittleEndian(samples, SAMPLES))
+                    capture.add(samples)
                 }
             } finally {
                 try { rec.stop() } catch (_: IllegalStateException) {}
