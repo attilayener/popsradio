@@ -2,6 +2,7 @@
 # Install the Pop's Radio app on a flashed R1, name it, make its two-button home
 # screen (Pop's Radio, Zello) the R1's home app, grant it root (for the side button),
 # and turn off the lock screen and LineageOS's "Discover Trust" hint, and stop it waking itself after screen-off.
+# It also sets the display and text size to small, and turns on adb over Wi-Fi (port 5555).
 # Restart the R1 afterwards to clear any Trust alert already showing.
 #
 # Usage: install-app.sh <adb serial> "<name>" [channel]     e.g. install-app.sh 9191... "R1 B" family
@@ -41,6 +42,14 @@ for k in doze_enabled doze_always_on doze_pulse_on_pick_up doze_tap_gesture doze
   "${adb[@]}" shell settings put secure "$k" 0
 done
 "${adb[@]}" shell settings put global stay_on_while_plugged_in 0
+# Display size and text size "small" (Android's 0.85 steps), as on R1 A and B: more of a
+# Transcript fits a line, and the R1's small dialogs (such as "Allow wireless debugging")
+# fit with their buttons on screen. Undo: adb shell wm density reset; settings put system font_scale 1.0
+"${adb[@]}" shell wm density 272
+"${adb[@]}" shell settings put system font_scale 0.85
+# adb over Wi-Fi on port 5555 from now on, kept across restarts, so the R1 updates without
+# a cable (see android/README.md, "Update an R1 over Wi-Fi", for the trade-off and undo).
+"${adb[@]}" shell su -c "'setprop persist.adb.tcp.port 5555'"
 "${adb[@]}" shell input keyevent KEYCODE_WAKEUP
 "${adb[@]}" shell wm dismiss-keyguard
 # The name and channel are remembered by the app. Spaces must be escaped for adb's shell.
