@@ -16,12 +16,12 @@ class OwnTurnCollectorTest {
     private val c = OwnTurnCollector(object : TurnSender.Out {
         override fun floor() { wire += "floor" }
         override fun end() { wire += "end" }
-        override fun frame(bytes: ByteArray) { wire += "frame" }
+        override fun frame(bytes: ByteArray, pcm: ByteArray) { wire += "frame" }
     }) { turns += it }
 
     private fun audio(fill: Int) = ByteArray(FrameHeader.PCM_BYTES) { fill.toByte() }
     private fun send(spurt: Int, seq: Int, fill: Int = seq, codec: Int = FrameHeader.CODEC_PCM, bytes: ByteArray = audio(fill)) =
-        c.frame(FrameHeader(codec, 3, spurt, seq).frame(bytes))
+        c.frame(FrameHeader(codec, 3, spurt, seq).frame(bytes), bytes)
 
     /** The WAV's sample bytes, after its 44-byte header. */
     private fun pcm(t: OwnTurnCollector.Turn) = t.wav.copyOfRange(44, t.wav.size)
@@ -49,7 +49,7 @@ class OwnTurnCollectorTest {
             override fun start() {}
             override fun stop() {}
             override fun discard() { queued.clear() }
-            override fun drain() = buildList { while (queued.isNotEmpty()) add(queued.removeFirst()) }
+            override fun drain() = buildList { while (queued.isNotEmpty()) add(SourceFrame.pcm(queued.removeFirst())) }
         }
         val sender = TurnSender(source, c).apply { you = 5 }
         sender.down()
@@ -107,11 +107,21 @@ class OwnTurnCollectorTest {
         assertArrayEquals(audio(2), pcm(turns.single()))
     }
 
-    @Test fun onlyWholeCodec0Frames() {
+    @Test fun onlyWhole20msOfPcmIsKept() {
         c.floor()
-        send(7, 0, codec = 1)
         send(7, 1, bytes = ByteArray(100))
         c.end()
         assertEquals(0, turns.size)
+    }
+
+    /** protocol.md "Transcripts": with codec 1 the WAV is made from the audio the Talker fed its encoder. */
+    @Test fun aCodec1TurnBecomesAWavOfItsCapturedPcm() {
+        c.floor()
+        c.frame(FrameHeader(1, 3, 7, 0).frame(byteArrayOf(9, 9, 9)), audio(1))
+        c.frame(FrameHeader(1, 3, 7, 1).frame(byteArrayOf(8, 8)), audio(2))
+        c.end()
+        val t = turns.single()
+        assertEquals(0.04, t.seconds, 1e-9)
+        assertArrayEquals(audio(1) + audio(2), pcm(t))
     }
 }

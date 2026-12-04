@@ -23,8 +23,9 @@ import android.util.Log
  * to logcat under the tag [TAG].
  */
 class PlaybackSink : FrameSink {
-    // TEMPORARY(hack day): raw 16 kHz PCM (codec 0); Opus (codec 1) comes in protocol v0.2.
     private val playout = Playout(startDelayMs = START_DELAY_MS)
+    /** Codec 0 and codec 1 to 16 kHz PCM, whatever this R1 sends (#55). Locked: close comes from the main thread. */
+    private val decoder = FrameDecoder(MediaCodecOpusDecoder::create)
     private val kerchunk = Sounds.toBytes(Sounds.kerchunk())
     private val roger = Sounds.toBytes(Sounds.roger())
     @Volatile private var running = true
@@ -34,16 +35,26 @@ class PlaybackSink : FrameSink {
     private var playing = false
 
     override fun frame(header: FrameHeader, audio: ByteArray) {
-        if (header.codec != FrameHeader.CODEC_PCM || audio.size != FrameHeader.PCM_BYTES) return
-        playout.frame(header, audio, SystemClock.elapsedRealtime())
+        val pcm = synchronized(decoder) { decoder.decode(header, audio) } ?: return // dropped: plays as a gap
+        playout.frame(header, pcm, SystemClock.elapsedRealtime())
     }
 
-    override fun ended(who: Int) = playout.ended(who)
+    override fun ended(who: Int) {
+        synchronized(decoder) {
+            if (decoder.decoded + decoder.rejected > 0) Log.i(TAG, "Turn heard from $who: ${decoder.takeCounts()}")
+            decoder.reset() // `end` comes after the Turn's last Frame: let its decoder go
+        }
+        playout.ended(who)
+    }
 
-    override fun stop() = playout.reset()
+    override fun stop() {
+        synchronized(decoder) { decoder.reset() }
+        playout.reset()
+    }
 
     override fun close() {
         running = false
+        synchronized(decoder) { decoder.reset() }
         playout.reset()
         thread.interrupt()
     }

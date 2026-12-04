@@ -22,8 +22,10 @@ data class FrameHeader(val codec: Int, val sender: Int, val spurt: Int, val seq:
         const val BYTES = 8
         const val MAX_FRAME_BYTES = 1500
 
-        // TEMPORARY(hack day): raw audio (codec 0). Opus (codec 1) replaces it in protocol v0.2.
+        /** Raw 16 kHz PCM (protocol.md "Codec 0"). Every Radio still decodes it, and it's what the R1 sends unless switched (#55). */
         const val CODEC_PCM = 0
+        /** One 20 ms Opus packet (protocol.md "Codec 1", #55). */
+        const val CODEC_OPUS = 1
         const val PCM_BYTES = 640 // 20 ms of 16 kHz mono 16-bit
         const val FRAME_MS = 20L
 
