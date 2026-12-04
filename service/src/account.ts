@@ -137,6 +137,13 @@ export class Account extends DurableObject<Env> {
     return row.archived ? "archived" : { object: row.object, ref: row.ref };
   }
 
+  /** A Channel's reference, as a Radio joins by (RFC 0004): its object and name, or why there is none. */
+  resolveRef(ref: string): { object: string; ref: string; name: string } | "unknown" | "archived" {
+    const row = this.byRef(ref);
+    if (!row) return "unknown";
+    return row.archived ? "archived" : { object: row.object, ref: row.ref, name: row.name };
+  }
+
   /** Every Channel, archived ones included, in order. */
   list(): ChannelEntry[] {
     return this.sql.exec<Row>("SELECT * FROM channels ORDER BY position").toArray().map(entry);

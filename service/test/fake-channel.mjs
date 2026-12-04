@@ -10,18 +10,17 @@ register(
       export function resolve(spec, ctx, next) {
         if (spec === "cloudflare:workers")
           return { shortCircuit: true, url: "data:text/javascript,export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }" };
-        return next(/^\\.\\/\\w+$/.test(spec) ? spec + ".ts" : spec, ctx);
+        return next(/^\\.\\/[\\w-]+$/.test(spec) ? spec + ".ts" : spec, ctx);
       }`),
 );
 globalThis.WebSocketRequestResponsePair = class {};
 globalThis.WebSocketPair = function () {
   return [socket(), socket()];
 };
-globalThis.Response = class {
-  constructor(body, init) {
-    Object.assign(this, init, { body });
-  }
-};
+// Node's Response refuses a 101, so a 101 is a plain object; any other is a real Response.
+globalThis.Response = new Proxy(globalThis.Response, {
+  construct: (Real, [body, init]) => (init?.status === 101 ? { ...init, body } : new Real(body, init)),
+});
 const { Channel } = await import("../src/channel.ts");
 
 function socket() {
@@ -68,7 +67,8 @@ export async function channel(stored) {
   };
   const ch = new Channel(ctx, {});
   await new Promise((r) => setImmediate(r)); // the constructor's storage read
-  // `connect` gives the Channel's Response; `join` the Member's socket.
-  const connect = (name, headers = {}) => ch.fetch({ url: `http://x/?name=${name}`, headers: new Headers(headers) });
-  return { ch, connect, join: async (name) => (await connect(name), sockets.at(-1)) };
+  // `connect` gives the Channel's Response; `join` the Member's socket. `more` is any
+  // more of the query, such as `&radio=<ref>` for a join by reference.
+  const connect = (name, headers = {}, more = "") => ch.fetch({ url: `http://x/?name=${encodeURIComponent(name)}${more}`, headers: new Headers(headers) });
+  return { ch, connect, join: async (name, more) => (await connect(name, {}, more), sockets.at(-1)) };
 }
