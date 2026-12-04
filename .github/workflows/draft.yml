@@ -1,0 +1,105 @@
+# Overline Internet-Draft (issue #148): when docs/protocol.md (or this workflow)
+# changes, build the draft from its kramdown-rfc source and check it with idnits.
+#   kramdown-rfc: Markdown to RFCXML v3
+#   xml2rfc:      RFCXML to text and HTML
+#   idnits:       the IETF's nit checker, v3 (github.com/ietf-tools/idnits, the
+#                 maintained Node rewrite; the old idnits 2 shell script is frozen)
+# idnits' findings are printed to the log and the job summary but never fail the
+# job: fixing them belongs to the spec tickets. A failed build does fail it.
+# The built .xml, .txt and .html are kept as an artefact named after the docname.
+name: Draft
+
+on:
+  pull_request:
+    paths:
+      - docs/protocol.md
+      - .github/workflows/draft.yml
+  push:
+    branches: [main]
+    paths:
+      - docs/protocol.md
+      - .github/workflows/draft.yml
+
+concurrency:
+  group: draft-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # Pinned so a rebuild of the same source gives the same draft.
+  KRAMDOWN_RFC_VERSION: "1.7.43"
+  XML2RFC_VERSION: "3.35.0"
+  IDNITS_VERSION: "3.3.0"
+
+jobs:
+  draft:
+    name: Internet-Draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: .github/workflows/draft.yml
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install the tools
+        run: |
+          gem install --no-document kramdown-rfc -v "$KRAMDOWN_RFC_VERSION"
+          pip install "xml2rfc==$XML2RFC_VERSION"
+          kramdown-rfc --version
+          xml2rfc --version
+
+      - name: Docname
+        id: doc
+        run: |
+          docname=$(sed -n 's/^docname: *//p' docs/protocol.md | head -n 1)
+          test -n "$docname" || { echo "No docname in docs/protocol.md's front matter"; exit 1; }
+          echo "docname=$docname" >> "$GITHUB_OUTPUT"
+          echo "Building $docname"
+
+      - name: Build XML, text and HTML
+        env:
+          DOCNAME: ${{ steps.doc.outputs.docname }}
+        run: |
+          mkdir -p build
+          kramdown-rfc docs/protocol.md > "build/$DOCNAME.xml"
+          xml2rfc --text --html --path build "build/$DOCNAME.xml"
+          ls -l build
+
+      - name: idnits
+        shell: bash # with pipefail, so tee cannot hide an idnits crash
+        env:
+          DOCNAME: ${{ steps.doc.outputs.docname }}
+        run: |
+          # Without --fail-on, idnits exits 0 whatever it finds; only a crash fails here.
+          npx --yes "@ietf-tools/idnits@$IDNITS_VERSION" --no-progress --no-color "build/$DOCNAME.txt" | tee build/idnits.txt
+          {
+            echo "## idnits $IDNITS_VERSION on $DOCNAME.txt"
+            echo '```'
+            cat build/idnits.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.doc.outputs.docname }}
+          path: |
+            build/${{ steps.doc.outputs.docname }}.xml
+            build/${{ steps.doc.outputs.docname }}.txt
+            build/${{ steps.doc.outputs.docname }}.html
+            build/idnits.txt
+          if-no-files-found: error
+          retention-days: 30
