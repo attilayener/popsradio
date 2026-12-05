@@ -95,6 +95,23 @@ jobs:
         working-directory: .
         run: node --test talk/*.test.mjs portal/*.test.mjs beta/*.test.mjs
 
+      # talk.html with its Account closed (#449, #450): a Steward suspends the first Account
+      # through the local Steward API, and talk.html, by name and paired by reference, shows
+      # CLOSED with the line; restored, it rejoins by itself. It suspends the Account every
+      # other check here uses, so it runs on its own, after them. About two minutes.
+      - name: talk.html CLOSED while the Account is suspended, then back on its Channel
+        working-directory: .
+        env:
+          SHOTS: talk-closed-live
+        run: node --test talk/talk-closed-live.mjs
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: talk-closed-live
+          path: talk-closed-live/
+          if-no-files-found: warn
+
       - name: wrangler dev log
         if: always()
         run: cat wrangler-dev.log || true
