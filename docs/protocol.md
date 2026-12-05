@@ -30,6 +30,7 @@ normative:
 
 informative:
   RFC6562:
+  RFC4918:
   RFC6585:
   RFC8446:
   CLIENT-BEHAVIOUR:
@@ -56,6 +57,10 @@ informative:
     title: "Overline RFC 0007: Telling a Radio its Account's Transcripts are paused"
     target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0007-transcripts-paused.md
     date: 2026-12-05
+  OVERLINE-RFC0008:
+    title: "Overline RFC 0008: Telling a Radio its Account is closed"
+    target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0008-account-closed.md
+    date: 2026-12-06
   APNS:
     title: "Sending notification requests to APNs"
     target: https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns
@@ -77,8 +82,8 @@ WebSocket to a Channel service, which grants the Floor to one Talker at a time a
 passes that Talker's audio Frames to every other Member unchanged. This document
 specifies the connection, the JSON control messages, the binary audio Frame, the
 turn-taking rules, the Transcript and Private features, and how a Radio signs its
-requests with its own key, is paired or signed in, learns its Channels, and is
-woken to hear a Turn from its start.
+requests with its own key, is paired or signed in, learns its Channels, is
+woken to hear a Turn from its start, and is told when its Account is closed.
 
 --- middle
 
@@ -263,10 +268,12 @@ The service MUST answer before the upgrade with HTTP {{RFC9110}} status:
 | 404 | `The Channel is archived` | By reference, the Channel is archived |
 | 409 | `Channel full` | Ten Members are already on the Channel |
 | 410 | `Removed` | By reference, the key was removed ({{unknown-and-removed-keys}}) |
+| 423 | `Account closed` | The Radio's Account is closed, or by name, the Channel is in a closed Account ({{closed-accounts}}). Carries `Retry-After` in seconds |
 {: title="Answers before the upgrade"}
 
 A browser cannot see these codes, only that the connection failed. On 404 a
-Radio fetches its Channel list again ({{the-channel-list}}).
+Radio fetches its Channel list again ({{the-channel-list}}). On 423 it waits
+`Retry-After` ({{closed-accounts}}).
 
 A Radio that joins by reference and a Radio that joins by name land on the same
 Channel when the name resolves to that reference, and hear each other. Nothing
@@ -279,9 +286,15 @@ connection and opens a new one. A Channel holds up to ten Members.
 There is no client "join" message: the URL does that job, and `joined`
 ({{joined}}) is the answer.
 
-**Archived and deleted Channels.** When an Admin archives or deletes a Channel,
-the service closes every connection to it with status code 1000 and the reason
-`archived` or `deleted`. A paired Radio then fetches its Channel list again.
+**Archived and deleted Channels, and closed Accounts.** When an Admin archives or
+deletes a Channel, the service closes every connection to it with status code
+1000 and the reason `archived` or `deleted`. A paired Radio then fetches its
+Channel list again. When an Account is closed ({{closed-accounts}}), the service
+closes every connection on every one of its Channels with status code 1000 and
+the reason `closed`.
+
+A Radio MUST treat a close with a reason it does not know as a drop, and
+reconnect with its usual backoff ({{reconnecting}}).
 
 ## Subprotocol
 
@@ -471,6 +484,12 @@ endpoints under `/radio/` and on `/transcribe` and `/transcripts`, an error
 answer is JSON, as in `{"error":"Not paired"}`. On the WebSocket join it is a
 plain-text line. Each is how that endpoint's other refusals already are.
 
+**A closed Account comes after the key.** For a paired key whose Account is
+closed, the service answers **423** `Account closed` with `Retry-After`
+({{closed-accounts}}), after the checks above and before it looks at the
+Channel or anything else the request asks for. A removed key still gets 410,
+and an unknown one 403.
+
 When an Admin removes a Radio, the service marks its key removed and keeps that
 mark for good. It SHOULD close the Radio's open connections. A Radio that signs
 out ({{signing-out}}), and every Radio of a Person removed from the Account
@@ -529,6 +548,10 @@ with or without Channels:
 | 410 | `Removed`: this key was removed. Make a new one and register that |
 | 429 | `Too many` (below). Carries `Retry-After` in seconds |
 {: title="/radio/pair answers"}
+
+`/radio/pair` answers the same while a key's Account is closed
+({{closed-accounts}}): a paired key is still paired, and its Radio then gets
+423 from its Channel list.
 
 **The Pairing code** is six characters drawn uniformly at random from this
 alphabet of 30:
@@ -695,11 +718,17 @@ from the Person's email, since every Member on a Channel sees and hears it.
 | 409 | `Name taken` | `name` is another Radio's in the Account | Asks the person for another name |
 | 410 | `Removed` | The key was removed, or signed out | Makes a new key and signs in with that, once |
 | 415 | | `Content-Type` is not `application/json` | Its own fault: logs it |
+| 423 | `Account closed` | `account` names a closed Account, or it is absent and the Person's only Account is closed ({{closed-accounts}}). Carries `Retry-After` in seconds | Shows that the Account is closed |
 | 429 | `Too many` | Over the limits below. Carries `Retry-After` in seconds | Waits |
 {: title="/radio/sign-in answers"}
 
 Every answer is JSON, with a `Date` header, as on the other endpoints under
 `/radio/` ({{unknown-and-removed-keys}}). A refusal binds nothing.
+
+**A closed Account is refused.** A Person cannot sign a Radio in to an Account
+while it is closed ({{closed-accounts}}): the service answers 423 and binds
+nothing. A `choose` answer still lists a closed Account, since the Person knows
+their Accounts anyway, and choosing it gets the 423.
 
 **A key paired by code is refused.** A Radio already paired with a Pairing code
 gets 409 `Already paired`, and is not linked to the Person by signing in. An
@@ -754,7 +783,8 @@ reason `removed`. It answers:
 ~~~
 
 The Radio then forgets its key, makes a new one ({{the-key-pair}}), and shows
-its pairing screen, as after a 410.
+its pairing screen, as after a 410. A Radio may sign out while its Account is
+closed ({{closed-accounts}}): giving up a key is always allowed.
 
 | Status | Body | When |
 |---|---|---|
@@ -832,6 +862,7 @@ is enough. The service answers with the Radio's Channels and an `ETag`:
 | 400, 401 | A signature problem ({{signing-a-request}}) |
 | 403 | `Not paired`: show the pairing screen ({{unknown-and-removed-keys}}) |
 | 410 | `Removed`: make a new key and show the pairing screen ({{unknown-and-removed-keys}}) |
+| 423 | `Account closed`: the Radio's Account is closed ({{closed-accounts}}), in place of the list. Carries `Retry-After` in seconds |
 | 429 | `Too many`: at most one a second per key. Carries `Retry-After` in seconds |
 {: title="/radio/channels answers"}
 
@@ -858,6 +889,8 @@ Person's Channels ({{following-a-person}}).
   `/radio/push` is ({{registering-a-push-token}});
 - after the service closes its connection with the reason `archived` or
   `deleted` ({{connecting}});
+- while its Account is closed, every `Retry-After`, as {{closed-accounts}}
+  says;
 - at least once an hour while it is running, with `If-None-Match`.
 
 What a Radio does with a new list, such as staying on a renamed Channel, is
@@ -921,6 +954,7 @@ token is not an error.
 | 403 | `Not paired` | ({{unknown-and-removed-keys}}) |
 | 404 | `No such Channel` | `ref` is not on the Radio's Channel list. The Radio fetches its list again ({{the-channel-list}}) |
 | 410 | `Removed` | ({{unknown-and-removed-keys}}) |
+| 423 | `Account closed` | The Radio's Account is closed ({{closed-accounts}}). Carries `Retry-After` in seconds |
 | 429 | `Too many` | More than 10 a minute from this key. Carries `Retry-After` in seconds |
 {: title="/radio/push answers"}
 
@@ -954,7 +988,8 @@ connection to the Channel. It never pushes:
 - to a Radio on the Channel now, joined by reference;
 - more than once to a Radio for one Turn;
 - more than 20 times to one Radio in any minute. Pushes past that are dropped,
-  not queued.
+  not queued;
+- while the Account is closed ({{closed-accounts}}).
 
 The push goes out after `granted` and `talking` have been sent, and MUST NOT
 delay them. It is sent once: the service does not retry a failed push, because
@@ -1045,6 +1080,75 @@ know `/radio/push` answers it 404, and the Radio cannot be woken.
 At most one Turn of at most 3,000 Frames is kept per Channel: about 200 KB at
 codec 1, 1.9 MB at codec 0, and 4.5 MB in the worst case of 1,500-byte Frames.
 The burst to the late Radio is the same size, once.
+
+# Closed Accounts
+
+An Account may be closed for a time, by those who run the service or by its own
+Owners. It is opened again, or erased. Why it is closed is not part of this
+protocol, and the wire has one word for it, `closed`, whatever the reason. The
+reasons for the choices below are in {{OVERLINE-RFC0008}}.
+
+**While it is closed,** the service closes every connection on its Channels with
+1000 `closed` ({{connecting}}), and answers every request for it with **423**
+`Account closed` (Section 11.3 of {{RFC4918}}) and `Retry-After`, as each
+endpoint's answers table says: the Channel list, the joins by reference and by
+name, `/transcribe` with or without a Channel, `/transcripts`, `/radio/push`
+and `/radio/sign-in`. On the endpoints under `/radio/` and on `/transcribe` and
+`/transcripts` the body is JSON. On the WebSocket join it is a plain-text line,
+as every other refusal there is:
+
+~~~
+HTTP/1.1 423 Locked
+Content-Type: application/json
+Retry-After: 60
+
+{"error":"Account closed"}
+~~~
+{: title="A signed request while the Account is closed"}
+
+~~~
+HTTP/1.1 423 Locked
+Retry-After: 60
+
+Account closed
+~~~
+{: title="A join while the Account is closed"}
+
+`Retry-After` is in whole seconds (Section 10.2.3 of {{RFC9110}}). It is the
+soonest the Radio should try again. The service sends 60 for now, and may send
+more to slow Radios down. It is a pace, not a promise of when the Account
+reopens. No answer says why the Account is closed, or when it might be erased.
+
+`POST /radio/pair` ({{pairing}}) and `POST /radio/sign-out` ({{signing-out}})
+answer as before. A signed request's signature, clock and key are checked first
+({{unknown-and-removed-keys}}), so a removed key still gets 410 and an unknown
+one 403. Nothing is sent to say the Account has opened again: it has no
+connections to send on.
+
+**A Radio that gets 423, or is closed with the reason `closed`:**
+
+- keeps its key, its Channel list and the Channel it was on, and MUST NOT show
+  its pairing screen or make a new key;
+- MUST NOT try again sooner than `Retry-After`. After a close, which carries
+  none, it waits 60 seconds;
+- tries again with the request that answers first in its own flow: a paired
+  Radio fetches its Channel list ({{the-channel-list}}), and a Radio joined by
+  name joins;
+- tries again every `Retry-After` while it is in use, and once when it comes
+  back into use. It need not try while it sleeps;
+- when an answer is not 423, carries on as that answer says. A 200 list takes
+  it back to its Channel, and a 403 `Not paired` (the Account was erased and its
+  keys with it) takes it to its pairing screen.
+
+A Radio that cannot see a refusal's status, such as a browser on a WebSocket
+join, learns that the Account is closed only from the `closed` reason. It
+reconnects with its usual backoff ({{reconnecting}}).
+
+**Once the Account is erased,** its Radio keys are gone, and every signed request
+is answered as for an unknown key: **403** `Not paired`
+({{unknown-and-removed-keys}}).
+
+What a Radio shows while its Account is closed is in {{CLIENT-BEHAVIOUR}}.
 
 # Control Messages
 
@@ -1449,6 +1553,7 @@ nothing.
 | 409 | The Channel is Private ({{private}}) |
 | 410 | `Removed` ({{unknown-and-removed-keys}}) |
 | 413 | Too long |
+| 423 | `Account closed`: the Account is closed ({{closed-accounts}}), with or without `ref` or `channel`. Carries `Retry-After` in seconds. The Turn has no Transcript |
 | 429 | `Transcripts paused`: the Account's quota of transcribed minutes for today is used up. The body carries `resumes`, and `Retry-After` the seconds to it. The Turn has no Transcript, and the Radio MUST NOT send it again ({{transcripts-paused}}) |
 | 502 | Transcription failed |
 {: title="/transcribe answers"}
@@ -1456,7 +1561,7 @@ nothing.
 The service checks a request in this order, and answers the first that fails:
 a body over the limit (413), by its `Content-Length` before anything is read,
 or for a signed Turn once read; the token or the signature and the key (401,
-403, 410); the parameters and the Channel (400, 404); the Channel's mode (409);
+403, 410); the Account (423); the parameters and the Channel (400, 404); the Channel's mode (409);
 the Account's quota (429); the body (413, 400); then transcription (200, 502). The service reads the body only to check a signature
 before the quota check.
 
@@ -1504,6 +1609,7 @@ means there are no more.
 | 403 | `Not paired` ({{unknown-and-removed-keys}}) |
 | 404 | `No such Channel` or `The Channel is archived`, as for `/transcribe` |
 | 410 | `Removed` ({{unknown-and-removed-keys}}) |
+| 423 | `Account closed`, as for `/transcribe` ({{closed-accounts}}) |
 {: title="/transcripts answers"}
 
 ## Keeping Transcripts
@@ -1701,9 +1807,11 @@ first, before either side sends anything. The service drops a Frame whose
 Any change to the wire format MUST bump the version: the subprotocol, the
 `version` byte and the `v` in `joined`. Three changes are exceptions:
 
-- **A new control message.** Radios ignore messages they do not know, so adding
-  one does not bump the version (`transcript`, `transcripts`, `private`,
-  `channels`, `paused` and `replay` were added this way).
+- **A new control message or close reason.** Radios ignore messages they do not
+  know, and treat a close with a reason they do not know as a drop
+  ({{reconnecting}}), so adding either does not bump the version (`transcript`,
+  `transcripts`, `private`, `channels`, `paused` and `replay` were added this
+  way, and the close reasons `removed` and `closed`).
 - **A new codec value.** A codec value added by an RFC does not bump the version,
   provided every conforming Radio is required to decode it (codec 1 was added
   this way).
@@ -1718,8 +1826,8 @@ Any change to the wire format MUST bump the version: the subprotocol, the
   parameter may change what its own sender gets on its connection, as
   `replay=1` does, provided no other Radio's connection changes. Signed
   requests, pairing, the Channel list, joining by reference, signing in and
-  out, the quota's 429 on `/transcribe`, `/radio/push` and `replay=1` were
-  added this way.
+  out, the quota's 429 on `/transcribe`, `/radio/push`, `replay=1` and 423
+  `Account closed` were added this way.
 
 The service MUST accept every version that has shipped, so a Radio that missed an
 update keeps talking. How Radios of different versions share one Channel is for
@@ -1733,14 +1841,15 @@ Wire changes go through a numbered RFC in `docs/rfcs/` of the repository, accept
 by both authors (issue #146). Wording fixes, and the client behaviour in
 {{CLIENT-BEHAVIOUR}}, may be changed by either author.
 
-This version folds in seven accepted RFCs: RFC 0001 from issue #149, the
+This version folds in eight accepted RFCs: RFC 0001 from issue #149, the
 `overline.v1` subprotocol; RFC 0002 from issue #54, Opus as codec 1; RFC 0003
 from issue #201, Radio keys and pairing {{OVERLINE-RFC0003}}; RFC 0004 from
 issue #202, the Channel list and joining by reference {{OVERLINE-RFC0004}};
 RFC 0005 from issue #296, waking a Radio for a Turn {{OVERLINE-RFC0005}};
-RFC 0006 from issue #317, a signed-in Person's Radio {{OVERLINE-RFC0006}}; and
+RFC 0006 from issue #317, a signed-in Person's Radio {{OVERLINE-RFC0006}};
 RFC 0007 from issue #341, telling a Radio its Account's Transcripts are paused
-{{OVERLINE-RFC0007}}.
+{{OVERLINE-RFC0007}}; and RFC 0008 from issue #390, telling a Radio its Account
+is closed {{OVERLINE-RFC0008}}.
 
 # Security Considerations
 
@@ -1810,6 +1919,14 @@ Points already decided:
   Channel too ({{hearing-a-turn-from-its-start}}). With end-to-end sealing, the
   kept Frames are sealed bytes like any others.
 - **The push service's key** is a service secret, never sent to a Radio.
+- **Only a closed Account's own Radios learn it is closed.** The 423 comes after
+  the signature and key checks ({{unknown-and-removed-keys}}), so it says
+  nothing to a stranger. `/transcribe` refuses before it reads the body, so no
+  audio of a closed Account is read, transcribed or kept, and its Radios check
+  once a `Retry-After` rather than looping ({{closed-accounts}}).
+- **Erasure stays erasure.** Once an Account is erased its keys are gone, and
+  the 403 is an unknown key's answer. The service keeps no mark that a key was
+  ever in that Account, which a 410 or an answer of its own would need.
 
 # Privacy Considerations
 
@@ -1848,6 +1965,12 @@ Points already decided:
 - **`paused`** ({{paused}}) goes only to the Account's own Channels and carries
   no counts. Every Account resumes at the same 00:00 UTC, so `resumes` says
   nothing about the Account.
+- **Why an Account is closed is not on the wire** ({{closed-accounts}}). A Radio
+  is often held by someone who is not a Person of the Account, such as a child
+  or a grandparent. Whether those running the service suspended it or an Owner
+  is deleting it, and when it might be erased, is told to its Persons in the
+  Portal, not to everyone within earshot of a Radio. One word, `closed`, tells
+  the Radio all it needs.
 
 # IANA Considerations
 
@@ -1947,6 +2070,11 @@ RFC ({{changing-this-specification}}).
     with only the Channel's reference, keeping the last Turn 10 seconds past its
     `end`, the `replay` message with `frames: 0`, and staying `overline.v1`:
     the reasons and the alternatives are in {{OVERLINE-RFC0005}}.
+14. **Closed Accounts.** One word, `closed`, for a suspension and a deletion,
+    423 on every request in place of the list, checking every `Retry-After`
+    rather than a message on reopening, no reason or date on the wire, 403
+    after erasure, and staying `overline.v1`: the reasons and the alternatives
+    are in {{OVERLINE-RFC0008}}.
 
 # Implementation Notes
 {: removeInRFC="true"}
