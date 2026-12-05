@@ -5,7 +5,7 @@ The native iOS Radio (spec #293). Two parts:
 | Folder | What it is | Where it runs |
 |---|---|---|
 | `PopsRadioKit/` | A Swift package with the Radio's logic: the wire, the Floor, playout, signing. No UIKit or AVFoundation, so it builds anywhere Swift does | Linux or macOS: `swift test` |
-| `App/` + `project.yml` | The SwiftUI app, "Pop's Radio" (`nz.chrisbarlow.popsradio`, iOS 17 and later), which draws PopsRadioKit and drives the microphone and speaker | macOS with Xcode only |
+| `App/` + `project.yml` | The SwiftUI app, "Pop's Radio" (`nz.chrisbarlow.popsradio`, iOS 17 and later), which draws PopsRadioKit and drives the microphone and loudspeaker | macOS with Xcode only |
 
 The decisions behind this shape are on #294: foreground first, structured so Apple's Push to Talk framework plugs in later; pure Swift in the package; XcodeGen rather than a checked-in `.xcodeproj`.
 
@@ -55,4 +55,4 @@ Change targets, settings and Info.plist keys in `project.yml`, never in the gene
 ## What needs a person
 
 - **A Mac**, to run the app in Xcode or a simulator by hand.
-- **An iPhone**, to hear real audio and try the talk button. Running on a device needs signing, which is #309; TestFlight goes to family testers by email (#294).
+- **An iPhone**, to hear real audio and try the talk button. Running on an iPhone needs signing, which is #309; TestFlight goes to family testers by email (#294).

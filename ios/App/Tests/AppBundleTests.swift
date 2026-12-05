@@ -1,5 +1,4 @@
 import XCTest
-import PopsRadioKit
 
 /// Runs inside the app on the simulator: checks what project.yml puts in the built app.
 final class AppBundleTests: XCTestCase {
@@ -9,7 +8,6 @@ final class AppBundleTests: XCTestCase {
 
     func testTheHomeScreenNameIsPopsRadio() {
         XCTAssertEqual(infoValue("CFBundleDisplayName"), "Pop's Radio")
-        XCTAssertEqual(infoValue("CFBundleDisplayName"), Radio.name)
     }
 
     func testTheBundleIdIsTheAppStoreOne() {

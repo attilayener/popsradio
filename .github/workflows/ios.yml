@@ -63,8 +63,15 @@ jobs:
 
       - name: Pick and boot an iPhone simulator
         run: |
+          # The first iPhone on the newest iOS runtime installed (keys look like
+          # com.apple.CoreSimulator.SimRuntime.iOS-18-5), so the pick is stable.
           udid=$(xcrun simctl list devices available --json \
-            | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
+            | jq -r '[.devices | to_entries[]
+                | select(.key | test("SimRuntime\\.iOS-"))
+                | select([.value[] | select(.name | startswith("iPhone"))] | length > 0)
+                | {v: (.key | capture("iOS-(?<v>[0-9-]+)$").v | split("-") | map(tonumber)), d: .value}]
+              | sort_by(.v) | last | .d
+              | map(select(.name | startswith("iPhone"))) | sort_by(.name) | first | .udid')
           if [ -z "$udid" ] || [ "$udid" = "null" ]; then
             xcrun simctl list devices available; echo "No iPhone simulator"; exit 1
           fi
@@ -90,7 +97,7 @@ jobs:
           app=build/DerivedData/Build/Products/Debug-iphonesimulator/PopsRadio.app
           xcrun simctl install "$SIM_UDID" "$app"
           xcrun simctl launch "$SIM_UDID" nz.chrisbarlow.popsradio
-          sleep 5
+          sleep 10
           xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-simulator.png
 
       - uses: actions/upload-artifact@v4

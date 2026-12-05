@@ -42,8 +42,9 @@ targets:
     platform: iOS
     sources: [App/Tests]
     dependencies:
+      # Not PopsRadioKit as well: the app already links it, and linking it into
+      # the hosted test bundle too would give two copies of every class.
       - target: PopsRadio
-      - package: PopsRadioKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: nz.chrisbarlow.popsradio.tests
