@@ -227,6 +227,60 @@ test("if the alarm hasn't run, the next look at the directory erases it all the 
   await erasedChecks(ctx);
 });
 
+test("an erasure that stopped after the register was erased is finished by the next try", async () => {
+  const ctx = await deleteWorld();
+  const { w, start, dir, gardenObject, shedObject } = ctx;
+  await start(B);
+  // As if the directory went away after the register erased itself, before its own part.
+  for (const o of [gardenObject, shedObject]) await o.ch.erase();
+  assert.equal(w.register(B).erase(ERASES), true);
+  w.clock.at = ERASES;
+  await dir().alarm();
+  await erasedChecks(ctx);
+});
+
+test("a Channel's object that fails stops neither lookups nor a later erasure", async () => {
+  const ctx = await deleteWorld();
+  const { w, start, dir, gardenObject, portal } = ctx;
+  await start(B);
+  w.clock.at = ERASES;
+  const erase = gardenObject.ch.erase.bind(gardenObject.ch);
+  gardenObject.ch.erase = async () => {
+    throw new Error("not answering");
+  };
+  // A lookup goes on: the first Account's Owner is answered, and B is still there, closed.
+  assert.equal((await portal("/channels", "chris@example.com", {}, FIRST)).status, 200);
+  assert.equal(w.register(B).list().length, 2);
+  // The alarm tries again once it answers.
+  gardenObject.ch.erase = erase;
+  w.clock.at = ERASES + 60_000; // the alarm's next try, a minute on
+  await dir().alarm();
+  await erasedChecks(ctx);
+});
+
+test("the directory takes the register's word: a cancel it missed, or an Owner asking again, is put right", async () => {
+  const { w, start, cancel, dir, dirRows } = await deleteWorld();
+  await w.seat("ben@example.com", B, "owner");
+  await start(B);
+  // Another Owner asks again: 409, and the directory still names who started it.
+  assert.equal((await start(B, "ben@example.com")).status, 409);
+  assert.equal(dirRows("accounts").find((a) => a.id === B).deleted_by, "bea@example.com");
+  // The register cancelled, the directory not told: the alarm at the end erases nothing, and forgets it.
+  w.register(B).cancelDeletion("bea@example.com", START + DAY);
+  w.clock.at = ERASES;
+  await dir().alarm();
+  assert.equal(w.register(B).list().length, 2);
+  assert.deepEqual(
+    (({ deletion_started, deleted_by, erased }) => ({ deletion_started, deleted_by, erased }))(dirRows("accounts").find((a) => a.id === B)),
+    { deletion_started: null, deleted_by: null, erased: null },
+  );
+  // And a cancel asked again (409) puts the directory right too.
+  await start(B);
+  w.register(B).cancelDeletion("bea@example.com", ERASES + 1);
+  assert.equal((await cancel()).status, 409);
+  assert.equal(dirRows("accounts").find((a) => a.id === B).deletion_started, null);
+});
+
 test("erasing keeps the Application alarm: the next one is whichever comes first", async () => {
   const { w, start, cancel } = await deleteWorld();
   await start(B);

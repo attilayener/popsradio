@@ -170,8 +170,8 @@
 // (src/directory.ts). Adding it moves it into the Account the request is in, and from then
 // the directory sends the Radio's key to that Account only (#334).
 //
-// TEMPORARY(hack day): /admin/channels, /admin/changes and /admin/radios, without Access, for local
-// checks only. Off unless the ADMIN_PLACEHOLDER var is "on", and then it needs the test
+// TEMPORARY(hack day): /admin/channels, /admin/changes, /admin/radios and /admin/account/deletion
+// (#345), without Access, for local checks only. Off unless the ADMIN_PLACEHOLDER var is "on", and then it needs the test
 // token, `?token=`, and acts on the first Account as an Owner, as the test token does
 // everywhere (#334). Turn it on only for `wrangler dev`: `--var ADMIN_PLACEHOLDER:on` (CI
 // does), or a line in .dev.vars. wrangler.jsonc never sets it, so the deployed service
@@ -314,7 +314,7 @@ export const ROUTES: readonly Route[] = [
   { method: "DELETE", path: /^\/account\/deletion$/, roles: OWNERS, whileClosed: true, run: cancelDeletion },
 ];
 
-/** /admin/channels, /admin/changes and /admin/radios: the local-only way in, behind ADMIN_PLACEHOLDER and the test token. */
+/** /admin/channels, /admin/changes, /admin/radios and /admin/account/deletion: the local-only way in, behind ADMIN_PLACEHOLDER and the test token. */
 export async function admin(request: Request, env: Env, url: URL): Promise<Response> {
   const on = (env as Env & { ADMIN_PLACEHOLDER?: string }).ADMIN_PLACEHOLDER === "on";
   const who = on ? await identify(request, env) : null;
@@ -354,6 +354,17 @@ export function deletingText(d: Deleting): string {
 }
 
 /**
+ * The 403 for someone with `role` while the Account is closed, or null if it's open: a
+ * Steward's suspension (#343), which an Owner is told of; then an Owner's deletion (#345),
+ * which everyone is told the day of.
+ */
+async function closedAnswer(reg: Register, role: Role): Promise<Response | null> {
+  if (await reg.suspended()) return json(role === "owner" ? { error: SUSPENDED, suspended: true } : { error: NOT_OPEN }, 403);
+  const deleting = await reg.deleting();
+  return deleting ? json({ error: deletingText(deleting), deleting }, 403) : null;
+}
+
+/**
  * The route for `path`, if `c.role` may use it, and the Account isn't suspended (#343) or
  * being deleted (#345); a route open while it's closed (deleting it, or cancelling that) either way.
  */
@@ -363,9 +374,8 @@ async function serve(routes: readonly Route[], c: Ctx, path: string): Promise<Re
   const route = here.find((r) => r.method === c.request.method);
   if (!route) return json({ error: `Only ${here.map((r) => r.method).join(" or ")}` }, 405);
   if (!route.roles?.includes(c.role)) return json({ error: "Your role in this Account can't do that" }, 403);
-  if (!route.whileClosed && (await c.reg.suspended())) return json(c.role === "owner" ? { error: SUSPENDED, suspended: true } : { error: NOT_OPEN }, 403);
-  const deleting = route.whileClosed ? null : await c.reg.deleting();
-  if (deleting) return json({ error: deletingText(deleting), deleting }, 403);
+  const closed = route.whileClosed ? null : await closedAnswer(c.reg, c.role);
+  if (closed) return closed;
   const run = () => route.run(c, route.path.exec(path)!);
   // A change may alter a paired Radio's Channel list, which it then hears (#207). A GET changes nothing.
   return c.request.method === "GET" ? run() : changed(c.env, c.account, run);
@@ -845,11 +855,10 @@ async function accept(request: Request, env: Env, who: string): Promise<Response
   if (found.account === null) return startAccount(env, who, hash, b, t);
   const reg = registerOf(env, found.account);
   if ((await reg.roleOf(who)) !== null) return refused("in already");
-  // Into a suspended Account (#343): refused as its routes are, by the role the Invite gives, and the Invite stays unused.
-  if (await reg.suspended()) return json(found.role === "owner" ? { error: SUSPENDED, suspended: true } : { error: NOT_OPEN }, 403);
-  // Into an Account an Owner is deleting (#345): refused as its routes are, saying when it goes, and the Invite stays unused.
-  const deleting = await reg.deleting();
-  if (deleting) return json({ error: deletingText(deleting), deleting }, 403);
+  // Into a suspended Account (#343) or one being deleted (#345): refused as its routes are,
+  // by the role the Invite gives, and the Invite stays unused.
+  const closed = await closedAnswer(reg, found.role);
+  if (closed) return closed;
   const used = await dir.useInvite(hash, who, t);
   if (typeof used === "string") return used === "unknown" ? json({ error: "No such Invite" }, 404) : json({ error: SPENT[used] + ASK }, 410);
   const done = await reg.add(who, used.role, await reg.stillHere(used.channels), who.toLowerCase(), "invite used");
@@ -895,7 +904,7 @@ async function startDeletion(c: Ctx): Promise<Response> {
   const b = await body(c.request);
   const done = await c.reg.startDeletion(b?.confirm, c.account, c.by, now(c.env));
   if ("wrong" in done) return json({ error: `To delete the Account, type its ${done.wrong === c.account ? "id" : "name"} exactly: ${done.wrong}` }, 400);
-  await directory(c.env).startDeletion(c.account, done.started, c.by);
+  await directory(c.env).deletionChanged(c.account);
   await closeChannels(c.env, done.objects, true);
   if (!done.changed) return json({ error: "The Account is being deleted already" }, 409);
   return json((await c.reg.deleting())!);
@@ -908,9 +917,11 @@ async function startDeletion(c: Ctx): Promise<Response> {
  */
 async function cancelDeletion(c: Ctx): Promise<Response> {
   const done = await c.reg.cancelDeletion(c.by, now(c.env));
-  if (done === "not deleting") return json({ error: "The Account isn't being deleted" }, 409);
   if (done === "too late") return json({ error: "Too late: the Account's 30 days are up, and it is being erased" }, 410);
-  await directory(c.env).cancelDeletion(c.account);
+  // Not being deleted: the directory still takes the register's word, so a cancel whose
+  // directory call failed is put right by asking again.
+  await directory(c.env).deletionChanged(c.account);
+  if (done === "not deleting") return json({ error: "The Account isn't being deleted" }, 409);
   await closeChannels(c.env, done.objects, done.closed);
   return json({ cancelled: true });
 }

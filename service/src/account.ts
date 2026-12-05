@@ -836,26 +836,33 @@ export class Account extends DurableObject<Env> {
   }
 
   /** When an Owner started deleting the Account (#345), in ms, and who; null if no one is. */
-  deletion(): { started: number; by: string } | null {
+  deletion(): Deletion | null {
     const row = this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'deleting'").toArray()[0];
-    return row ? (JSON.parse(row.value) as { started: number; by: string }) : null;
+    return row ? (JSON.parse(row.value) as Deletion) : null;
+  }
+
+  /** Whether the Account has been erased (#345): the one thing its register keeps, so a retried erasure can finish. */
+  erased(): boolean {
+    return this.sql.exec("SELECT 1 FROM settings WHERE key = 'erased'").toArray().length > 0;
   }
 
   /**
    * An Owner starts deleting the Account at `now` (#345), having typed `typed`: its name,
    * or with none, its id `id` (spaces round it forgiven). One `deletion started` entry. If
    * it is being deleted already, `changed` is false and nothing is written; the caller's
-   * role check comes first. The deletion as it stands, and every Channel's object, for the
-   * caller to close; they're given either way, so asking again puts right one that missed.
+   * role check comes first. The deletion as it stands (who started it, not who asked again),
+   * and every Channel's object, for the caller to close; they're given either way, so asking
+   * again puts right one that missed.
    */
-  startDeletion(typed: unknown, id: string, by: string, now: number): { changed: boolean; started: number; objects: string[] } | { wrong: string } {
+  startDeletion(typed: unknown, id: string, by: string, now: number): { changed: boolean; deletion: Deletion; objects: string[] } | { wrong: string } {
     const was = this.deletion();
-    if (was !== null) return { changed: false, started: was.started, objects: this.channelObjects() };
+    if (was !== null) return { changed: false, deletion: was, objects: this.channelObjects() };
     const want = this.name() ?? id;
     if (typeof typed !== "string" || typed.trim() !== want) return { wrong: want };
-    this.sql.exec("INSERT INTO settings (key, value) VALUES ('deleting', ?)", JSON.stringify({ started: now, by: by.toLowerCase() }));
+    const deletion: Deletion = { started: now, by: by.toLowerCase() };
+    this.sql.exec("INSERT INTO settings (key, value) VALUES ('deleting', ?)", JSON.stringify(deletion));
     this.record(by, "deletion started", {});
-    return { changed: true, started: now, objects: this.channelObjects() };
+    return { changed: true, deletion, objects: this.channelObjects() };
   }
 
   /**
@@ -888,7 +895,8 @@ export class Account extends DurableObject<Env> {
    * state, Persons, settings, usage and record of changes. Only the directory calls it,
    * once every Channel's object has erased its own; false, erasing nothing, unless its 30
    * days are up at `now`. Every table is emptied, so nothing is left to read; the tables
-   * stay, so a late call answers as an empty Account rather than failing. Once erased,
+   * stay, so a late call answers as an empty Account rather than failing; one `erased`
+   * setting is left, so the directory knows to finish if it failed after this. Once erased,
    * nothing reaches it: the directory holds none of its Persons or Radio keys.
    */
   erase(now: number): boolean {
@@ -898,6 +906,7 @@ export class Account extends DurableObject<Env> {
       .toArray()
       .map((t) => t.name);
     for (const t of tables) this.sql.exec(`DELETE FROM "${t}"`);
+    this.sql.exec("INSERT INTO settings (key, value) VALUES ('erased', ?)", String(now));
     this.lastList.clear();
     console.log("account erased");
     return true;
@@ -977,6 +986,12 @@ export class Account extends DurableObject<Env> {
 }
 
 /** A deletion as the Portal and the Steward see it (#345): when it started, and when the Account is erased, as ISO times. */
+/** An Owner's deletion as the register keeps it (#345): when it started, in ms, and which Owner. */
+export interface Deletion {
+  started: number;
+  by: string;
+}
+
 export interface Deleting {
   started: string;
   erases: string;

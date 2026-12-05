@@ -74,7 +74,7 @@
 // that is due first too, so none is reached after its time if the alarm is late.
 
 import { DurableObject } from "cloudflare:workers";
-import type { Role } from "./account.ts";
+import type { Deletion, Role } from "./account.ts";
 import { Radios, newRef, type CodeEntry, type PairAnswer, type Waiting } from "./radios.ts";
 import { INVITE_MS, ERASE_MS, DELETE_MS, now } from "./clock.ts";
 import { hashOf, newToken } from "./random.ts";
@@ -186,8 +186,14 @@ export function firstOwners(env: Env): string[] {
 export class Directory extends DurableObject<Env> {
   private sql: SqlStorage;
   private settled: Promise<string> | null = null;
-  /** The Accounts being erased now (#345), so two lookups at once erase each once. */
-  private erasing = new Map<string, Promise<void>>();
+  /**
+   * Each Account's deletion work in hand (#345): its syncs from the register and its
+   * erasure run one at a time, so an older answer from the register can't land over a
+   * newer one, and two lookups at once erase it once.
+   */
+  private deletionWork = new Map<string, Promise<void>>();
+  /** When each Account's erasure last failed (#345): a lookup leaves it to the alarm for a minute, so one stuck Channel slows nothing else. */
+  private eraseFailed = new Map<string, number>();
   /** Keys waiting for an Admin. They have no Account yet, so nothing is recorded for them. */
   private waiting: Radios;
 
@@ -390,11 +396,7 @@ export class Directory extends DurableObject<Env> {
   async alarm(): Promise<void> {
     const t = now(this.env);
     this.sweep(t);
-    try {
-      await this.sweepAccounts(t);
-    } catch (e) {
-      console.error("an Account wasn't erased; trying again", e);
-    }
+    await this.sweepAccounts(t, false);
     await this.schedule();
   }
 
@@ -412,48 +414,74 @@ export class Directory extends DurableObject<Env> {
   }
 
   /**
-   * An Owner started deleting Account `account` at `started` (#345), as its register has
-   * it: kept, so it is erased 30 days on. The register first, then this, so a retry puts
-   * it right; the same again changes nothing.
+   * An Owner started or cancelled deleting Account `account` (#345): the directory takes
+   * the deletion from the register, which has the truth, and keeps when it started and
+   * who started it, so it is erased 30 days on; or forgets it. The register changes first,
+   * then this, so a retry puts it right, and two Owners at once leave it as the register is.
    */
-  async startDeletion(account: string, started: number, by: string): Promise<void> {
-    this.sql.exec("UPDATE accounts SET deletion_started = ?, deleted_by = ? WHERE id = ? AND erased IS NULL", started, by.toLowerCase(), account);
+  async deletionChanged(account: string): Promise<void> {
+    await this.inTurn(account, async () => {
+      const reg = this.env.ACCOUNT.get(this.env.ACCOUNT.idFromString(account));
+      this.keepDeletion(account, await reg.deletion());
+    });
     await this.schedule();
   }
 
-  /** An Owner cancelled deleting Account `account` (#345), as its register has it: it won't be erased. */
-  async cancelDeletion(account: string): Promise<void> {
-    this.sql.exec("UPDATE accounts SET deletion_started = NULL, deleted_by = NULL WHERE id = ? AND erased IS NULL", account);
-    await this.schedule();
+  /** The directory's copy of Account `account`'s deletion (#345), as its register has it; unchanged once it is erased. */
+  private keepDeletion(account: string, d: Deletion | null): void {
+    this.sql.exec("UPDATE accounts SET deletion_started = ?, deleted_by = ? WHERE id = ? AND erased IS NULL", d?.started ?? null, d?.by ?? null, account);
   }
 
-  /** Erases every Account whose 30 days were up by `now` (#345). Each is erased once, however many ask at once. */
-  private async sweepAccounts(now: number): Promise<void> {
+  /** Runs `work` on Account `account`'s deletion once what's in hand for it is done (#345). */
+  private inTurn(account: string, work: () => Promise<void>): Promise<void> {
+    const next = (this.deletionWork.get(account) ?? Promise.resolve()).catch(() => {}).then(work);
+    // Held without its failure, which `next` hands the caller.
+    const held: Promise<void> = next
+      .catch(() => {})
+      .finally(() => {
+        if (this.deletionWork.get(account) === held) this.deletionWork.delete(account);
+      });
+    this.deletionWork.set(account, held);
+    return next;
+  }
+
+  /**
+   * Erases every Account whose 30 days were up by `now` (#345), each in its turn. One that
+   * fails is logged and the rest go on; a `lazy` sweep (a lookup's) skips one that failed
+   * in the last minute, and one with other work in hand, leaving them to the alarm.
+   */
+  private async sweepAccounts(now: number, lazy: boolean): Promise<void> {
     const due = this.sql
       .exec<{ id: string }>("SELECT id FROM accounts WHERE deletion_started IS NOT NULL AND erased IS NULL AND deletion_started <= ?", now - DELETE_MS)
       .toArray();
     for (const { id } of due) {
-      let erasing = this.erasing.get(id);
-      if (!erasing) {
-        erasing = this.eraseAccount(id, now).finally(() => this.erasing.delete(id));
-        this.erasing.set(id, erasing);
+      if (lazy && (this.deletionWork.has(id) || now - (this.eraseFailed.get(id) ?? -Infinity) < 60_000)) continue;
+      try {
+        await this.inTurn(id, () => this.eraseAccount(id, now));
+        this.eraseFailed.delete(id);
+      } catch (e) {
+        this.eraseFailed.set(id, now);
+        console.error("an Account wasn't erased; the alarm tries again", e);
       }
-      await erasing;
     }
   }
 
   /**
    * Erases Account `id` (#345): every Channel's object first, then the register, which
-   * checks for itself that its deletion is due (so a cancel can't cross it), then the
-   * directory's Persons, Radio keys and Invites of it, keeping only its row, with one
-   * `erased` entry. If a step fails, the next try starts again: each is safe to repeat.
+   * checks for itself that its deletion is due (so a cancel can't cross it) and keeps a
+   * mark that it was erased, then the directory's Persons, Radio keys and Invites of it,
+   * keeping only its row, with one `erased` entry. If a step fails, the next try picks up
+   * where it stopped. If the register isn't being deleted after all, the directory takes
+   * the register's word for it and keeps no erasure.
    */
   private async eraseAccount(id: string, now: number): Promise<void> {
-    const reg = this.env.ACCOUNT.get(this.env.ACCOUNT.idFromString(id));
-    if (!(await reg.dueForErasure(now))) return;
-    for (const object of await reg.channelObjects()) await this.env.CHANNEL.get(this.env.CHANNEL.idFromName(object)).erase();
-    if (!(await reg.erase(now))) return;
     if (this.sql.exec("SELECT 1 FROM accounts WHERE id = ? AND erased IS NULL", id).toArray().length === 0) return;
+    const reg = this.env.ACCOUNT.get(this.env.ACCOUNT.idFromString(id));
+    if (!(await reg.erased())) {
+      if (!(await reg.dueForErasure(now))) return this.keepDeletion(id, await reg.deletion());
+      for (const object of await reg.channelObjects()) await this.env.CHANNEL.get(this.env.CHANNEL.idFromName(object)).erase();
+      if (!(await reg.erase(now))) return;
+    }
     this.sql.exec("DELETE FROM persons WHERE account = ?", id);
     this.sql.exec("DELETE FROM radio_keys WHERE account = ?", id);
     this.sql.exec("DELETE FROM invites WHERE account = ?", id);
@@ -464,15 +492,11 @@ export class Directory extends DurableObject<Env> {
   /**
    * The first Account settled, and every deleted Account that is due erased: what every
    * lookup waits for, so no Account is reached after its time. An erasure that fails here
-   * is left to the alarm: the Account stays closed meanwhile, and the lookup goes on.
+   * is logged and left to the alarm: the Account stays closed meanwhile, and the lookup goes on.
    */
   private async ready(): Promise<string> {
     const first = await this.settle();
-    try {
-      await this.sweepAccounts(now(this.env));
-    } catch (e) {
-      console.error("an Account wasn't erased; the alarm tries again", e);
-    }
+    await this.sweepAccounts(now(this.env), true);
     return first;
   }
 
