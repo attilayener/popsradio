@@ -86,6 +86,9 @@ jobs:
           xcrun simctl bootstatus "$udid"
           echo "SIM_UDID=$udid" >> "$GITHUB_ENV"
 
+      # Signed ad hoc ("Sign to Run Locally"), not unsigned: an unsigned app has no
+      # entitlements, and the Keychain refuses it (-34018), which the Radio key's tests
+      # need (#306). Ad hoc needs no certificate or secret.
       - name: xcodebuild test
         run: |
           mkdir -p build
@@ -94,7 +97,7 @@ jobs:
             -scheme PopsRadio \
             -destination "id=$SIM_UDID" \
             -derivedDataPath build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
             | tee build/xcodebuild-test.log | grep -E "^(Test |\*\*|.*error:)" || true
           grep -q '\*\* TEST SUCCEEDED \*\*' build/xcodebuild-test.log
 
