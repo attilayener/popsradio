@@ -11,6 +11,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
@@ -232,18 +233,20 @@ class ChannelClient(
     private inner class Listener : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) = main.post {
             if (webSocket !== socket) return@post
-            val answer = Subprotocol.check(response.header(Subprotocol.HEADER))
-            if (answer is Subprotocol.Answer.Fail) {
-                // Fail the connection (RFC 6455 4.1, protocol.md "When they disagree"): not connected.
-                Log.w(TAG, "Subprotocol: ${answer.why}; failing the connection")
-                webSocket.cancel()
-                scheduleReconnect("bad subprotocol")
-                return@post
+            when (val answer = Subprotocol.check(response.header(Subprotocol.HEADER))) {
+                is Subprotocol.Answer.Fail -> {
+                    // Fail the connection (RFC 6455 4.1, protocol.md "When they disagree"): not connected.
+                    Log.w(TAG, "Subprotocol: ${answer.why}; failing the connection")
+                    webSocket.cancel()
+                    scheduleReconnect("bad subprotocol")
+                }
+                is Subprotocol.Answer.Agreed -> {
+                    agreed = answer
+                    Log.i(TAG, "Subprotocol: offered ${Subprotocol.OFFER}, the service answered ${answer.subprotocol ?: "nothing"}")
+                    main.removeCallbacks(ping)
+                    main.postDelayed(ping, PING_MS)
+                }
             }
-            agreed = answer
-            Log.i(TAG, "Subprotocol: offered ${Subprotocol.OFFER}, the service answered ${(answer as Subprotocol.Answer.Agreed).subprotocol ?: "nothing"}")
-            main.removeCallbacks(ping)
-            main.postDelayed(ping, PING_MS)
         }.let { }
 
         // A socket that's been replaced or stopped may still deliver a message or two:
@@ -325,8 +328,8 @@ class ChannelClient(
                 Log.i(TAG, "Joined #$label as id $you, Overline v$v")
                 turn.you = you
                 val members = mutableMapOf<Int, String>()
-                val arr = m.optJSONArray("members")
-                for (i in 0 until (arr?.length() ?: 0)) arr!!.getJSONObject(i).let { members[it.getInt("id")] = it.getString("name") }
+                val arr = m.optJSONArray("members") ?: JSONArray()
+                for (i in 0 until arr.length()) arr.getJSONObject(i).let { members[it.getInt("id")] = it.getString("name") }
                 mode.joined(ChannelMode.fromJoined(m))
                 paused.joined() // if the Account is still paused, a `paused` follows `transcripts`
                 events.onJoined(you, members, if (m.isNull("talking")) null else m.optInt("talking"))
@@ -366,7 +369,6 @@ class ChannelClient(
             else -> Unit // unknown types are ignored, so later versions can add them
         }
     }
-
 
     companion object {
         const val TAG = "PopsChannel"

@@ -5,9 +5,9 @@ import java.net.URL
 
 /**
  * Sends this R1's own Turn as a WAV to the Channel service's /transcribe (Workers AI
- * Whisper, #52), naming the Channel by its reference, `who` and `spurt`, signed (#208), so the service sends its words to
- * every Member as a `transcript` (#99, docs/protocol.md "Transcripts"). [post] blocks:
- * call it off the main thread.
+ * Whisper, #52), naming the Channel by its reference, `who` and `spurt`, signed (#208),
+ * so the service sends its words to every Member as a `transcript` (#99,
+ * docs/protocol.md "Transcripts"). [post] blocks: call it off the main thread.
  */
 object Transcriber {
     /** The words in an answer like {"text": " Hello. "}, trimmed; "" if there are none. */
