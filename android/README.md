@@ -13,7 +13,7 @@ The app for the flashed Rabbit R1s. It talks to the [channel service](../service
   Under it are the channel and the members.
 - **Talking:** hold the **side button** (F9, from our [Magisk module](../tools/r1/magisk-module-ptt)) or the on-screen **HOLD TO TALK**. That sends `floor`, and the microphone's Frames go out once `granted` until release, then `end`. Frames keep coming while the button is held, quiet or not, because the service ends a turn after 1.5 s with no frames.
 - **Listening:** plays the Talker's voice, and shows their name and counts their frames.
-- **The audio seam** (`AudioSeam.kt`, #63). The Channel client (`ChannelClient`) has no audio code. While the Talker holds the Floor it sends whatever a **Frame source** gives it every 20 ms, and it hands each heard Frame's audio, with its header, to a **Frame sink**. The source starts when the button goes down, so Pre-roll can live in it. `TurnSender` holds the Talker's side of a Turn (Pre-roll out from `seq` 0 on `granted`, thrown away on `denied`, sent then `end` if the button comes up before `granted`), and `FrameHeader` the 8-byte header. Both are plain Kotlin with JVM tests: `./gradlew testDebugUnitTest`.
+- **The audio seam** (`AudioSeam.kt`, #63). The Channel client (`ChannelClient`) has no audio code. While the Talker holds the Floor it sends whatever a **Frame source** gives it every 20 ms, and it hands each heard Frame's audio, with its header, to a **Frame sink**. The source starts when the button goes down, so Pre-roll can live in it. `TurnSender` holds the Talker's side of a Turn (Pre-roll out from `seq` 0 on `granted`, thrown away on `denied`, sent then `end` if the button comes up before `granted`), and `FrameHeader` the 8-byte header. Both are plain Kotlin with JVM tests: `./gradlew testR1DebugUnitTest testPhoneDebugUnitTest`.
 
 - **Playback** (`PlaybackSink`, `Playout`, #43). Each heard Turn plays on the **media stream**, whose volume the home screen pins on every R1, so both R1s play at the same loudness. A Turn starts 80 ms after its first Frame arrives, gaps in `seq` play as silence, and a new `sender` or `spurt` is a new Turn, played once the one before has drained. If the network stalls, it plays silence and waits for the late Frame rather than skipping it, because Frames arrive in order over one WebSocket. After `end`, it plays out what's left and stops the AudioTrack. Each Turn's counts go to logcat: `adb logcat -s PopsPlayback` gives lines like `Turn played: 150 Frames, 0 gaps, 0 stalls, 0 underruns`.
 
@@ -101,10 +101,27 @@ echo "popsradio.token=<the shared test token>" > secrets.properties   # ask Chri
 Then build:
 
 ```
-JAVA_HOME=$(mise where java) ANDROID_HOME=~/Android/Sdk ./gradlew assembleDebug
+JAVA_HOME=$(mise where java) ANDROID_HOME=~/Android/Sdk ./gradlew assembleR1Debug
 ```
 
-That gives `app/build/outputs/apk/debug/app-debug.apk`, about 11 MB (4 MB before Bouncy Castle and ZXing). The first build downloads Gradle and the plugin. After that it takes about 30 s.
+That gives `app/build/outputs/apk/r1/debug/app-r1-debug.apk`, about 11 MB (4 MB before Bouncy Castle and ZXing). The first build downloads Gradle and the plugin. After that it takes about 30 s.
+
+### Two flavours: `r1` and `phone`
+
+The same code builds two apps (#427, #428), both with the application id `nz.chrisbarlow.popsradio`, so an R1 updated from an older build keeps its Radio key:
+
+| Flavour | What it is | Its own code |
+|---|---|---|
+| `r1` | This app, for the R1: the radio screen, home screen, wheel, side button and `RadioService` | `app/src/r1/`, with its JVM tests in `app/src/testR1/` |
+| `phone` | The app for an ordinary Android phone. So far a placeholder screen saying "Pop's Radio" | `app/src/phone/` |
+
+Everything else, the Channel client, Radio key, audio, sounds and Transcripts, is shared in `app/src/main/`, with its tests in `app/src/test/`. A change there is checked on both flavours:
+
+```
+./gradlew testR1DebugUnitTest testPhoneDebugUnitTest assembleR1Debug assemblePhoneDebug
+```
+
+CI runs that, keeps both debug APKs with the run (`app-r1-debug`, `app-phone-debug`), and starts the phone APK on an emulator and screenshots it (`phone-emulator-screenshot`).
 
 ## Install on an R1
 
@@ -133,7 +150,7 @@ From then on, with the R1 and the laptop on **the same network** (an R1 on a pho
 
 ```
 adb connect <ip>:5555
-adb -s <ip>:5555 install -r -g app/build/outputs/apk/debug/app-debug.apk
+adb -s <ip>:5555 install -r -g app/build/outputs/apk/r1/debug/app-r1-debug.apk
 ```
 
 To find an R1 whose address you don't know, look for the port on the network, then check which R1 answered:

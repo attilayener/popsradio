@@ -8,17 +8,17 @@
 # Usage: install-app.sh <adb serial>     e.g. install-app.sh 9191...
 # The R1's name and Channels are an Admin's, in the Portal (#208): the radio screen shows
 # the pairing screen until an Admin adds it.
-# Build the APK first: cd android && ./gradlew assembleDebug
+# Build the R1 flavour's APK first: cd android && ./gradlew assembleR1Debug
 # Undo the lock screen: adb shell locksettings set-disabled false
 # Undo the home screen: adb shell cmd role add-role-holder android.app.role.HOME app.olauncher 0
 #   (or remove the app: adb shell pm uninstall nz.chrisbarlow.popsradio)
 set -euo pipefail
 serial=${1:?Usage: $0 <adb serial>}
 adb=(adb -s "$serial")
-apk="$(cd "$(dirname "$0")/../../android" && pwd)/app/build/outputs/apk/debug/app-debug.apk"
+apk="$(cd "$(dirname "$0")/../../android" && pwd)/app/build/outputs/apk/r1/debug/app-r1-debug.apk"
 pkg=nz.chrisbarlow.popsradio
 
-[[ -f $apk ]] || { echo "No APK at $apk. Build it first: cd android && ./gradlew assembleDebug" >&2; exit 1; }
+[[ -f $apk ]] || { echo "No APK at $apk. Build it first: cd android && ./gradlew assembleR1Debug" >&2; exit 1; }
 # -g grants the microphone (RECORD_AUDIO) at install, so nobody taps a dialog on the R1.
 "${adb[@]}" install -r -g "$apk"
 "${adb[@]}" shell cmd role add-role-holder android.app.role.HOME "$pkg" 0

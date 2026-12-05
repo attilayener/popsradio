@@ -24,7 +24,8 @@ Each lane keeps to its own folder, so two agents never edit the same files.
 
 | Label | Folder | Notes |
 |---|---|---|
-| `lane:r1` | `android/` | Needs an R1 over adb. Build and install as in [`android/README.md`](android/README.md) |
+| `lane:r1` | `android/`, except `android/app/src/phone/` | The R1 flavour. Needs an R1 over adb. Build and install as in [`android/README.md`](android/README.md) |
+| `lane:android` | `android/app/src/phone/`, plus shared code in `android/app/src/main/` when a ticket needs it | The phone flavour. A ticket that changes shared code says so, and runs the R1 flavour's tests too (`./gradlew testR1DebugUnitTest testPhoneDebugUnitTest`). CI starts the phone APK on an emulator and screenshots it. Build as in [`android/README.md`](android/README.md) |
 | `lane:web` | `talk.html` at the repo root, and its files in `talk/` | The site is served by GitHub Pages at `popsradio.chrisbarlow.nz` |
 | `lane:service` | `service/` | Run and test it as in [`service/README.md`](service/README.md) |
 | `lane:core` | `core/` | The plain C that the ESP32 Radio shares with any other C build. Needs no hardware: test it with `make -C core test` |
