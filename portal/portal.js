@@ -5,6 +5,8 @@
 // The API is at the same origin, behind the same Cloudflare Access sign-in as the page,
 // so there's no token and no CORS. Every answer is JSON; an error is {"error": "..."}.
 
+import { regionText } from "./start.js?v=336-start";
+
 const API = "/portal/api/channels";
 const CHANGES = "/portal/api/changes"; // the record of Admins' changes (#252)
 const ACCOUNTS = "/portal/api/accounts"; // the Accounts the Person is in, with their role in each (#337)
@@ -81,7 +83,8 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account
     invites: async () => (await call("GET", "", undefined, INVITES)).list,
     invite: (email, role, channels) => call("POST", "", { email, role, channels }, INVITES),
     revoke: (id) => call("DELETE", `/${id}`, undefined, INVITES),
-    accept: (token) => call("POST", "", { token }, ACCEPT),
+    // An Invite to start a new Account (#336) also takes the Account's name and region.
+    accept: (token, start) => call("POST", "", start ? { token, name: start.name, region: start.region } : { token }, ACCEPT),
     openInvite: (token) => call("POST", "", { token }, OPEN),
     radios: async () => (await call("GET", "", undefined, RADIOS)).list,
     peekCode: (code) => call("GET", `/code/${encodeURIComponent(code)}`, undefined, RADIOS),
@@ -232,8 +235,9 @@ export function acceptedText(label, role) {
 
 /**
  * An Invite to start a new Account (#333), from the beta, as its link's page says it:
- * who it's for, what comes next, and until when. `notYet` is TEMPORARY(#336): accepting
- * one isn't built yet. `timeZone` is for the tests; the page uses the browser's.
+ * who it's for, what comes next, and until when. Accepting it, the Person names the
+ * Account and confirms its region (#336: start.js). `timeZone` is for the tests; the
+ * page uses the browser's.
  */
 export function newAccountInvite(inv, locale = "en-NZ", timeZone = undefined) {
   const until = new Date(inv.expires).toLocaleDateString(locale, { day: "numeric", month: "long", timeZone });
@@ -241,12 +245,11 @@ export function newAccountInvite(inv, locale = "en-NZ", timeZone = undefined) {
     title: "You're invited to the Pop's Radio beta",
     lead: `This Invite is for ${inv.email}: to start your own Account on Pop's Radio, as its Owner.`,
     steps: [
-      `Accept the Invite here, signed in as ${inv.email}. That makes your Account.`,
+      "Accept the Invite, then name your Account and confirm its region. That makes your Account.",
       "Add a Channel or two: one for each group who talk together.",
       "Add your Radios, and invite your people.",
     ],
     until: `The link works once, until ${until}.`,
-    notYet: "Accepting isn't ready yet: we're finishing it now. Keep the link and open it again soon. If it runs out first, we'll send you a new one.",
   };
 }
 
@@ -401,6 +404,8 @@ export function changeParts(e) {
       return ["joined with an Invite", ...(ROLE_GIVEN[e.role] ? [" as", ROLE_GIVEN[e.role]] : [])];
     case "moved in":
       return ["moved the Account in"];
+    case "created Account": // its first entry (#336), by its first Owner
+      return ["started the Account ", name, ...(e.region ? [` in ${regionText(e.region)}`] : [])];
     case "quota changed": // by a Steward (#342)
       return [`set the daily Transcripts quota from ${e.from} to ${minutesText(e.minutes)}`];
     case "renamed":

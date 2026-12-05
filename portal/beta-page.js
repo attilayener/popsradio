@@ -1,10 +1,10 @@
 // The Portal's Beta area page (#331, #332): draws the Applications, filtered, one in full
 // with its notes, and the Steward record, and wires a Steward's notes and decisions. The
 // logic is in beta.js, where the tests can reach it.
-import { betaApi, statusText, placeText, groupText, emptyText, recordText } from "./beta.js?v=333-invite";
-import { filtered, statusChoices, countryChoices, answerRows, decisions, decisionText, decidedText, noteProblem, idFromHash } from "./beta.js?v=333-invite";
-import { inviteActions, inviteActionText, inviteStateText, invitedText, revokedText, revokeInviteWarning, INVITED_NOTE } from "./beta.js?v=333-invite";
-import { whenText } from "./portal.js?v=333-invite";
+import { betaApi, statusText, placeText, groupText, emptyText, recordText } from "./beta.js?v=336-start";
+import { filtered, statusChoices, countryChoices, answerRows, decisions, decisionText, decidedText, noteProblem, idFromHash } from "./beta.js?v=336-start";
+import { inviteActions, inviteActionText, inviteStateText, invitedText, revokedText, revokeInviteWarning, INVITED_NOTE } from "./beta.js?v=336-start";
+import { whenText } from "./portal.js?v=336-start";
 
 const api = betaApi();
 const $ = (id) => document.getElementById(id);

@@ -4,7 +4,7 @@
 // this origin, behind the same Access sign-in as the rest of the Portal. Anyone but a
 // Steward gets 404 there, as if it weren't.
 import { countryName, RADIOS, WIFI } from "../beta/form.js?v=332-review";
-import { expiresText, inviteMadeText } from "./portal.js?v=333-invite";
+import { expiresText, inviteMadeText } from "./portal.js?v=336-start";
 
 const API = "/portal/api/beta";
 
@@ -108,7 +108,10 @@ const RADIO_WORDS = Object.fromEntries(RADIOS.map((r) => [r.value, r.text]));
 const WIFI_WORDS = Object.fromEntries(WIFI.map((w) => [w.value, w.text]));
 const yes = (b) => (b ? "Yes" : "No");
 
-/** An Application in full, as label and answer, in the form's order. */
+/**
+ * An Application in full, as label and answer, in the form's order. A joined one (#336)
+ * keeps only its name, email, place, group and size: the rest is erased, so has no row.
+ */
 export function answerRows(a, locale = "en-NZ") {
   return [
     ["Name", a.name],
@@ -118,12 +121,12 @@ export function answerRows(a, locale = "en-NZ") {
     ["Group", groupText(a)],
     ["Ages", a.ages],
     ["Languages", a.languages],
-    ["Radios", a.radios.map((r) => RADIO_WORDS[r] ?? r).join("; ")],
-    ["Wi-Fi at the older person's home", WIFI_WORDS[a.wifi] ?? a.wifi],
+    ["Radios", a.radios?.map((r) => RADIO_WORDS[r] ?? r).join("; ")],
+    ["Wi-Fi at the older person's home", a.wifi === undefined ? undefined : (WIFI_WORDS[a.wifi] ?? a.wifi)],
     ["Hopes it solves", a.hopes],
-    ["Will give feedback", yes(a.feedback)],
-    ["Will join a short call", yes(a.call)],
-  ];
+    ["Will give feedback", a.feedback === undefined ? undefined : yes(a.feedback)],
+    ["Will join a short call", a.call === undefined ? undefined : yes(a.call)],
+  ].filter(([, answer]) => answer !== undefined);
 }
 
 /** What a Steward may do to an Application with `status`: approve, decline, both or neither. */
@@ -167,6 +170,7 @@ const ACTION_WORDS = {
   invited: "sent an Invite",
   resent: "resent the Invite",
   revoked: "revoked the Invite",
+  joined: "started their Account", // #336
 };
 
 /** An entry in the Steward record as words: who, what, and to which Application. */
