@@ -54,6 +54,11 @@ export function betaApi(fetchImpl = globalThis.fetch.bind(globalThis)) {
     invite: (id) => call("POST", `/applications/${id}/invite`),
     resend: (id) => call("POST", `/applications/${id}/invite/resend`),
     revokeInvite: (id) => call("DELETE", `/applications/${id}/invite`),
+    // The Accounts view (#343): each Account's usage counts; its quota; suspending and restoring it.
+    accounts: async () => (await call("GET", "/accounts")).list,
+    setQuota: (account, minutes) => call("PUT", `/accounts/${encodeURIComponent(account)}/quota`, { minutes }),
+    suspend: (account) => call("POST", `/accounts/${encodeURIComponent(account)}/suspend`),
+    restore: (account) => call("POST", `/accounts/${encodeURIComponent(account)}/restore`),
   };
 }
 
@@ -169,9 +174,13 @@ const ACTION_WORDS = {
   revoked: "revoked the Invite",
 };
 
-/** An entry in the Steward record as words: who, what, and to which Application. */
+/** An entry in the Steward record as words: who, what, and to which Application or Account (#342, #343). */
 export function recordText(e, names = new Map()) {
   const who = e.by === "applicant" ? "The applicant" : e.by === "service" ? "The service" : e.by;
+  if (e.account !== undefined) {
+    const what = e.action === "set quota" ? `set the quota from ${e.from} to ${minutesText(e.minutes)}` : e.action;
+    return `${who} ${what}: ${accountTitle(e)}`;
+  }
   const which = names.get(e.application) ?? `Application ${shortId(e.application)}`;
   if (e.action === "noted") return `${who} added a note: ${which}`;
   return `${who} ${ACTION_WORDS[e.action] ?? e.action}: ${which}`;
@@ -220,4 +229,76 @@ export function revokeInviteWarning(a) {
 /** What a Steward is told once it's revoked. */
 export function revokedText(a) {
   return `Revoked ${a.name}'s Invite. The Application is approved again.`;
+}
+
+// The Accounts view (#343, spec #327 "Steward area"): each Account's usage counts only,
+// never a name, an email, a Channel or a Transcript (ADR 0002); its daily quota of
+// transcribed minutes (#342); and suspending and restoring it.
+
+const minutesText = (n) => `${n} minute${n === 1 ? "" : "s"}`;
+const turnsText = (n) => `${n} Turn${n === 1 ? "" : "s"}`;
+
+/** An Account as the view names it: by its id, short, since it shows nothing else of it. */
+export function accountTitle(a) {
+  return `Account ${shortId(a.account)}`;
+}
+
+/** Seconds as whole minutes, or "under 1" for a few seconds. */
+const minutesOf = (seconds) => (seconds > 0 && seconds < 30 ? "under 1" : String(Math.round(seconds / 60)));
+
+/** An Account's counts, as label and value. Today's minutes are out of its quota. */
+export function usageRows(a) {
+  const today = a.today.turns === 0 ? "No Turns" : `${turnsText(a.today.turns)}, ${minutesOf(a.today.seconds)} of ${minutesText(a.quota.minutes)}`;
+  const week = a.week.turns === 0 ? "No Turns" : `${turnsText(a.week.turns)}, ${minutesOf(a.week.seconds)} minute${minutesOf(a.week.seconds) === "1" ? "" : "s"}`;
+  return [
+    ["Radios", String(a.radios)],
+    ["Channels", a.archived ? `${a.channels}, and ${a.archived} archived` : String(a.channels)],
+    ["Persons", String(a.persons)],
+    ["Today", today],
+    ["Last 7 days", week],
+  ];
+}
+
+/** Where an Account is: suspended (which wins), its Transcripts paused for the day, or open. */
+export function accountStatus(a) {
+  if (a.suspended) return { key: "suspended", text: "Suspended" };
+  if (a.quota.paused) return { key: "paused", text: "Transcripts paused" };
+  return { key: "open", text: "Open" };
+}
+
+/** The most a quota may be: every minute of the day. */
+export const MAX_QUOTA = 1440;
+
+/** Why a typed quota won't do, or null if it will. */
+export function quotaProblem(typed) {
+  const t = String(typed).trim();
+  return /^\d{1,4}$/.test(t) && Number(t) <= MAX_QUOTA ? null : `Give a whole number of minutes, 0 to ${MAX_QUOTA}.`;
+}
+
+/** A typed quota's minutes. */
+export const quotaMinutes = (typed) => Number(String(typed).trim());
+
+/** What a Steward may do to an Account: suspend an open one, restore a suspended one. */
+export function accountActions(a) {
+  return a.suspended ? ["restore"] : ["suspend"];
+}
+
+/** The words of the suspend confirm. */
+export function suspendWarning(a) {
+  return `Suspend ${accountTitle(a)}? Its Radios are disconnected and can't join its Channels, and its Persons can't use the Portal, until a Steward restores it.`;
+}
+
+/** What a Steward is told once it's suspended. */
+export function suspendedText(a) {
+  return `Suspended ${accountTitle(a)}.`;
+}
+
+/** What a Steward is told once it's restored. */
+export function restoredText(a) {
+  return `Restored ${accountTitle(a)}. Its Radios can join again.`;
+}
+
+/** What a Steward is told once its quota is set. */
+export function quotaSetText(a) {
+  return `${accountTitle(a)}'s quota is now ${minutesText(a.quota.minutes)} a day.`;
 }

@@ -23,7 +23,8 @@
 //               the Steward record (#331, ADR 0002): who did what to which Application, and
 //               when. By an Application's id only, so it keeps nothing of an applicant's
 //               once their Application is erased. Separate from every Account's record.
-//               Also a Steward setting an Account's quota (#342), by the Account's id
+//               Also a Steward setting an Account's quota (#342), and suspending or
+//               restoring one (#343), by the Account's id
 //   beta_notes  each Steward's private notes on an Application (#332), erased with it
 //   beta_tries, beta_salt
 //               when each sender tried to apply, for the rate limit, by their IP address's
@@ -443,6 +444,7 @@ export class Directory extends DurableObject<Env> {
       .map((r): RecordEntry => {
         const at = new Date(r.at).toISOString();
         if (r.action === "set quota") return { at, by: r.by, action: "set quota", account: r.account!, minutes: r.minutes!, from: r.from_minutes! };
+        if (r.action === "suspended" || r.action === "restored") return { at, by: r.by, action: r.action, account: r.account! };
         return { at, by: r.by, action: r.action as ApplicationAction, application: r.application };
       });
   }
@@ -453,6 +455,17 @@ export class Directory extends DurableObject<Env> {
       "INSERT INTO steward_record (at, by, action, application, account, minutes, from_minutes) VALUES (?, ?, 'set quota', '', ?, ?, ?)",
       now, by, account, minutes, from,
     );
+  }
+
+  /** A Steward suspended or restored Account `account` (#343): its entry in the Steward record. */
+  async noteSuspended(now: number, by: string, account: string, on: boolean): Promise<void> {
+    this.sql.exec("INSERT INTO steward_record (at, by, action, application, account) VALUES (?, ?, ?, '', ?)", now, by, on ? "suspended" : "restored", account);
+  }
+
+  /** Every Account's id and when the directory first had it, oldest first (#343: the Steward's Accounts view). */
+  async accounts(): Promise<{ id: string; created: number }[]> {
+    await this.settle();
+    return this.sql.exec<{ id: string; created: number }>("SELECT id, created FROM accounts ORDER BY created, rowid").toArray();
   }
 
   /** Whether `id` is an Account's (#342: a Steward names one by its id). */
