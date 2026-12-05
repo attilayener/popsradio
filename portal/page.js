@@ -171,7 +171,7 @@ function startMove(li, c) {
     e.preventDefault();
     const to = select.value;
     confirm(moveWarning(c.name, c.region, to), "Move", () =>
-      act(() => api.move(c.ref, to), `Moved ${c.name} to ${regionText(to)}. Its Radios have joined it again there.`));
+      act(() => api.move(c.ref, to), `Moved ${c.name} to ${regionText(to)}. Its Radios are back on it within a few seconds.`));
   };
   li.querySelector(".actions").replaceWith(form);
   select.focus();

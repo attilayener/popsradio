@@ -295,8 +295,13 @@ export class Channel extends DurableObject<Env> {
     await this.ctx.storage.put("region", region);
   }
 
-  /** Everything the Channel keeps, for its move to another region (#415): its mode, every Transcript, and its Account. */
-  async keptForMove(): Promise<KeptForMove> {
+  /**
+   * Everything the Channel keeps, for its move to another region (#415): its mode, every
+   * Transcript, and its Account. Null once erased: it has handed everything over already,
+   * so a move sent again after the erase can't write an empty mode over the new object's.
+   */
+  async keptForMove(): Promise<KeptForMove | null> {
+    if ((await this.ctx.storage.get(CLOSED_KEY)) === "deleted") return null;
     const all = await this.ctx.storage.list<Transcript>({ prefix: TRANSCRIPT_PREFIX });
     const home = this.home ?? (await this.ctx.storage.get<Home>(HOME_KEY)) ?? null;
     return { private: await this.isPrivate(), transcripts: [...all.values()], home };
@@ -306,7 +311,7 @@ export class Channel extends DurableObject<Env> {
    * The Channel's move away (#415): closes every Member, so each joins again, at the new
    * object now that the register points there; then everything it keeps, as keptForMove().
    */
-  async moveOut(): Promise<KeptForMove> {
+  async moveOut(): Promise<KeptForMove | null> {
     await this.closeSockets("", MOVED_CLOSE);
     return this.keptForMove();
   }
@@ -317,8 +322,9 @@ export class Channel extends DurableObject<Env> {
    * whose time is taken by another of its own is kept just after, as transcript() does.
    * The mode is the old one's unless a Member has flipped it here since.
    */
-  async takeOver(kept: KeptForMove, region: string): Promise<void> {
+  async takeOver(kept: KeptForMove | null, region: string): Promise<void> {
     await this.place(region);
+    if (!kept) return; // the old object was erased: it handed everything over before
     if (!(await this.ctx.storage.get(FLIPPED_KEY))) await this.ctx.storage.put("private", kept.private);
     if (kept.home && !(await this.ctx.storage.get(HOME_KEY))) await this.ctx.storage.put(HOME_KEY, kept.home);
     for (const t of kept.transcripts) {
@@ -382,9 +388,12 @@ export class Channel extends DurableObject<Env> {
 
   /**
    * Closes every Member and removes everything kept: its Transcripts and mode (#203).
-   * It stays closed for good: a deleted Channel's object is never used again.
+   * It stays closed for good: a deleted Channel's object is never used again. `moved`: the
+   * Channel moved to another region (#415), so a Member that reached this object late is
+   * closed as a drop, as moveOut() closes them, and joins the new object.
    */
-  async erase(): Promise<void> {
+  async erase(moved = false): Promise<void> {
+    if (moved) await this.closeSockets("", MOVED_CLOSE);
     await this.closeAll("deleted");
     this.floor = null;
     this.kept = null;

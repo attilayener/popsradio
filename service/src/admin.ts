@@ -197,7 +197,7 @@
 // answers 404, as if there were no admin API. (Under `wrangler dev` the request's host is
 // the deployed domain, so the host can't tell this laptop from production.)
 
-import type { Account, AddRefusal, Change, ChannelEntry, Deleting, Move, PersonRefusal, Role } from "./account.ts";
+import type { Account, AddRefusal, Change, ChannelEntry, Deleting, Move, MoveRefusal, PersonRefusal, Role } from "./account.ts";
 import type { Refused } from "./radios.ts";
 import { CHANNEL_RE } from "./params.ts";
 import { hasTestToken, identify } from "./identity.ts";
@@ -214,13 +214,13 @@ type Register = DurableObjectStub<Account>;
 const json = (body: object | null, status = 200) =>
   new Response(body === null ? null : JSON.stringify(body), { status, headers: body === null ? {} : { "Content-Type": "application/json" } });
 
-const REFUSED: Record<Exclude<Change, object> | PersonRefusal | AddRefusal | "moving" | "same" | "archived", [number, string]> = {
+const REFUSED: Record<Exclude<Change, object> | PersonRefusal | AddRefusal | Exclude<MoveRefusal, object> | "moving", [number, string]> = {
   taken: [409, "That name is taken in the Account"],
   unknown: [404, "No such Channel"],
   "not archived": [409, "Archive the Channel before deleting it"],
   "bad order": [400, "Give every Channel's ref, each once"],
   deleting: [409, "The Channel is being deleted"],
-  moving: [409, "The Channel is moving to another region: move it there again to finish"],
+  moving: [409, "The Channel is moving to another region: move it there again to finish"], // #415
   same: [409, "The Channel is in that region already"],
   archived: [409, "Bring the Channel back before moving it"],
   "no person": [404, "No such Person in the Account"],
@@ -652,8 +652,8 @@ async function create(c: Ctx): Promise<Response> {
  * Makes a new Channel's object in its region (#336, #414, spec #327 "Regions"): the
  * Account's, or the one chosen for it. The location hint counts only on an object's first
  * get(), so it is got here, at once, and keeps the region, so it exists where the hint put
- * it. An existing Channel moves only when moved (#415). If this fails, the Channel is made anyway, and its
- * object where its first join is.
+ * it. An existing Channel moves only when an Owner or Admin moves it (#415). If this
+ * fails, the Channel is made anyway, and its object where its first join is.
  */
 async function place(c: Ctx, { ref, region }: ChannelEntry): Promise<void> {
   try {
@@ -719,7 +719,7 @@ async function moveChannel(c: Ctx, [, ref]: RegExpExecArray): Promise<Response> 
   if (!isRegion(b?.region)) return badRegion();
   const move = await c.reg.startMove(ref, b.region);
   if (typeof move === "string") return refused(move);
-  if ("moving" in move) return json({ error: `The Channel is moving to ${move.moving}: move it there again to finish first` }, 409);
+  if ("moving" in move) return json({ error: `${REFUSED.moving[1]} (${move.moving})` }, 409);
   try {
     return json(await carryOut(c, ref, move));
   } catch (e) {
@@ -737,7 +737,7 @@ async function carryOut(c: Ctx, ref: string, move: Move): Promise<ChannelEntry> 
     if ((await c.reg.switchMove(ref, c.by)) === "unknown") throw new Error("not moving");
   }
   await made.takeOver(await old.moveOut(), move.region);
-  await old.erase();
+  await old.erase(true); // anyone who reached it late is closed as a drop too
   const done = await c.reg.endMove(ref);
   if (done === "unknown") throw new Error("not moving");
   return done;

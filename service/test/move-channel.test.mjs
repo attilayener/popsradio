@@ -172,6 +172,39 @@ for (const step of ["keptForMove", "takeOver", "moveOut", "erase"]) {
   });
 }
 
+test("two moves sent at once both end well: the Channel stays Private with every Transcript", async () => {
+  const { move, live, join, object } = await moveWorld();
+  const pop = await join("Pop");
+  await keepTranscripts(await live(), pop, ["One", "Two"]);
+  await (await live()).ch.webSocketMessage(pop, JSON.stringify({ t: "private", on: true }));
+  const kept = await (await live()).ch.transcripts();
+  const old = object();
+  const answers = await Promise.all([move("weur"), move("weur")]);
+  assert.ok(answers.some((r) => r.code === 200), JSON.stringify(answers));
+  assert.notEqual(object(), old);
+  // Sent once more, it is in that region already, and changes nothing.
+  assert.equal((await move("weur")).code, 409);
+  assert.equal(await (await live()).ch.isPrivate(), true, "an erased object's copy never wrote over Private");
+  assert.deepEqual(await (await live()).ch.transcripts(), kept);
+});
+
+test("an erased object hands over nothing, so a move sent again after its erase can't write over the new one", async () => {
+  const { live } = await moveWorld();
+  const c = await live();
+  await c.ch.erase();
+  assert.equal(await c.ch.keptForMove(), null);
+  assert.equal(await c.ch.moveOut(), null);
+});
+
+test("a Radio that reached the old object after its Members were closed is closed as a drop too, not as deleted", async () => {
+  const { live, join } = await moveWorld();
+  const c = await live();
+  await c.ch.moveOut();
+  const late = await join("Late");
+  await c.ch.erase(true);
+  assert.equal(late.closedWith[0], 1012);
+});
+
 test("Transcripts kept at the old object after the copy, before its Members were closed, follow it", async () => {
   const { kitchen, move, live, join, reg, failNext } = await moveWorld();
   const pop = await join("Pop");
