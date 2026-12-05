@@ -11,10 +11,12 @@
 //   POST /beta/apply       an Application (below) → 201 {"withdraw": token}: kept, status new.
 //                          The token is the applicant's withdraw link's; the service keeps
 //                          only its SHA-256. 400 {"error", "field"} for a missing or bad
-//                          answer, or no consent; 429 with Retry-After past the rate limit
-//                          (BETA_TRIES tries an hour from one IP address, refused ones
-//                          included); 403 if Turnstile says no; 503 if Turnstile couldn't be
-//                          asked. A refused one keeps nothing and records nothing
+//                          answer, or no consent; then 429 with Retry-After past the rate
+//                          limit (BETA_TRIES tries an hour from one IP address, counting
+//                          every one with good answers, refused or not); 403 if Turnstile
+//                          says no; 503 if Turnstile couldn't be asked. A refused one keeps
+//                          nothing of the applicant's and records nothing; a counted try is
+//                          kept for the hour, by its address's salted hash only
 //
 // An Application is {"name", "email", "country" (ISO 3166 alpha-2, such as "NZ"), "city",
 // "heard" (how they heard of Pop's Radio), "group" (family, team, friends or other),
@@ -43,7 +45,7 @@ import { identify, hasTestToken } from "./identity.ts";
 import { allowedOrigin } from "./transcribe.ts";
 import { directory } from "./which-account.ts";
 import { now } from "./clock.ts";
-import { hashOf, newId, newToken } from "./admin.ts";
+import { hashOf, newId, newToken } from "./random.ts";
 import { humanCheckOf, siteKey } from "./turnstile.ts";
 
 export const STATUSES = ["new", "approved", "declined", "invited", "joined", "withdrawn"] as const;
@@ -95,8 +97,8 @@ export const BETA_TRIES = 5;
 
 const EMAIL_RE = /^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/;
 
-/** The longest each free-text answer may be. */
-const TEXT: Record<"name" | "city" | "heard" | "ages" | "languages" | "hopes", number> = {
+/** The longest each free-text answer may be (beta/form.js has the same: test/beta.test.mjs checks). */
+export const TEXT: Record<"name" | "city" | "heard" | "ages" | "languages" | "hopes", number> = {
   name: 100,
   city: 100,
   heard: 200,
@@ -199,7 +201,7 @@ async function apply(request: Request, env: Env, h: Record<string, string>): Pro
   const ip = request.headers.get("CF-Connecting-IP");
   const dir = directory(env);
   const t = now(env);
-  if (!(await dir.tryToApply(await hashOf(`beta:${ip ?? "unknown"}`), t, BETA_TRIES))) {
+  if (!(await dir.tryToApply(ip ?? "unknown", t, BETA_TRIES))) {
     return json({ error: "Too many applications from here. Try again in an hour" }, 429, { ...h, "Retry-After": "3600" });
   }
   const human = await humanCheckOf(env).verify(token, ip);

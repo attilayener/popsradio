@@ -118,7 +118,7 @@ $("apply").addEventListener("submit", async (e) => {
   } catch { /* status 0: couldn't reach it */ }
   sending = false;
   $("send").disabled = false;
-  if (status === 201) return done(data.withdraw);
+  if (status === 201 && typeof data?.withdraw === "string") return done(data.withdraw);
   // A Turnstile token works once: get a fresh one for the next try.
   window.turnstile.reset(widget);
   const why = refusalText(status, data);

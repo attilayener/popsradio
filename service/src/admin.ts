@@ -143,6 +143,7 @@ import { changed } from "./channel-list.ts";
 import type { Invite, InviteState } from "./directory.ts";
 import { INVITE_DAYS, now } from "./clock.ts";
 import { outboxOf } from "./outbox.ts";
+import { hashOf, newId, newToken } from "./random.ts";
 
 type Register = DurableObjectStub<Account>;
 
@@ -597,22 +598,6 @@ async function addPerson(c: Ctx): Promise<Response> {
 
 /** An Invite as the Portal sees it: its target Account and state are the route's to say. */
 const shown = ({ id, email, role, channels, by, made, expires }: Invite) => ({ id, email, role, channels, by, made, expires });
-
-const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
-
-/** An Invite's id, which the Portal revokes it by: 128 random bits as 32 hex digits, like a Channel's ref. */
-export const newId = () => hex(crypto.getRandomValues(new Uint8Array(16)));
-
-/** 32 random bytes as base64url: an Invite link's token. */
-export function newToken(): string {
-  const b = crypto.getRandomValues(new Uint8Array(32));
-  return btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-/** The SHA-256 of an Invite's token, as hex: what the directory keeps. */
-export async function hashOf(token: string): Promise<string> {
-  return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))));
-}
 
 const ROLE_WORDS: Record<Role, string> = { owner: "an Owner", admin: "an Admin", none: "a Person with their Channels" };
 

@@ -3,7 +3,7 @@
 // check it without a browser. The API (service/src/beta.ts) is at /portal/api/beta, at
 // this origin, behind the same Access sign-in as the rest of the Portal. Anyone but a
 // Steward gets 404 there, as if it weren't.
-import { countryName } from "../beta/form.js";
+import { countryName } from "../beta/form.js?v=331-apply";
 
 const API = "/portal/api/beta";
 
@@ -44,7 +44,7 @@ export function betaApi(fetchImpl = globalThis.fetch.bind(globalThis)) {
   }
   return {
     applications: async () => (await call("GET", "/applications")).list,
-    record: async (limit = 20) => (await call("GET", `/record?limit=${limit}`)).list,
+    record: async (limit = 50) => (await call("GET", `/record?limit=${limit}`)).list,
   };
 }
 
@@ -74,11 +74,11 @@ export function emptyText(list) {
 /** An Application's id, short, as the Steward record shows it. */
 export const shortId = (id) => id.slice(0, 8);
 
-const DONE = { applied: "applied" };
+const ACTION_WORDS = { applied: "applied" };
 
 /** An entry in the Steward record as words: who, what, and to which Application. */
 export function recordText(e, names = new Map()) {
   const who = e.by === "applicant" ? "The applicant" : e.by === "service" ? "The service" : e.by;
   const which = names.get(e.application) ?? `Application ${shortId(e.application)}`;
-  return `${who} ${DONE[e.action] ?? e.action}: ${which}`;
+  return `${who} ${ACTION_WORDS[e.action] ?? e.action}: ${which}`;
 }

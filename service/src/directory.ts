@@ -22,8 +22,10 @@
 //               the Steward record (#331, ADR 0002): who did what to which Application, and
 //               when. By an Application's id only, so it keeps nothing of an applicant's
 //               once their Application is erased. Separate from every Account's record
-//   beta_tries  when each sender (by the SHA-256 of their IP address) last tried to apply,
-//               for the rate limit; kept an hour
+//   beta_tries, beta_salt
+//               when each sender tried to apply, for the rate limit, by their IP address's
+//               SHA-256 with a random salt that changes every hour, when the tries go too.
+//               The only thing a refused Application leaves (#331)
 //
 // It never holds Channels, Transcripts or a paired Radio's details: those stay in the
 // Account's own register (src/account.ts). An Invite names its Channels by ref only.
@@ -55,6 +57,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { Role } from "./account.ts";
 import { Radios, newRef, type CodeEntry, type PairAnswer, type Waiting } from "./radios.ts";
 import { INVITE_MS } from "./clock.ts";
+import { hashOf, newToken } from "./random.ts";
 import type { Answers, Application, RecordEntry, Status, Summary } from "./beta.ts";
 
 /** Where an Invite is: waiting to be used, or used, revoked or expired. */
@@ -191,15 +194,25 @@ export class Directory extends DurableObject<Env> {
       answers TEXT NOT NULL)`);
     this.sql.exec("CREATE TABLE IF NOT EXISTS steward_record (at INTEGER NOT NULL, by TEXT NOT NULL, action TEXT NOT NULL, application TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS beta_tries (sender TEXT NOT NULL, at INTEGER NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS beta_salt (salt TEXT NOT NULL, made INTEGER NOT NULL)");
     this.waiting = new Radios(this.sql, () => {});
   }
 
   /**
-   * One more try to apply from `sender` (the SHA-256 of an IP address), at `now`: false,
-   * writing nothing, if they've tried `limit` times in the hour before. Tries older than an
-   * hour are forgotten.
+   * One more try to apply from the IP address `ip`, at `now`: false, writing nothing, if
+   * it has tried `limit` times in the hour before. The address is kept only as its
+   * SHA-256 with a random salt that changes every hour, when every try is forgotten, so
+   * nothing kept can be turned back into an address.
    */
-  async tryToApply(sender: string, now: number, limit: number): Promise<boolean> {
+  async tryToApply(ip: string, now: number, limit: number): Promise<boolean> {
+    let salt = this.sql.exec<{ salt: string; made: number }>("SELECT salt, made FROM beta_salt").toArray()[0];
+    if (!salt || salt.made <= now - HOUR_MS) {
+      salt = { salt: newToken(), made: now };
+      this.sql.exec("DELETE FROM beta_salt");
+      this.sql.exec("DELETE FROM beta_tries");
+      this.sql.exec("INSERT INTO beta_salt (salt, made) VALUES (?, ?)", salt.salt, salt.made);
+    }
+    const sender = await hashOf(`${salt.salt}:${ip}`);
     this.sql.exec("DELETE FROM beta_tries WHERE at <= ?", now - HOUR_MS);
     const n = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM beta_tries WHERE sender = ?", sender).one().n;
     if (n >= limit) return false;

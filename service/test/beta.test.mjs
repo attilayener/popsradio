@@ -213,3 +213,26 @@ test("GET /portal/api/accounts says whether the Person is a Steward, so the Port
   assert.equal(await as(STEWARD), true);
   assert.equal(await as("chris@example.com"), false);
 });
+
+test("the beta page checks the answers by the service's own rules: the same choices and limits", async () => {
+  const service = await import("../src/beta.ts");
+  const page = await import("../../beta/form.js");
+  assert.deepEqual(page.GROUPS.map((g) => g.value), [...service.GROUPS]);
+  assert.deepEqual(page.RADIOS.map((r) => r.value), [...service.RADIOS]);
+  assert.deepEqual(page.WIFI.map((x) => x.value), [...service.WIFI]);
+  assert.deepEqual(page.LIMITS, service.TEXT);
+});
+
+test("the rate limit keeps no address: only a salted hash, and the salt changes every hour", async () => {
+  const { w, apply } = beta();
+  await apply();
+  const kept = JSON.stringify(w.directorySql().exec("SELECT * FROM beta_tries").toArray());
+  assert.ok(!kept.includes("203.0.113.7"));
+  const { createHash } = await import("node:crypto");
+  for (const guess of ["203.0.113.7", "beta:203.0.113.7"]) assert.ok(!kept.includes(createHash("sha256").update(guess).digest("hex")), "not an unsalted hash");
+  const salt = () => w.directorySql().exec("SELECT salt FROM beta_salt").toArray()[0].salt;
+  const first = salt();
+  w.clock.ahead = 60 * 60 * 1000 + 1;
+  await apply();
+  assert.notEqual(salt(), first);
+});
