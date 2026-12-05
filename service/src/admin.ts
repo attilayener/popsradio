@@ -64,7 +64,7 @@
 //                                   then
 //   GET    /changes?limit=N         {"list": [ChangeEntry, …]} newest first; N 1 to 500, def. 50 Owner, Admin
 //   GET    /people                  {"list": [{"who", "role", "channels"}, …]}                  Owner, Admin
-//   POST   /people                  {"who", "role", "channels"} → 201 {"who", "role", "channels"}: Owner, Admin
+//   POST   /people                  {"who", "role", "channels"} → 201 {"who", "role", "channels", "emailed"}: Owner, Admin
 //                                   adds a Person by email (#338). 409 if they're in the Account
 //   GET    /invites                 {"list": [Invite, …]} the pending ones, oldest first         Owner, Admin
 //   POST   /invites                 {"email", "role", "channels"} → 201 Invite with "link" and    Owner, Admin
@@ -75,7 +75,7 @@
 // An Invite (#338, spec #327 "Invites") is {"id", "email", "role", "channels", "by",
 // "made", "expires"}: one use, for 7 days. Its link, /portal/?invite=<token>, is in the
 // answer that makes it and in its email, and nowhere else: the service keeps only the
-// token's SHA-256. "emailed" is false when the outbox couldn't send it (until #329, always),
+// token's SHA-256. "emailed" is false when the outbox didn't send it (src/outbox.ts),
 // and the Portal shows the link to copy.
 //
 // Accepting an Invite names no Account, like /accounts: any Person signed in may try.
@@ -206,7 +206,7 @@ import { ACCOUNT_HEADER, accountOf, directory, registerOf, seatOf } from "./whic
 import { changed } from "./channel-list.ts";
 import type { Invite, InviteState } from "./directory.ts";
 import { INVITE_DAYS, now } from "./clock.ts";
-import { outboxOf } from "./outbox.ts";
+import { letter, outboxOf, redacted, type Email } from "./outbox.ts";
 import { hashOf, newId, newToken } from "./random.ts";
 import { isRegion, regionFrom, REGIONS, type Whereabouts } from "./region.ts";
 
@@ -784,7 +784,45 @@ async function addPerson(c: Ctx): Promise<Response> {
   await dir.index(done.who, c.account, done.role);
   // They're in now, so a pending Invite of theirs to the Account is no use: revoked, with its entry.
   for (const gone of await dir.revokeInvitesFor(c.account, done.who, now(c.env))) await c.reg.noteInvite(c.by, "invite revoked", gone.email, gone.role);
-  return json(done, 201);
+  // They're told (#496); one that didn't go changes nothing: they're in either way.
+  const emailed = await emailFrom(c, addedEmail(c, done.who, done.role, await c.reg.accountName()));
+  return json({ ...done, emailed }, 201);
+}
+
+/**
+ * The most emails an Account sends in 24 hours (#496), so the Portal can't be used to flood
+ * anyone, and one Account can spend only a tenth of the 200 a day Mailjet's free plan sends
+ * for the whole service (src/outbox.ts).
+ */
+export const EMAILS_A_DAY = 20;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Sends one of the Account's emails through the outbox, if the Account is under its
+ * limit: whether it went. Over the limit, or failing, it didn't, and the caller carries on
+ * without it.
+ */
+async function emailFrom(c: Ctx, email: Email): Promise<boolean> {
+  if (!(await c.reg.mayEmail(now(c.env), EMAILS_A_DAY, DAY_MS))) {
+    console.log(`outbox: not sent, the Account has sent ${EMAILS_A_DAY} emails in 24 hours: to ${redacted(email.to)}`);
+    return false;
+  }
+  // An outbox that fails outright is one that didn't send.
+  return outboxOf(c.env).send(email).catch(() => false);
+}
+
+/** The Account as an email names it: by its name, or "their Account" for the first, which has none. */
+const accountWords = (name: string | null) => (name === null ? "their Account" : `the Account "${name}"`);
+
+/** "You've been added" (#496): who added them, to which Account, as what, and how to sign in. */
+function addedEmail(c: Ctx, who: string, role: Role, name: string | null): Email {
+  return letter(who, "You've been added to Pop's Radio", [
+    `${c.by} has added you to ${accountWords(name)} on Pop's Radio, as ${ROLE_WORDS[role]}.`,
+    "To see it, open the Portal:",
+    { link: new URL("/portal/", c.url.origin).href },
+    `Sign in there as ${who}. There's no password: each time, a one-time PIN is sent to this email.`,
+    "If you weren't expecting this, you can ignore it, or ask whoever added you to take you out.",
+  ]);
 }
 
 /** An Invite as the Portal sees it: its target Account and state are the route's to say. */
@@ -793,19 +831,13 @@ const shown = ({ id, email, role, channels, by, made, expires }: Invite) => ({ i
 const ROLE_WORDS: Record<Role, string> = { owner: "an Owner", admin: "an Admin", none: "a Person with their Channels" };
 
 /** The Invite's email: who sent it, what it gives, and its link. */
-function inviteEmail(i: Invite, link: string) {
-  return {
-    to: i.email,
-    subject: "You're invited to Pop's Radio",
-    text: [
-      `${i.by} has invited you into their Account on Pop's Radio, as ${ROLE_WORDS[i.role]}.`,
-      "",
-      `To accept, open this link and sign in as ${i.email}. It works once, within ${INVITE_DAYS} days:`,
-      link,
-      "",
-      "If you weren't expecting this, you can ignore it.",
-    ].join("\n"),
-  };
+function inviteEmail(i: Invite, link: string): Email {
+  return letter(i.email, "You're invited to Pop's Radio", [
+    `${i.by} has invited you into their Account on Pop's Radio, as ${ROLE_WORDS[i.role]}.`,
+    `To accept, open this link and sign in as ${i.email}. It works once, within ${INVITE_DAYS} days:`,
+    { link },
+    "If you weren't expecting this, you can ignore it.",
+  ]);
 }
 
 /**
@@ -828,8 +860,8 @@ async function makeInvite(c: Ctx): Promise<Response> {
   if (made === "pending") return json({ error: "They have a pending Invite already: revoke it to make another" }, 409);
   await c.reg.noteInvite(c.by, "invite made", made.email, made.role);
   const link = new URL(`/portal/?invite=${token}`, c.url.origin).href;
-  // An outbox that fails outright is one that didn't send: the link is still there to copy.
-  const emailed = await outboxOf(c.env).send(inviteEmail(made, link)).catch(() => false);
+  // An email that didn't go leaves the link to copy.
+  const emailed = await emailFrom(c, inviteEmail(made, link));
   if (emailed) await c.reg.noteInvite(c.by, "invite sent", made.email, made.role);
   return json({ ...shown(made), link, emailed }, 201);
 }

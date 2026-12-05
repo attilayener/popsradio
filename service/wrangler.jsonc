@@ -59,7 +59,11 @@
     // The beta form's Turnstile site key (#331, src/turnstile.ts). Not a secret: the page
     // shows it. TEMPORARY(#329): Cloudflare's test key, which always passes, until #329
     // makes the live widget; then this is its key, and TURNSTILE_SECRET is set as a secret.
-    "TURNSTILE_SITE_KEY": "1x00000000000000000000AA"
+    "TURNSTILE_SITE_KEY": "1x00000000000000000000AA",
+    // The address the service's emails are from, as "Pop's Radio" (#496, src/outbox.ts), sent
+    // through Mailjet with the MAILJET_API_KEY and MAILJET_SECRET_KEY secrets. It must be a
+    // validated sender in Mailjet. Moves to the product's own domain with #437.
+    "EMAIL_FROM": "popsradio@chrisbarlow.nz"
   },
   // Free-plan Durable Objects must be SQLite-backed.
   "migrations": [
@@ -73,4 +77,7 @@
   // is an optional secret too (see FIRST_ACCOUNT_OWNERS above). TURNSTILE_SECRET is the
   // beta form's Turnstile secret (#331): `wrangler secret put TURNSTILE_SECRET` once #329
   // has the live widget. Until then the test site key above uses Cloudflare's test secret.
+  // MAILJET_API_KEY and MAILJET_SECRET_KEY are Mailjet's key pair for the outbox (#496):
+  // `wrangler secret put` each. Without them the service sends no email, and the Portal
+  // shows links to copy.
 }

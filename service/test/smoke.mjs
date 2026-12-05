@@ -796,7 +796,7 @@ check(approvedApp.status === "approved", "approves it");
 const byStatus = await stewardCall("/applications?status=approved&country=NZ").then((r) => r.json());
 check(byStatus.list?.some((a) => a.id === betaListed?.id) && byStatus.list.every((a) => a.status === "approved" && a.country === "NZ"), "and finds it filtered by status and country");
 // Inviting the applicant (#333): an Invite to start a new Account; resent, revoked, and made again.
-// TEMPORARY(#329): the outbox sends nothing yet, so the link comes back to copy.
+// Under `wrangler dev` there are no Mailjet keys (#496), so the outbox sends nothing: the link comes back to copy.
 const invited = await stewardCall(`${appPath}/invite`, "POST");
 const invitedBody = await invited.json();
 check(invited.status === 201 && invitedBody.role === "owner" && invitedBody.emailed === false && /\/portal\/\?invite=[\w-]{43}$/.test(invitedBody.link ?? ""), `a Steward invites it: 201, as an Owner, with the link to copy (${invited.status})`);
