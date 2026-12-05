@@ -5,16 +5,22 @@
 // The API is at the same origin, behind the same Cloudflare Access sign-in as the page,
 // so there's no token and no CORS. Every answer is JSON; an error is {"error": "..."}.
 
+import { regionText } from "./region.js?v=345-delete";
+
 const API = "/portal/api/channels";
 const CHANGES = "/portal/api/changes"; // the record of Admins' changes (#252)
 const ACCOUNTS = "/portal/api/accounts"; // the Accounts the Person is in, with their role in each (#337)
 const PEOPLE = "/portal/api/people"; // the Account's Persons (#337, #338)
 const INVITES = "/portal/api/invites"; // the Account's pending Invites (#338)
 const ACCEPT = "/portal/api/invites/accept"; // accepting an Invite: names no Account (#338)
+const OPEN = "/portal/api/invites/open"; // what an Invite's link is: names no Account (#333)
 /** The header each call names the chosen Account in (#337). */
 export const ACCOUNT_HEADER = "Pops-Account";
 const RADIOS = "/portal/api/radios"; // the Account's Radios (#206)
 const ME = "/portal/api/me"; // a Person's own view: My Channels, and signing their Radios out (#339)
+const QUOTA = "/portal/api/quota"; // today's use of the daily quota of transcribed minutes (#342)
+const DELETION = "/portal/api/account/deletion"; // deleting the Account, and cancelling that (#345)
+const REGION = "/portal/api/region"; // the Account's region, where its new Channels are made (#344)
 const NAME_RE = /^[a-z0-9-]{1,32}$/;
 
 /** What the Admin is told when Access's sign-in has run out. */
@@ -37,7 +43,7 @@ export class PortalError extends Error {
 export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account = () => null) {
   async function call(method, path = "", body, base = API) {
     const headers = body === undefined ? {} : { "Content-Type": "application/json" };
-    const named = base === ACCOUNTS || base === ACCEPT ? null : account();
+    const named = base === ACCOUNTS || base === ACCEPT || base === OPEN ? null : account();
     if (named) headers[ACCOUNT_HEADER] = named;
     let res;
     try {
@@ -79,7 +85,9 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account
     invites: async () => (await call("GET", "", undefined, INVITES)).list,
     invite: (email, role, channels) => call("POST", "", { email, role, channels }, INVITES),
     revoke: (id) => call("DELETE", `/${id}`, undefined, INVITES),
-    accept: (token) => call("POST", "", { token }, ACCEPT),
+    // An Invite to start a new Account (#336) also takes the Account's name and region.
+    accept: (token, start) => call("POST", "", start ? { token, name: start.name, region: start.region } : { token }, ACCEPT),
+    openInvite: (token) => call("POST", "", { token }, OPEN),
     radios: async () => (await call("GET", "", undefined, RADIOS)).list,
     peekCode: (code) => call("GET", `/code/${encodeURIComponent(code)}`, undefined, RADIOS),
     addRadio: (code, name, channels) => call("POST", "", { code, name, channels }, RADIOS),
@@ -94,7 +102,74 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account
     linkRadio: (ref, who, confirm = false) => call("PUT", `/${ref}/person`, confirm ? { who, confirm: true } : { who }, RADIOS),
     unlinkRadio: (ref) => call("DELETE", `/${ref}/person`, undefined, RADIOS),
     setPersonChannels: (who, channels) => call("PUT", `/${encodeURIComponent(who)}/channels`, { channels }, PEOPLE),
+    // Today's use of the quota (#342): {minutes, usedSeconds, paused, resumes}.
+    quota: () => call("GET", "", undefined, QUOTA),
+    // Deleting the Account, Owners only (#345): {started, erases}; and cancelling that.
+    startDeletion: (confirm) => call("POST", "", { confirm }, DELETION),
+    cancelDeletion: () => call("DELETE", "", undefined, DELETION),
+    // The Account's region (#344): an Owner or Admin sees it; only an Owner changes it.
+    region: async () => (await call("GET", "", undefined, REGION)).region,
+    setRegion: (region) => call("PUT", "", { region }, REGION),
   };
+}
+
+// Deleting the Account (#345, spec #327 "Deleting an Account"): an Owner types its name, or
+// its id while it has none; it closes for 30 days, when an Owner can cancel, and is then
+// erased. GET /portal/api/accounts gives each Account's "deleting": {started, erases} meanwhile.
+
+/** What an Owner types to delete Account `a`: its name, or its id while it has none. */
+export function deletionTarget(a) {
+  return a.name ?? a.account;
+}
+
+/** The typed confirmation's label. */
+export function deletionConfirmLabel(a) {
+  return `Type the Account's ${a.name ? "name" : "id"}, ${deletionTarget(a)}, to confirm`;
+}
+
+/** Why the typed confirmation won't do, or null if it will. The service checks it the same way. */
+export function deletionProblem(typed, a) {
+  const want = deletionTarget(a);
+  const t = typed.trim();
+  if (t === want) return null;
+  return t ? `That isn't it. Type ${want} exactly.` : `Type ${want} to confirm.`;
+}
+
+/** The warning above it: what goes, when, and that it can be undone until then. */
+export function deleteAccountWarning(label) {
+  return `Deleting ${label} closes it at once: its Radios are disconnected, and no one can use it in the Portal. After 30 days its Channels, Transcripts, Radios and people are erased for good. Until then an Owner can cancel, and everything comes back as it was.`;
+}
+
+/**
+ * What everyone in an Account being deleted sees in place of it: when it is erased, in the
+ * browser's own time, and who can cancel. `timeZone` is for the tests.
+ */
+export function deletingText(deleting, role, locale = "en-NZ", timeZone = undefined) {
+  const t = new Date(deleting.erases);
+  const day = t.toLocaleDateString(locale, { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone }).replace(",", "");
+  const time = t.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit", hour12: true, timeZone }).replace(/\s?([ap])\.?m\.?/i, (_, x) => ` ${x.toLowerCase()}m`);
+  const who = role === "owner" ? "You can" : "An Owner can";
+  return `This Account is being deleted. On ${day} at ${time}, its Channels, Transcripts, Radios and people are erased for good. ${who} cancel that until then.`;
+}
+
+const minutesText = (n) => `${n} minute${n === 1 ? "" : "s"}`;
+
+/**
+ * Today's use of the Account's daily quota of transcribed minutes (#342), as one small
+ * line for Owners and Admins. Paused, it says until when in the browser's own time, as
+ * Radios do (RFC 0007): 00:00 UTC is 1:00 pm in New Zealand in summer.
+ */
+export function quotaText(q, now = new Date()) {
+  const used = Math.round(q.usedSeconds / 60);
+  if (!q.paused) {
+    if (used === 0 && q.usedSeconds > 0) return `Transcribed today: under 1 of ${minutesText(q.minutes)}`;
+    return `Transcribed today: ${used} of ${minutesText(q.minutes)}`;
+  }
+  const t = new Date(q.resumes);
+  const h = t.getHours();
+  const time = `${h % 12 || 12}:${String(t.getMinutes()).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`;
+  const tomorrow = t.toDateString() !== now.toDateString() ? " tomorrow" : "";
+  return `Transcripts paused until ${time}${tomorrow}: ${Math.min(used, q.minutes)} of ${minutesText(q.minutes)} used`;
 }
 
 // The Account switcher (#337): GET /portal/api/accounts gives {who, list}, each
@@ -203,6 +278,26 @@ export function roleSetText(who, role) {
 /** What a Person is told once they've accepted an Invite. */
 export function acceptedText(label, role) {
   return role === "none" ? `You're in ${label} now, with your Channels.` : `You're in ${label} now, as ${role === "owner" ? "an Owner" : "an Admin"}.`;
+}
+
+/**
+ * An Invite to start a new Account (#333), from the beta, as its link's page says it:
+ * who it's for, what comes next, and until when. Accepting it, the Person names the
+ * Account and confirms its region (#336: start.js). `timeZone` is for the tests; the
+ * page uses the browser's.
+ */
+export function newAccountInvite(inv, locale = "en-NZ", timeZone = undefined) {
+  const until = new Date(inv.expires).toLocaleDateString(locale, { day: "numeric", month: "long", timeZone });
+  return {
+    title: "You're invited to the Pop's Radio beta",
+    lead: `This Invite is for ${inv.email}: to start your own Account on Pop's Radio, as its Owner.`,
+    steps: [
+      "Accept the Invite, then name your Account and confirm its region. That makes your Account.",
+      "Add a Channel or two: one for each group who talk together.",
+      "Add your Radios, and invite your people.",
+    ],
+    until: `The link works once, until ${until}.`,
+  };
 }
 
 /** What a Person with no role in the Account sees in place of its Channels. */
@@ -324,6 +419,8 @@ export function changeParts(e) {
       return ["added Radio ", radio];
     case "removed Radio":
       return e.person ? ["removed Radio ", radio, " with ", { person: e.person }] : ["removed Radio ", radio];
+    case "signed in Radio":
+      return ["signed in on Radio ", radio];
     case "signed out Radio":
       return ["signed out Radio ", radio];
     case "linked Radio":
@@ -354,6 +451,18 @@ export function changeParts(e) {
       return ["joined with an Invite", ...(ROLE_GIVEN[e.role] ? [" as", ROLE_GIVEN[e.role]] : [])];
     case "moved in":
       return ["moved the Account in"];
+    case "deletion started": // by an Owner (#345)
+      return ["started deleting the Account"];
+    case "deletion cancelled":
+      return ["cancelled deleting the Account"];
+    case "created Account": // its first entry (#336), by its first Owner
+      return ["started the Account ", name, ...(e.region ? [` in ${regionText(e.region)}`] : [])];
+    case "region changed": // by an Owner (#344): for new Channels only
+      return e.from
+        ? [`changed the Account's region from ${regionText(e.from)} to ${regionText(e.region)}, for new Channels`]
+        : [`set the Account's region to ${regionText(e.region)}, for new Channels`];
+    case "quota changed": // by a Steward (#342)
+      return [`set the daily Transcripts quota from ${e.from} to ${minutesText(e.minutes)}`];
     case "renamed":
       return ["renamed ", { name: e.from }, " to ", name];
     case "reordered": {

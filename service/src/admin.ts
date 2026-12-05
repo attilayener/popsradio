@@ -7,9 +7,10 @@
 // seam (src/identity.ts): a Person or a Steward gets in. The paths below are relative to
 // that, or to /admin for the local-only way in.
 //
-//   GET    /accounts                {"who", "list": [{"account", "name", "role"}, …]} the Accounts the
-//                                   Person is in, oldest first, with their role in each. Not in an Account:
-//                                   any Person, and a Person in none gets an empty list
+//   GET    /accounts                {"who", "steward", "list": [{"account", "name", "role"}, …]} the Accounts
+//                                   the Person is in, oldest first, with their role in each, and whether
+//                                   they're a Steward (#331). Not in an Account: any Person, and a Person
+//                                   in none gets an empty list. An Owner's entries also say "suspended" (#343)
 //
 // Every other route acts in one Account (#334, #337): the one the request names in its
 // Pops-Account header (the Account's id, from /accounts), or, with none named, the one
@@ -18,6 +19,32 @@
 // register is asked. Then each route checks the Person's role in that Account, deny by
 // default (spec #327, "Roles"): a route with no role rule is refused, 403, as is a role
 // the rule doesn't name. A refused request writes nothing.
+//
+// While a Steward has the Account suspended (#343, src/beta.ts), every route in it is
+// refused, 403, whatever the role: an Owner's answer says so, {"error", "suspended": true};
+// anyone else's only that the Account isn't open. Restored, they work again.
+//
+// While an Owner is deleting the Account (#345), every route in it but the deletion's own
+// is refused too, 403, whatever the role: {"error", "deleting": {"started", "erases"}}, the
+// day it is erased and that an Owner can cancel until then. GET /accounts says the same,
+// "deleting", on every role's entry. A Steward's suspension and an Owner's deletion are
+// apart: each is undone on its own, and the Account opens once neither holds.
+//
+// Deleting the Account (#345, spec #327 "Deleting an Account"), Owners only, and open while
+// it is closed, so an Owner can always delete it or cancel:
+//
+//   POST   /account/deletion        {"confirm"} → {"started", "erases"}: the Account closes for     Owner
+//                                   30 days, then everything in it is erased. "confirm" is its
+//                                   name, or with none, its id: 400 otherwise, saying which.
+//                                   409 if it is being deleted already
+//   DELETE /account/deletion        → {"cancelled": true}: open again (unless a Steward has it      Owner
+//                                   suspended). 409 if it isn't being deleted; 410 once the 30
+//                                   days are up and it is being erased
+//
+// Its Radios see it as a suspended Account's do (the protocol has no answer of its own):
+// every Channel closed with 1000 `archived`, joins and Transcripts refused as archived. Once
+// erased, their keys are in no Account: 403 `Not paired` (docs/protocol.md, "Unknown and
+// Removed Keys"), and they show their pairing screen.
 //
 //   GET    /channels                {"list": [Channel, …]} in order, archived ones included     Owner, Admin
 //   POST   /channels                {"name"} → 201 Channel, last in the order; 409 if taken      Owner, Admin
@@ -45,7 +72,19 @@
 //   POST   /invites/accept          {"token"} → {"account", "role", "channels"}: the Account is
 //                                   now among theirs. 403 if the Invite is for another email;
 //                                   404 for no such Invite; 410 if it has expired, been used or
-//                                   been revoked, saying which; 409 if they're in the Account
+//                                   been revoked, saying which; 409 if they're in the Account;
+//                                   403, as its routes answer, while the Account is suspended
+//                                   (#343) or being deleted (#345), the Invite left unused. An Invite to start a new Account (#333, #336) takes
+//                                   {"token", "name", "region"} → 201 {"account", "name", "region",
+//                                   "role": "owner", "channels": []}: a new Account, its own
+//                                   register, with them its Owner. 400 for a name not 1 to 60
+//                                   characters or a region not one of src/region.ts's; 503,
+//                                   the Invite handed back unused, if making it failed
+//   POST   /invites/open            {"token"} → {"newAccount", "email", "role", "expires"}: what an
+//                                   Invite's link is, for the Portal to say (#333); `newAccount`
+//                                   for one to start a new Account, which also has "region": the
+//                                   one to suggest, from where the request came from, or null
+//                                   (#336). Refused as accept is; changes nothing
 //   PATCH  /people/<who>            {"role": "owner"|"admin"|"none"} → {"who", "role"}           Owner
 //   DELETE /people/<who>            204: the Person leaves the Account, or is removed (#339).      Anyone
 //                                   Themselves: anyone. Someone else: an Owner, or an Admin for
@@ -60,6 +99,12 @@
 //   DELETE /me/radios/<ref>         204: signs one of their own Radios out. It is removed as       Anyone
 //                                   DELETE /radios/<ref> does. 404 for any Radio not theirs
 //
+// The Account's daily quota of transcribed minutes (#342; see src/quota.ts):
+//
+//   GET    /quota                   {"minutes", "usedSeconds", "paused", "resumes"}: the quota,  Owner, Admin
+//                                   today's use (the UTC day), and the next 00:00 UTC. Only a
+//                                   Steward sets the quota
+//
 // A Channel is {"ref", "name", "position", "archived"}. Names follow the join URL's
 // rule: 1 to 32 of a-z, 0-9 and '-'. 400 for a bad body, 404 for an unknown ref or
 // Person, 405 for a method a path doesn't have. <who> is the Person's email (or
@@ -73,6 +118,14 @@
 // Each change above is recorded in the Account with who made it (#252, #337); see
 // ChangeEntry in src/account.ts. That's the email from Access's token, `service:<client
 // id>` for an Access service token, or `local` for /admin.
+//
+// The Account's region (#344, spec #327 "Regions"): one of Cloudflare's location hints
+// (src/region.ts), where its new Channels are made. Existing Channels stay where they are.
+//
+//   GET    /region                  {"region"}                                                  Owner, Admin
+//   PUT    /region                  {"region"} → {"region"}: new Channels are made there from   Owner
+//                                   now on. 400 for a region not one of src/region.ts's; 409
+//                                   if it is that region already
 //
 // And the Account's Radios (#206, RFC 0003, "The Admin's claim"):
 //
@@ -125,15 +178,15 @@
 // (src/directory.ts). Adding it moves it into the Account the request is in, and from then
 // the directory sends the Radio's key to that Account only (#334).
 //
-// TEMPORARY(hack day): /admin/channels, /admin/changes and /admin/radios, without Access, for local
-// checks only. Off unless the ADMIN_PLACEHOLDER var is "on", and then it needs the test
+// TEMPORARY(hack day): /admin/channels, /admin/changes, /admin/radios and /admin/account/deletion
+// (#345), without Access, for local checks only. Off unless the ADMIN_PLACEHOLDER var is "on", and then it needs the test
 // token, `?token=`, and acts on the first Account as an Owner, as the test token does
 // everywhere (#334). Turn it on only for `wrangler dev`: `--var ADMIN_PLACEHOLDER:on` (CI
 // does), or a line in .dev.vars. wrangler.jsonc never sets it, so the deployed service
 // answers 404, as if there were no admin API. (Under `wrangler dev` the request's host is
 // the deployed domain, so the host can't tell this laptop from production.)
 
-import type { Account, AddRefusal, Change, PersonRefusal, Role } from "./account.ts";
+import type { Account, AddRefusal, Change, Deleting, PersonRefusal, Role } from "./account.ts";
 import type { Refused } from "./radios.ts";
 import { CHANNEL_RE } from "./params.ts";
 import { hasTestToken, identify } from "./identity.ts";
@@ -142,6 +195,8 @@ import { changed } from "./channel-list.ts";
 import type { Invite, InviteState } from "./directory.ts";
 import { INVITE_DAYS, now } from "./clock.ts";
 import { outboxOf } from "./outbox.ts";
+import { hashOf, newId, newToken } from "./random.ts";
+import { isRegion, regionFrom, REGIONS, type Whereabouts } from "./region.ts";
 
 type Register = DurableObjectStub<Account>;
 
@@ -219,6 +274,8 @@ export interface Route {
   path: RegExp;
   /** Who may use it (spec #327, "Roles"). A route without one is refused to everyone. */
   roles?: readonly Role[];
+  /** Open while the Account is suspended or being deleted (#345): only deleting it, and cancelling that. */
+  whileClosed?: true;
   run(c: Ctx, match: RegExpExecArray): Promise<Response>;
 }
 
@@ -258,9 +315,17 @@ export const ROUTES: readonly Route[] = [
   { method: "GET", path: new RegExp(`^/channels/${REF}/members$`), roles: ADMINS, run: members },
   { method: "PUT", path: new RegExp(`^/channels/${REF}/members/${REF}$`), roles: ADMINS, run: (c, m) => setMember(c, m, true) },
   { method: "DELETE", path: new RegExp(`^/channels/${REF}/members/${REF}$`), roles: ADMINS, run: (c, m) => setMember(c, m, false) },
+  // Today's use of the daily quota of transcribed minutes (#342, src/quota.ts).
+  { method: "GET", path: /^\/quota$/, roles: ADMINS, run: async (c) => json(await c.reg.quota(now(c.env))) },
+  // Deleting the Account, and cancelling that (#345).
+  { method: "POST", path: /^\/account\/deletion$/, roles: OWNERS, whileClosed: true, run: startDeletion },
+  { method: "DELETE", path: /^\/account\/deletion$/, roles: OWNERS, whileClosed: true, run: cancelDeletion },
+  // The Account's region (#344): where its new Channels are made.
+  { method: "GET", path: /^\/region$/, roles: ADMINS, run: async (c) => json({ region: await c.reg.region() }) },
+  { method: "PUT", path: /^\/region$/, roles: OWNERS, run: setRegion },
 ];
 
-/** /admin/channels, /admin/changes and /admin/radios: the local-only way in, behind ADMIN_PLACEHOLDER and the test token. */
+/** /admin/channels, /admin/changes, /admin/radios and /admin/account/deletion: the local-only way in, behind ADMIN_PLACEHOLDER and the test token. */
 export async function admin(request: Request, env: Env, url: URL): Promise<Response> {
   const on = (env as Env & { ADMIN_PLACEHOLDER?: string }).ADMIN_PLACEHOLDER === "on";
   const who = on ? await identify(request, env) : null;
@@ -276,8 +341,9 @@ export async function portalApi(request: Request, env: Env, url: URL, routes: re
   const who = await identify(request, env);
   if (who.kind !== "person" && who.kind !== "steward") return json({ error: "Sign in through the Portal" }, 401);
   const path = url.pathname.replace(/^\/portal\/api/, "");
-  if (path === "/accounts") return request.method === "GET" ? accounts(env, who.who) : json({ error: "Only GET" }, 405);
+  if (path === "/accounts") return request.method === "GET" ? accounts(env, who.who, who.kind === "steward") : json({ error: "Only GET" }, 405);
   if (path === "/invites/accept") return request.method === "POST" ? accept(request, env, who.who) : json({ error: "Only POST" }, 405);
+  if (path === "/invites/open") return request.method === "POST" ? openInvite(request, env, who.who) : json({ error: "Only POST" }, 405);
 
   const seat = await seatOf(who.who, request, env);
   if (seat === "unnamed") return json({ error: `You're in more than one Account: say which, in the ${ACCOUNT_HEADER} header` }, 400);
@@ -285,28 +351,62 @@ export async function portalApi(request: Request, env: Env, url: URL, routes: re
   return serve(routes, { request, env, url, ...seat, reg: registerOf(env, seat.account), by: who.who }, path);
 }
 
-/** The route for `path`, if `c.role` may use it. */
-function serve(routes: readonly Route[], c: Ctx, path: string): Promise<Response> | Response {
+/** What a Person is told in a suspended Account (#343): an Owner, why; anyone else, only that it isn't open. */
+export const SUSPENDED = "This Account is suspended by Pop's Radio's Stewards: its Radios can't join its Channels, and nothing in it can be changed. Ask them to restore it";
+export const NOT_OPEN = "This Account isn't open just now. Ask its Owner";
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/** What everyone in an Account being deleted is told (#345): when it is erased (UTC), and that an Owner can cancel. */
+export function deletingText(d: Deleting): string {
+  const t = new Date(d.erases);
+  const time = `${String(t.getUTCHours()).padStart(2, "0")}:${String(t.getUTCMinutes()).padStart(2, "0")} UTC`;
+  return `This Account is being deleted: everything in it is erased on ${t.getUTCDate()} ${MONTHS[t.getUTCMonth()]} ${t.getUTCFullYear()} at ${time}. An Owner can cancel that until then`;
+}
+
+/**
+ * The 403 for someone with `role` while the Account is closed, or null if it's open: a
+ * Steward's suspension (#343), which an Owner is told of; then an Owner's deletion (#345),
+ * which everyone is told the day of.
+ */
+async function closedAnswer(reg: Register, role: Role): Promise<Response | null> {
+  if (await reg.suspended()) return json(role === "owner" ? { error: SUSPENDED, suspended: true } : { error: NOT_OPEN }, 403);
+  const deleting = await reg.deleting();
+  return deleting ? json({ error: deletingText(deleting), deleting }, 403) : null;
+}
+
+/**
+ * The route for `path`, if `c.role` may use it, and the Account isn't suspended (#343) or
+ * being deleted (#345); a route open while it's closed (deleting it, or cancelling that) either way.
+ */
+async function serve(routes: readonly Route[], c: Ctx, path: string): Promise<Response> {
   const here = routes.filter((r) => r.path.test(path));
   if (here.length === 0) return json({ error: "No such admin route" }, 404);
   const route = here.find((r) => r.method === c.request.method);
   if (!route) return json({ error: `Only ${here.map((r) => r.method).join(" or ")}` }, 405);
   if (!route.roles?.includes(c.role)) return json({ error: "Your role in this Account can't do that" }, 403);
+  const closed = route.whileClosed ? null : await closedAnswer(c.reg, c.role);
+  if (closed) return closed;
   const run = () => route.run(c, route.path.exec(path)!);
   // A change may alter a paired Radio's Channel list, which it then hears (#207). A GET changes nothing.
   return c.request.method === "GET" ? run() : changed(c.env, c.account, run);
 }
 
-/** The Accounts `who` is in, oldest first, with their role in each as its register has it. */
-async function accounts(env: Env, who: string): Promise<Response> {
+/**
+ * The Accounts `who` is in, oldest first, with their role in each as its register has it,
+ * and whether they're a Steward, so the Portal shows them the Beta area (#331).
+ */
+async function accounts(env: Env, who: string, steward: boolean): Promise<Response> {
   const list = await Promise.all(
     (await directory(env).accountsOf(who)).map(async ({ account }) => {
       const reg = registerOf(env, account);
       const role = await reg.roleOf(who);
-      return role === null ? null : { account, name: await reg.name(), role };
+      if (role === null) return null;
+      const deleting = await reg.deleting();
+      return { account, name: await reg.name(), role, ...(role === "owner" && { suspended: await reg.suspended() }), ...(deleting && { deleting }) };
     }),
   );
-  return json({ who: who.toLowerCase(), list: list.filter((a) => a !== null) });
+  return json({ who: who.toLowerCase(), steward, list: list.filter((a) => a !== null) });
 }
 
 const RADIO_REFUSED: Record<Refused | "bad edit", [number, string]> = {
@@ -338,7 +438,12 @@ async function addRadio(c: Ctx): Promise<Response> {
     return json({ error: "Give code, name and channels: a list of Channel refs" }, 400);
   }
   const own = await c.reg.addRadio(b.code, b.name, chosen, c.by);
-  if (own !== "no code") return typeof own === "string" ? refusedRadio(own) : json(own, 201);
+  if (typeof own !== "string") {
+    // Added again with Channels of its own, it follows no Person now (#340).
+    await reindex(c, [own.ref], null);
+    return json(own, 201);
+  }
+  if (own !== "no code") return refusedRadio(own);
   const dir = directory(c.env);
   const peeked = await dir.peekCode(b.code);
   if (typeof peeked === "string") return refusedRadio(peeked);
@@ -368,7 +473,7 @@ async function peekCode(c: Ctx, [, encoded]: RegExpExecArray): Promise<Response>
 
 /**
  * Removes a Radio (#206), then closes its connections on every Channel in use (#280, RFC
- * 0003 "Removal"): it reconnects, meets 410 `removed`, and goes back to its pairing screen.
+ * 0003 "Removal"): it reconnects, meets 410 `Removed`, and goes back to its pairing screen.
  */
 async function removeRadio(c: Ctx, [, ref]: RegExpExecArray): Promise<Response> {
   const gone = await c.reg.removeRadio(ref, c.by);
@@ -377,15 +482,30 @@ async function removeRadio(c: Ctx, [, ref]: RegExpExecArray): Promise<Response> 
   return json(null, 204);
 }
 
-/** Closes removed Radios' connections on every Channel in use in the Account (#280, RFC 0003 "Removal"). */
+/**
+ * Closes removed Radios' connections on every Channel in use in the Account (#280, RFC 0003
+ * "Removal"), and clears their Person in the directory's index (#320).
+ */
 async function closeRadios(c: Ctx, refs: string[]): Promise<void> {
+  await reindex(c, refs, null);
+  await closeIn(c.env, c.reg, refs);
+}
+
+/** The directory's index of the Person these Radios belong to, after the register changed it (#320). */
+async function reindex(c: Ctx, refs: string[], person: string | null): Promise<void> {
   if (refs.length === 0) return;
-  const objects = await c.reg.objectsInUse();
+  await directory(c.env).indexRadios(c.account, await c.reg.radioKeysOf(refs), person);
+}
+
+/** Closes removed Radios' connections on every Channel in use in the Account `reg` (#280, RFC 0003 "Removal"). */
+export async function closeIn(env: Env, reg: Register, refs: string[]): Promise<void> {
+  if (refs.length === 0) return;
+  const objects = await reg.objectsInUse();
   await Promise.all(
     objects.flatMap((object) =>
       refs.map(async (ref) => {
         try {
-          await c.env.CHANNEL.get(c.env.CHANNEL.idFromName(object)).closeRadio(ref);
+          await env.CHANNEL.get(env.CHANNEL.idFromName(object)).closeRadio(ref);
         } catch (e) {
           // The removal stands: its key is refused, so its next join meets the 410.
           console.error("removed Radio not closed", ref, object, e);
@@ -433,6 +553,7 @@ async function linkRadio(c: Ctx, [, ref]: RegExpExecArray): Promise<Response> {
   if ("extra" in done) {
     return json({ error: "Linking gives them Channels they don't have: confirm to give them these too", extra: done.extra }, 409);
   }
+  await reindex(c, [ref], done.person);
   return json(done);
 }
 
@@ -441,6 +562,7 @@ async function unlinkRadio(c: Ctx, [, ref]: RegExpExecArray): Promise<Response> 
   const done = await c.reg.unlinkRadio(ref, c.by);
   if (done === "unknown") return refusedRadio("unknown");
   if (done === "not linked") return json({ error: "This Radio follows no one's Channels" }, 409);
+  await reindex(c, [ref], null);
   return json(done);
 }
 
@@ -488,11 +610,42 @@ async function changes(c: Ctx): Promise<Response> {
   return json({ list: await c.reg.changes(limit) });
 }
 
+/** The answer to a region not one of src/region.ts's (#336, #344). */
+const badRegion = () => json({ error: `Give a region: one of ${REGIONS.join(", ")}` }, 400);
+
+/** An Owner changes the Account's region (#344): new Channels only; existing ones stay where they are. */
+async function setRegion(c: Ctx): Promise<Response> {
+  const b = await body(c.request);
+  if (!isRegion(b?.region)) return badRegion();
+  const done = await c.reg.setRegion(b.region, c.by);
+  return done === "same" ? json({ error: "The Account is in that region already" }, 409) : json(done);
+}
+
 async function create(c: Ctx): Promise<Response> {
   const b = await body(c.request);
   if (!goodName(b?.name)) return json({ error: "Give a name: 1 to 32 of a-z, 0-9 and -" }, 400);
   const made = await c.reg.create(b.name, c.by);
-  return typeof made === "string" ? answer(made) : json(made, 201);
+  if (typeof made === "string") return answer(made);
+  await place(c, made.ref);
+  return json(made, 201);
+}
+
+/**
+ * Makes a new Channel's object in its Account's region (#336, spec #327 "Regions"): the
+ * location hint counts only on an object's first get(), so it is got here, at once, and
+ * keeps the region, so it exists where the hint put it. Existing Channels never move. If
+ * this fails, the Channel is made anyway, and its object where its first join is.
+ */
+async function place(c: Ctx, ref: string): Promise<void> {
+  try {
+    const region = await c.reg.region();
+    if (!isRegion(region)) return;
+    const found = await c.reg.resolveRef(ref);
+    if (typeof found === "string") return;
+    await c.env.CHANNEL.get(c.env.CHANNEL.idFromName(found.object), { locationHint: region }).place(region);
+  } catch (e) {
+    console.log(`placing Channel ${ref} failed: ${e}`);
+  }
 }
 
 async function reorder(c: Ctx): Promise<Response> {
@@ -572,22 +725,6 @@ async function addPerson(c: Ctx): Promise<Response> {
 /** An Invite as the Portal sees it: its target Account and state are the route's to say. */
 const shown = ({ id, email, role, channels, by, made, expires }: Invite) => ({ id, email, role, channels, by, made, expires });
 
-const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
-
-/** An Invite's id, which the Portal revokes it by: 128 random bits as 32 hex digits, like a Channel's ref. */
-const newId = () => hex(crypto.getRandomValues(new Uint8Array(16)));
-
-/** 32 random bytes as base64url: an Invite link's token. */
-function newToken(): string {
-  const b = crypto.getRandomValues(new Uint8Array(32));
-  return btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-/** The SHA-256 of an Invite's token, as hex: what the directory keeps. */
-async function hashOf(token: string): Promise<string> {
-  return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))));
-}
-
 const ROLE_WORDS: Record<Role, string> = { owner: "an Owner", admin: "an Admin", none: "a Person with their Channels" };
 
 /** The Invite's email: who sent it, what it gives, and its link. */
@@ -649,6 +786,79 @@ async function revokeInvite(c: Ctx, [, id]: RegExpExecArray): Promise<Response> 
 }
 
 const ASK = ". Ask whoever sent it for a new one.";
+/** The longest an Account's name may be (#336). */
+export const ACCOUNT_NAME_MAX = 60;
+
+/**
+ * Invite `found`, if `who` may use it; or why not: none (404); someone else's (403); used,
+ * revoked or expired (410). Whose it is before what became of it: only the invited Person
+ * learns that.
+ */
+function usable(found: Invite | null, who: string): Invite | Response {
+  if (!found) return json({ error: "No such Invite. Check the link, or ask for a new one" }, 404);
+  if (found.email !== who.toLowerCase()) return json({ error: "This Invite is for someone else. Sign in with the email it was sent to" }, 403);
+  if (found.state !== "pending") return json({ error: SPENT[found.state] + ASK }, 410);
+  return found;
+}
+
+/**
+ * `who` opens an Invite's link (#333): what it is, so the Portal can say. Changes nothing.
+ * {"newAccount": true} for an Invite to start a new Account (from the beta), false for one
+ * into an Account; refused as accepting it would be.
+ */
+async function openInvite(request: Request, env: Env, who: string): Promise<Response> {
+  const b = await body(request);
+  if (typeof b?.token !== "string" || b.token.length === 0 || b.token.length > 100) return json({ error: "Give token: the one in the Invite's link" }, 400);
+  const inv = usable(await directory(env).inviteByHash(await hashOf(b.token), now(env)), who);
+  if (inv instanceof Response) return inv;
+  const { account, email, role, expires } = inv;
+  if (account !== null) return json({ newAccount: false, email, role, expires });
+  // The region to suggest (#336): from where Cloudflare says the request came from, or null.
+  return json({ newAccount: true, email, role, expires, region: regionFrom(request.cf as Whereabouts | undefined) });
+}
+
+/** An Account's name as given, trimmed; or null if it isn't 1 to 60 characters with no control characters. */
+function accountName(n: unknown): string | null {
+  if (typeof n !== "string") return null;
+  const name = n.trim();
+  return name.length >= 1 && name.length <= ACCOUNT_NAME_MAX && !/\p{Cc}/u.test(name) ? name : null;
+}
+
+/**
+ * `who` accepts an Invite to start a new Account (#336): it becomes the Account's first
+ * Owner, with the name and region they gave. Atomic in three steps:
+ *
+ * 1. The directory uses the Invite up, once only: of two accepts at once, one gets it.
+ * 2. A register with a new id is made in the region (the hint on its first get()), and
+ *    starts: name, region, Owner, and its first entry, `created Account`.
+ * 3. The directory names the Account, indexes the Owner, and the Application is joined,
+ *    with its one `joined` entry, all in one call.
+ *
+ * If 2 or 3 fails, the Invite is handed back unused, so the link works again: a register
+ * made in 2 is then left with no way in, as the directory never names it.
+ */
+async function startAccount(env: Env, who: string, hash: string, b: Record<string, unknown> | null, t: number): Promise<Response> {
+  const name = accountName(b?.name);
+  if (name === null) return json({ error: `Give the Account a name: 1 to ${ACCOUNT_NAME_MAX} characters` }, 400);
+  if (!isRegion(b?.region)) return badRegion();
+  const region = b.region;
+  const dir = directory(env);
+  const used = await dir.useInvite(hash, who, t);
+  if (typeof used === "string") return used === "unknown" ? json({ error: "No such Invite" }, 404) : json({ error: SPENT[used] + ASK }, 410);
+  const account = env.ACCOUNT.newUniqueId().toString();
+  try {
+    const reg = env.ACCOUNT.get(env.ACCOUNT.idFromString(account), { locationHint: region });
+    if (!(await reg.start(who, name, region))) throw new Error(`a new register ${account} had started already`);
+    await dir.joined(account, who, used, t);
+  } catch (e) {
+    console.log(`starting an Account failed: ${e}`);
+    // If joined() did its work and only its answer was lost, the Account is made: keep the Invite used.
+    if (await dir.hasAccount(account).catch(() => false)) return json({ account, name, region, role: "owner", channels: [] }, 201);
+    await dir.releaseInvite(hash);
+    return json({ error: "Your Account couldn't be made just now. Try again: the Invite still works" }, 503);
+  }
+  return json({ account, name, region, role: "owner", channels: [] }, 201);
+}
 
 /**
  * `who` accepts an Invite (#338) by its link's token: it must be for them. The directory
@@ -662,14 +872,15 @@ async function accept(request: Request, env: Env, who: string): Promise<Response
   const hash = await hashOf(b.token);
   const t = now(env);
   const dir = directory(env);
-  const found = await dir.inviteByHash(hash, t);
-  // TEMPORARY(#333): an Invite to start a new Account isn't made yet, nor accepted here.
-  if (!found || found.account === null) return json({ error: "No such Invite. Check the link, or ask for a new one" }, 404);
-  // Whose it is before what became of it: only the invited Person learns that.
-  if (found.email !== who.toLowerCase()) return json({ error: "This Invite is for someone else. Sign in with the email it was sent to" }, 403);
-  if (found.state !== "pending") return json({ error: SPENT[found.state] + ASK }, 410);
+  const found = usable(await dir.inviteByHash(hash, t), who);
+  if (found instanceof Response) return found;
+  if (found.account === null) return startAccount(env, who, hash, b, t);
   const reg = registerOf(env, found.account);
   if ((await reg.roleOf(who)) !== null) return refused("in already");
+  // Into a suspended Account (#343) or one being deleted (#345): refused as its routes are,
+  // by the role the Invite gives, and the Invite stays unused.
+  const closed = await closedAnswer(reg, found.role);
+  if (closed) return closed;
   const used = await dir.useInvite(hash, who, t);
   if (typeof used === "string") return used === "unknown" ? json({ error: "No such Invite" }, 404) : json({ error: SPENT[used] + ASK }, 410);
   const done = await reg.add(who, used.role, await reg.stillHere(used.channels), who.toLowerCase(), "invite used");
@@ -702,4 +913,54 @@ async function removePerson(c: Ctx, [, encoded]: RegExpExecArray): Promise<Respo
   await closeRadios(c, done.radios);
   await directory(c.env).forget(who, c.account);
   return json(null, 204);
+}
+
+/**
+ * An Owner starts deleting the Account (#345), having typed its name, or its id if it has
+ * none. The register first (the truth, with its `deletion started` entry), then the
+ * directory, which erases it 30 days on, then every Channel's object, which closes its
+ * Members and refuses joins. Asked again, 409, writing nothing, but the directory and
+ * the objects are told again, so a retry puts right one that missed.
+ */
+async function startDeletion(c: Ctx): Promise<Response> {
+  const b = await body(c.request);
+  const done = await c.reg.startDeletion(b?.confirm, c.account, c.by, now(c.env));
+  if ("wrong" in done) return json({ error: `To delete the Account, type its ${done.wrong === c.account ? "id" : "name"} exactly: ${done.wrong}` }, 400);
+  await directory(c.env).deletionChanged(c.account);
+  await closeChannels(c.env, done.objects, true);
+  if (!done.changed) return json({ error: "The Account is being deleted already" }, 409);
+  return json((await c.reg.deleting())!);
+}
+
+/**
+ * An Owner cancels deleting the Account (#345): the register first, with its entry, then
+ * the directory, then every Channel's object opens again, unless a Steward has the
+ * Account suspended, which stays.
+ */
+async function cancelDeletion(c: Ctx): Promise<Response> {
+  const done = await c.reg.cancelDeletion(c.by, now(c.env));
+  if (done === "too late") return json({ error: "Too late: the Account's 30 days are up, and it is being erased" }, 410);
+  // Not being deleted: the directory still takes the register's word, so a cancel whose
+  // directory call failed is put right by asking again.
+  await directory(c.env).deletionChanged(c.account);
+  if (done === "not deleting") return json({ error: "The Account isn't being deleted" }, 409);
+  await closeChannels(c.env, done.objects, done.closed);
+  return json({ cancelled: true });
+}
+
+/**
+ * Tells each of these Channel objects whether its Account is closed (#343, #345): closed, it
+ * closes its Members with 1000 `archived` and refuses joins; open, it lets them in again.
+ */
+export async function closeChannels(env: Env, objects: string[], closed: boolean): Promise<void> {
+  await Promise.all(
+    objects.map(async (object) => {
+      try {
+        await env.CHANNEL.get(env.CHANNEL.idFromName(object)).suspend(closed);
+      } catch (e) {
+        // The register refuses its joins all the same; only a connection open now stays on.
+        console.error(closed ? "not closed" : "not opened", object, e);
+      }
+    }),
+  );
 }

@@ -79,7 +79,7 @@ Someone who runs the service for every Account: approves Applications, sees each
 _Avoid_: superuser, moderator, admin, operator
 
 **Invite**:
-A one-use link, lasting 7 days, that brings a Person into an Account with a role and, for a Person with no role, their Channels.
+A one-use link, lasting 7 days, that brings a Person into an Account with a role and, for a Person with no role, their Channels; or, from an approved Application, has them start a new Account as its Owner.
 _Avoid_: invitation code, Pairing code, invite code
 
 **Application**:

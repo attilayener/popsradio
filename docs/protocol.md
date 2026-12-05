@@ -30,6 +30,7 @@ normative:
 
 informative:
   RFC6562:
+  RFC6585:
   RFC8446:
   CLIENT-BEHAVIOUR:
     title: "Overline client behaviour"
@@ -43,6 +44,14 @@ informative:
     title: "Overline RFC 0004: The Channel list and joining by reference"
     target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0004-channel-list-and-join-by-reference.md
     date: 2026-12-05
+  OVERLINE-RFC0006:
+    title: "Overline RFC 0006: A signed-in Person's Radio"
+    target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0006-signed-in-radio.md
+    date: 2026-12-05
+  OVERLINE-RFC0007:
+    title: "Overline RFC 0007: Telling a Radio its Account's Transcripts are paused"
+    target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0007-transcripts-paused.md
+    date: 2026-12-05
 
 --- abstract
 
@@ -52,7 +61,7 @@ WebSocket to a Channel service, which grants the Floor to one Talker at a time a
 passes that Talker's audio Frames to every other Member unchanged. This document
 specifies the connection, the JSON control messages, the binary audio Frame, the
 turn-taking rules, the Transcript and Private features, and how a Radio signs its
-requests with its own key, is paired, and learns its Channels.
+requests with its own key, is paired or signed in, and learns its Channels.
 
 --- middle
 
@@ -74,8 +83,9 @@ In outline:
 - **The service enforces the Floor:** one Talker at a time, and it drops audio
   from anyone else. It passes audio on byte for byte and never changes it.
 - **Each Radio has its own key pair** and signs its requests with it. An Admin
-  adds a Radio to an Account with the Pairing code it shows. The Radio then
-  fetches its Channel list and joins each Channel by the Channel's reference.
+  adds a Radio to an Account with the Pairing code it shows, or a Person signs
+  in on it. The Radio then fetches its Channel list and joins each Channel by
+  the Channel's reference.
 
 This version carries some shortcuts taken for early testing: TLS only with no
 end-to-end sealing, a shared test token alongside the Radio's own key, joining
@@ -119,6 +129,10 @@ Admin:
 : A person who manages an Account: its Channels, and which Radios are Members of
   which Channels.
 
+Person:
+: Someone who signs in. A Person can be in several Accounts. A Person is not a
+  Member: one Person's Radios are several Members.
+
 Radio key:
 : The Ed25519 key pair a Radio makes for itself ({{radio-keys}}). Its private half
   never leaves the Radio.
@@ -128,8 +142,12 @@ Pairing code:
   can add it to an Account ({{pairing}}).
 
 Paired:
-: A Radio whose key an Admin has added to an Account, with a name and at least one
-  Channel.
+: A Radio whose key is bound to an Account, with a name: added by an Admin with
+  its Pairing code ({{pairing}}), or signed in by a Person ({{signing-in}}).
+
+Signed in:
+: A paired Radio that a Person bound to themselves by signing in on it
+  ({{signing-in}}). Its Channels are that Person's Channels in the Account.
 
 Member:
 : A Radio linked to a Channel. A Member is **on the Channel** while it has an
@@ -318,7 +336,8 @@ instant.
 # Radio Keys
 
 Each Radio makes its own key pair and signs its requests to the service with it.
-The reasons for the choices below are in {{OVERLINE-RFC0003}}.
+The reasons for the choices below are in {{OVERLINE-RFC0003}}, and for signing
+in and out in {{OVERLINE-RFC0006}}.
 
 ## The Key Pair
 
@@ -333,8 +352,9 @@ storage. It is never sent anywhere, backed up, or shared between Radios.
 
 A Radio makes a key pair the first time it starts with none. It MUST make a new
 one, and forget the old, when the service answers **410** to any request it
-signs ({{unknown-and-removed-keys}}), and when a person resets the Radio to how it
-came, which loses the key anyway. A Radio never reuses a removed key.
+signs ({{unknown-and-removed-keys}}), when it signs out ({{signing-out}}), and when
+a person resets the Radio to how it came, which loses the key anyway. A Radio
+never reuses a removed key.
 
 ## Signing a Request
 
@@ -373,7 +393,8 @@ The service checks, in this order, and answers the first that fails:
    **401** `Clock`.
 4. The key is paired: otherwise **403** or **410**
    ({{unknown-and-removed-keys}}). `POST /radio/pair` ({{pairing}}) registers an
-   unknown key here instead.
+   unknown key here instead, and `POST /radio/sign-in` ({{signing-in}}) accepts
+   one.
 5. This `nonce` has not been seen with this `key` before: otherwise **401**
    `Replayed`. The service remembers each nonce for 10 minutes, and only for keys
    it has registered.
@@ -383,8 +404,9 @@ requests that took it before keyed Radios take it now: the WebSocket join,
 `/transcribe` and `/transcripts`. A signed request to one of those carries the
 token as well, inside the signed query. The service checks the token as before
 and the signature as above, and refuses a request whose signature fails even if
-the token is right. `POST /radio/pair` and `GET /radio/channels` take no token:
-the signature is enough.
+the token is right. `POST /radio/pair`, `POST /radio/sign-in`,
+`POST /radio/sign-out` and `GET /radio/channels` take no token: the signature is
+enough, with the Person's sign-in for `/radio/sign-in`.
 
 **Clocks.** Every answer from the service MUST carry an HTTP `Date` header
 (Section 6.6.1 of {{RFC9110}}). A Radio SHOULD keep the difference between its
@@ -398,6 +420,8 @@ service:
 | Request | Defined in |
 |---|---|
 | `POST /radio/pair` | {{pairing}} |
+| `POST /radio/sign-in` | {{signing-in}} |
+| `POST /radio/sign-out` | {{signing-out}} |
 | `GET /radio/channels` | {{the-channel-list}} |
 | The WebSocket join by reference, `/ref/<ref>/ws` | {{connecting}} |
 | `POST /transcribe` and `GET /transcripts` with `ref` | {{transcripts}} |
@@ -407,7 +431,8 @@ service:
 
 After the signature and clock checks pass, the service answers by the key's
 state, before it checks the nonce. This applies to every signed request except
-`POST /radio/pair`, which registers an unknown key instead:
+`POST /radio/pair`, which registers an unknown key instead, and
+`POST /radio/sign-in`, which answers by the key's state itself ({{signing-in}}):
 
 | Key | Status | Reason | What the Radio does |
 |---|---|---|---|
@@ -424,7 +449,9 @@ answer is JSON, as in `{"error":"Not paired"}`. On the WebSocket join it is a
 plain-text line. Each is how that endpoint's other refusals already are.
 
 When an Admin removes a Radio, the service marks its key removed and keeps that
-mark for good. It SHOULD close the Radio's open connections.
+mark for good. It SHOULD close the Radio's open connections. A Radio that signs
+out ({{signing-out}}), and every Radio of a Person removed from the Account
+({{following-a-person}}), is removed the same way.
 
 ## Pairing
 
@@ -455,7 +482,8 @@ no Channels:
  "qr":"https://popsradio.chrisbarlow.nz/portal/add?code=K7P2XM"}
 ~~~
 
-Once it is paired with at least one Channel:
+Once it is paired with at least one Channel, or is signed in ({{signing-in}})
+with or without Channels:
 
 ~~~ json
 {"state":"paired","name":"Kitchen R1"}
@@ -476,7 +504,7 @@ Once it is paired with at least one Channel:
 | 400 | Bad body, or a signature parameter missing or malformed |
 | 401 | `Bad signature`, `Clock` or `Replayed` ({{signing-a-request}}) |
 | 410 | `Removed`: this key was removed. Make a new one and register that |
-| 429 | Too many (below). Carries `Retry-After` in seconds |
+| 429 | `Too many` (below). Carries `Retry-After` in seconds |
 {: title="/radio/pair answers"}
 
 **The Pairing code** is six characters drawn uniformly at random from this
@@ -524,6 +552,229 @@ is `paired`, it fetches its Channel list ({{the-channel-list}}) and joins the
 first Channel. A Radio SHOULD stop polling when the person leaves the pairing
 screen and while its screen is off, and poll once as it comes back.
 
+## Signing In
+
+A Radio that a Person can sign in on, such as a web page or a phone app, has a
+second way in beside the Pairing code. It sends one signed request, carrying
+proof that the Person signed in, and the service binds the Radio's key to that
+Person in one of their Accounts, with no Pairing code and no Admin. From then on
+it is a paired Radio, and its Channels are the Person's ({{following-a-person}}).
+A Radio with no way for a person to sign in, such as one with no keyboard or
+browser, pairs by code only.
+
+**The sign-in URL.** `POST /radio/sign-in` is sent to the sign-in URL, which a
+Radio is configured with beside the service host, and which a sign-in provider
+stands in front of. It may be on another host, routed to the same service: the
+signed text covers the path and not the host ({{signing-a-request}}), so the
+same rules apply. On the reference deployment it is on the host that serves the
+web Radio, so that a browser Radio calls it from the same origin:
+
+~~~
+https://popsradio.chrisbarlow.nz/radio/sign-in
+~~~
+
+Every other request, `/radio/sign-out` included, stays on the service host.
+
+**The sign-in proof.** The service learns the Person only from a signed token
+issued by a sign-in provider it trusts, for the sign-in audience, naming the
+Person by email. A token for any other audience, such as an Admin's sign-in to
+the Portal, is refused. How a Radio gets the token is the provider's business,
+not this protocol's. A Radio that holds the token itself, such as a phone app
+after an OAuth 2.0 sign-in in the system's browser sheet, sends it as
+`Authorization: Bearer <token>`. A browser Radio may instead carry the
+provider's cookie, which a provider in front of the sign-in URL turns into the
+token on the way to the service, so that the page's script never sees either.
+A request that reaches the service with no token, such as one sent to the
+service host directly, around the provider, is refused 401 `Not signed in`: the
+service trusts only the token, never the path or the host.
+
+~~~
+POST /radio/sign-in?key=<key>&ts=<ts>&nonce=<nonce>&sig=<sig>
+Host: popsradio.chrisbarlow.nz
+Origin: https://popsradio.chrisbarlow.nz
+Content-Type: application/json
+
+{"alg":"Ed25519","model":"browser","name":"Pat's laptop"}
+~~~
+
+The request is signed ({{signing-a-request}}) and carries no shared test token.
+From a phone app, `Authorization: Bearer <token>` takes the place of `Origin`
+and the cookie.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `alg` | string | `Ed25519`. Anything else gets **400** |
+| `model` | string, optional | What kind of Radio this is, 1 to 32 characters, such as `browser`, `iPhone` or `Android`, shown to the Person and their Admins. Not trusted for anything |
+| `name` | string, optional | The name the Radio asks for, which Members will see and hear: 1 to 32 characters, no control characters. Absent, the service chooses one (below) |
+| `account` | string, optional | The Account to sign in to, as a `choose` answer gave it. Absent, the service uses the Person's only Account, or answers `choose` |
+{: title="/radio/sign-in request"}
+
+**The key may be new.** Check 4 of {{signing-a-request}} does not apply: the
+service accepts a key it has never seen, and a key waiting with a Pairing code,
+whose code then ends. The nonce check covers the key from this request on. A key
+that is already paired, or removed, is refused (below).
+
+**Signed in.** The service binds the key to the Person in the Account, with its
+name, and answers:
+
+~~~ json
+{"state":"signed-in","radio":"Pat's laptop",
+ "person":"pat@example.com",
+ "account":{"id":"a7c41f0e","name":"The Barlows"}}
+~~~
+
+Signing in again with the same key, for the same Person and Account, gives the
+same answer and changes nothing, so a Radio that lost the answer asks again.
+
+**Several Accounts.** If the Person is in more than one Account and `account` is
+absent, the service binds nothing and answers:
+
+~~~ json
+{"state":"choose",
+ "accounts":[{"id":"a7c41f0e","name":"The Barlows"},
+             {"id":"5d02b9c3","name":"Harbour Running Club"}]}
+~~~
+
+The Radio shows the names and sends the request again, signed afresh, with the
+chosen `id` in `account`. A Radio acts for exactly one Account. Moving a
+signed-in Radio to another Account is signing out and signing in again.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `state` | string | `signed-in` or `choose` |
+| `radio` | string | The Radio's name: the Member name it joins with, as `radio` in the Channel list ({{the-channel-list}}) |
+| `person` | string | The Person the Radio now follows, by the email they signed in with, for the Radio to show |
+| `account` | object | The Account the Radio is now in: its `id` and `name` |
+| `accounts` | array of `{"id":string,"name":string}` | With `choose`: the Person's Accounts |
+| `id` | string | An Account's id. Opaque: a Radio stores and sends it exactly as given |
+{: title="/radio/sign-in answer"}
+
+**Its name.** When the request carries `name`, the service uses it, or refuses it
+if another Radio in the Account already has it. Without `name`, the service
+chooses a free one from the Person's name in the Account and the `model`, such
+as `Pat's iPhone`, adding ` 2`, ` 3` until it is free. It MUST NOT make a name
+from the Person's email, since every Member on a Channel sees and hears it.
+
+**Then** the Radio fetches its Channel list from the service host
+({{the-channel-list}}) and joins the first Channel by reference.
+
+| Status | Body | When | What the Radio does |
+|---|---|---|---|
+| 200 | `signed-in` or `choose` | Above | Above |
+| 400 | | A bad body or `alg`, or a signature parameter missing or malformed | Its own fault: logs it |
+| 400 | `Bad name` | `name` is empty, too long or has control characters | Asks the person for another name |
+| 401 | `Bad signature`, `Clock`, `Replayed` | As in {{signing-a-request}} | As there |
+| 401 | `Not signed in` | No token, or one that fails: wrong issuer or audience, expired, not yet valid, a bad signature, or issued more than 10 minutes ago | Starts the provider's sign-in again |
+| 403 | `Not in an Account` | A good token, but the Person is in no Account | Asks the person to get an Admin to add them |
+| 403 | `Bad origin` | An `Origin` header that is not the web Radio's own origin | Nothing: a Radio on that origin never gets it |
+| 404 | `No such Account` | `account` names an Account the Person is not in, whether or not it exists | Signs in again without `account` |
+| 409 | `Already paired` | The key is already in an Account: paired by code, signed in for another Person, or in another Account | Asks the person to get an Admin to link it to them |
+| 409 | `Name taken` | `name` is another Radio's in the Account | Asks the person for another name |
+| 410 | `Removed` | The key was removed, or signed out | Makes a new key and signs in with that, once |
+| 415 | | `Content-Type` is not `application/json` | Its own fault: logs it |
+| 429 | `Too many` | Over the limits below. Carries `Retry-After` in seconds | Waits |
+{: title="/radio/sign-in answers"}
+
+Every answer is JSON, with a `Date` header, as on the other endpoints under
+`/radio/` ({{unknown-and-removed-keys}}). A refusal binds nothing.
+
+**A key paired by code is refused.** A Radio already paired with a Pairing code
+gets 409 `Already paired`, and is not linked to the Person by signing in. An
+Admin links it to the Person instead, as they add a Radio, outside this
+protocol. Signing in would change its Channels to the Person's without an Admin
+confirming it.
+
+**Not signed in at the provider.** With a provider in front of the sign-in URL,
+a request with no sign-in may never reach the service: the provider answers it,
+typically with a redirect to its sign-in page, or a 401. A Radio MUST treat any
+answer from the sign-in URL that is not JSON from the table above as "not signed
+in at the provider", and start the provider's sign-in. A browser Radio makes
+the request without following redirects, so that it sees one.
+
+**Limits.** `/radio/sign-in` counts with `/radio/pair` towards the limit of 10 new
+keys an hour from one IP address ({{pairing}}), and a key may send it at most
+once every 2 seconds. Over either, the service answers **429** with
+`Retry-After`.
+
+**Cross-origin requests.** The service MUST refuse with 403 `Bad origin` a
+request whose `Origin` header is present and is not the web Radio's own origin,
+and accepts one with no `Origin`, as a phone app sends. It MUST NOT send any
+`Access-Control-Allow-*` header on `/radio/sign-in`, and answers its `OPTIONS`
+with **405**. A browser Radio calls it from the same origin, so it needs none,
+and a page on any other origin cannot then send a JSON body to it at all.
+
+**The Radio never keeps the token.** A Radio holds the provider's token only for
+the one `/radio/sign-in`, and MUST NOT store it or ask for a refresh token. A
+browser Radio SHOULD end its session with the provider once it has signed in,
+so that the next person on a shared browser does not sign in as the last one.
+Once signed in, a Radio proves itself with its own key alone.
+
+## Signing Out
+
+A signed-in Radio signs out with a signed request to the service host, with an
+empty JSON body. It carries no sign-in token and no shared test token: holding
+the key is enough to give up the key.
+
+~~~
+POST /radio/sign-out?key=<key>&ts=<ts>&nonce=<nonce>&sig=<sig>
+Content-Type: application/json
+
+{}
+~~~
+
+The service removes the Radio, as an Admin removing it does: it marks the key
+removed for good and closes its open connections with status code 1000 and the
+reason `removed`. It answers:
+
+~~~ json
+{"state":"signed-out"}
+~~~
+
+The Radio then forgets its key, makes a new one ({{the-key-pair}}), and shows
+its pairing screen, as after a 410.
+
+| Status | Body | When |
+|---|---|---|
+| 200 | `signed-out` | Above |
+| 400, 401 | | A signature problem ({{signing-a-request}}) |
+| 403 | `Not paired` | The key is in no Account ({{unknown-and-removed-keys}}) |
+| 409 | `Not signed in` | The Radio follows no Person: it was paired by code and not linked to one. Only an Admin removes it |
+| 410 | `Removed` | Already removed or signed out. The Radio makes a new key ({{unknown-and-removed-keys}}) |
+{: title="/radio/sign-out answers"}
+
+A Radio that an Admin linked to a Person follows that Person too, and signs out
+the same way. `/radio/sign-out` allows the same cross-origin requests as
+`/radio/pair`, since a browser Radio calls the service host from another
+origin. That is safe: no other page holds the Radio's private key, so no other
+page can sign the request.
+
+## Following a Person
+
+A signed-in Radio is a paired Radio to every other part of this protocol. On a
+Channel, nothing says how a Member came to be one.
+
+- **Its Channel list** ({{the-channel-list}}) is the Person's Channels in the
+  Account, in the Account's order, archived ones left out. `radio` is the
+  Radio's own name. The `ETag` changes whenever the Person's Channels do.
+- **`channels`** ({{channels}}) is sent on every connection the Person's Radios
+  have open by reference whenever their list changes, which includes an Admin
+  giving the Person a Channel or taking one away. Each of the Person's Radios
+  then fetches its list again.
+- **An empty list.** A signed-in Radio whose Person has no Channels yet gets an
+  empty `list`. Unlike a Radio paired by code, it MUST NOT show a Pairing code
+  or poll `/radio/pair`: a Pairing code would give this one Radio Channels of
+  its own, which is not following the Person. It fetches its Channel list every
+  15 seconds while that screen is up and the Radio is in use, and once when it
+  comes back to it.
+- **Removing the Person** from the Account removes all their Radios in that
+  Account, as signing out does ({{signing-out}}): each key is marked removed,
+  its connections are closed with status code 1000 and the reason `removed`,
+  and its next signed request gets **410** `Removed`. Their Radios in other
+  Accounts carry on.
+- **After a 410, a Radio MUST NOT sign in again by itself,** even if it still
+  could. A person has to choose to sign in again. Otherwise a Radio an Admin
+  removed, such as a lost phone, would come straight back.
+
 # The Channel List
 
 A paired Radio fetches its Channels from the service. The reasons for the choices
@@ -558,7 +809,7 @@ is enough. The service answers with the Radio's Channels and an `ETag`:
 | 400, 401 | A signature problem ({{signing-a-request}}) |
 | 403 | `Not paired`: show the pairing screen ({{unknown-and-removed-keys}}) |
 | 410 | `Removed`: make a new key and show the pairing screen ({{unknown-and-removed-keys}}) |
-| 429 | Too many: at most one a second per key. Carries `Retry-After` in seconds |
+| 429 | `Too many`: at most one a second per key. Carries `Retry-After` in seconds |
 {: title="/radio/channels answers"}
 
 **The `ETag`** is opaque and strong (Section 8.8.3 of {{RFC9110}}). It changes
@@ -567,13 +818,17 @@ archived or brought back, the order, or the Radio's name. A Radio SHOULD send th
 last one it saw in `If-None-Match`; one that cannot send headers fetches the
 whole list.
 
-**An empty list** means the Radio is paired with no Channels. It shows its
-pairing screen ({{pairing}}), and the code it gets, once an Admin uses it,
-updates this Radio.
+**An empty list** means the Radio is paired with no Channels. A Radio paired by
+code shows its pairing screen ({{pairing}}), and the code it gets, once an Admin
+uses it, updates this Radio. A signed-in Radio does not: it waits for its
+Person's Channels ({{following-a-person}}).
 
 **A Radio fetches its list:**
 
 - when it starts, and when it comes back from its pairing screen;
+- when it has signed in ({{signing-in}}), and every 15 seconds while a
+  signed-in Radio's list is empty and that screen is up
+  ({{following-a-person}});
 - after a `channels` message ({{channels}});
 - after a join by reference is refused with 404 ({{connecting}}), or a
   `/transcribe` or `/transcripts` by reference is ({{transcripts}});
@@ -743,6 +998,26 @@ leaves by itself.
 {"t":"channels"}
 ~~~
 
+### paused
+
+Sent on every connection on every Channel of an Account, joined by reference or
+by name: the Account's Transcripts are paused, or have resumed early. See
+{{transcripts-paused}}.
+
+~~~ json
+{"t":"paused","on":true,"resumes":1796515200000}
+~~~
+
+~~~ json
+{"t":"paused","on":false}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `on` | boolean | `true`: the Account's Transcripts are paused. `false`: they have resumed early |
+| `resumes` | integer | With `on: true` only: when they resume, in milliseconds since 1970-01-01T00:00:00Z. Absent with `on: false` |
+{: title="paused"}
+
 ### pong
 
 Sent to the Radio that pinged, in reply to `ping`.
@@ -889,7 +1164,8 @@ missed.
 ## Sending a Turn for Transcription
 
 When a Turn ends, the **Talker's** Radio POSTs its own recording of the Turn to
-the service, unless the Channel is Private ({{private}}):
+the service, unless the Channel is Private ({{private}}) or the Account's
+Transcripts are paused ({{transcripts-paused}}):
 
 ~~~
 POST https://<service host>/transcribe?token=<token>&ref=<ref>
@@ -937,18 +1213,33 @@ nothing.
 | 409 | The Channel is Private ({{private}}) |
 | 410 | `Removed` ({{unknown-and-removed-keys}}) |
 | 413 | Too long |
+| 429 | `Transcripts paused`: the Account's quota of transcribed minutes for today is used up. The body carries `resumes`, and `Retry-After` the seconds to it. The Turn has no Transcript, and the Radio MUST NOT send it again ({{transcripts-paused}}) |
 | 502 | Transcription failed |
 {: title="/transcribe answers"}
 
-The Channel's mode ({{private}}) decides whether Turns are transcribed at all. How a Radio shows them is in
-{{CLIENT-BEHAVIOUR}}.
+The service checks a request in this order, and answers the first that fails:
+a body over the limit (413), by its `Content-Length` before anything is read,
+or for a signed Turn once read; the token or the signature and the key (401,
+403, 410); the parameters and the Channel (400, 404); the Channel's mode (409);
+the Account's quota (429); the body (413, 400); then transcription (200, 502). The service reads the body only to check a signature
+before the quota check.
+
+A Radio MUST treat an answer from `/transcribe` that it does not know as a
+failure for that Turn: the Turn has no Transcript, and the Radio does not send
+it again.
+
+The Channel's mode ({{private}}) decides whether Turns are transcribed at all,
+and the Account's quota whether they are transcribed today
+({{transcripts-paused}}). How a Radio shows them is in {{CLIENT-BEHAVIOUR}}.
 
 ## Coming on the Channel
 
 A Radio coming on the Channel gets a `transcripts` message
 ({{transcripts-list}}) straight after `joined`: the last 20, oldest first. It
 replaces whatever Transcripts the Radio was showing. A Radio that does not know
-the message ignores it ({{control-messages}}).
+the message ignores it ({{control-messages}}). While the Account's Transcripts
+are paused, a `paused` message follows straight after `transcripts`
+({{transcripts-paused}}).
 
 ## Older Transcripts
 
@@ -987,6 +1278,79 @@ about 1 KB, since a Turn is at most 62 seconds.
 The service already hears the audio (TLS only, {{hack-day-shortcuts}}), so
 transcription changes nothing about who can hear a Turn. When end-to-end sealing
 arrives, transcription moves to a Member's device.
+
+## Transcripts Paused
+
+Each Account has a daily quota of transcribed minutes, counted per UTC day. It is
+used up once today's use reaches it, and then the Account's Transcripts are
+paused until the next 00:00 UTC. A quota of 0 is always used up.
+Turns do not change: the Floor, Frames and Turns work exactly as before, and a
+Radio never goes quiet because Transcripts are paused. How the quota is set is
+not part of this protocol. The reasons for the choices below are in
+{{OVERLINE-RFC0007}}.
+
+**Past the quota, `/transcribe` answers 429** ({{RFC6585}}):
+
+~~~
+HTTP/1.1 429 Too Many Requests
+Content-Type: application/json
+Retry-After: 9960
+Date: Sat, 05 Dec 2026 21:14:00 GMT
+
+{"error":"Transcripts paused","resumes":1796515200000}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `error` | string | `Transcripts paused` |
+| `resumes` | integer | When the Account's Transcripts resume, in milliseconds since 1970-01-01T00:00:00Z: the next 00:00 UTC |
+{: title="/transcribe paused answer"}
+
+`Retry-After` is the whole seconds to `resumes`, rounded up (Section 10.2.3 of
+{{RFC9110}}). It is there for anything generic that reads it; a Radio reads
+`resumes`. The service transcribes, sends, keeps and counts nothing for a
+refused Turn, and reads its body only to check a signature. Every `/transcribe`
+that would run transcription counts against the Account it resolves to, with
+`ref` or `channel` or without either, signed or with the token.
+
+**The Turn that crosses the line is transcribed in full.** The service decides
+by the Account's use when the POST arrives. A Turn that starts inside the quota
+is transcribed and sent, even if its minutes take the Account past it; the next
+one is refused. `/transcripts`, `transcript`, `transcripts` and `joined` are not
+limited by the quota.
+
+**The service sends `paused`** ({{paused}}) only to the connections on the
+Account's own Channels:
+
+- `on: true` to every connection as soon as the quota is used up: when the
+  Turn that crosses the line has been transcribed, and when the quota is
+  lowered to today's use or below;
+- `on: true` to a Radio coming on a Channel while the Account is paused,
+  straight after `joined` and `transcripts`. Nothing is sent on joining when it
+  is not;
+- `on: false` to every connection only when Transcripts resume before
+  `resumes`, because the quota was raised above today's use. The service does
+  not send it at 00:00 UTC.
+
+**A Radio keeps one piece of state** for the Account: paused until `resumes`, or
+not paused.
+
+- `paused` with `on: true` sets it, with that `resumes`; `on: false` clears it.
+- A 429 `Transcripts paused` from `/transcribe` sets it too, with the answer's
+  `resumes`.
+- At `resumes` the Radio clears it by itself, reading the time by the service's
+  clock: its own clock plus the difference from the last `Date` it saw
+  ({{signing-a-request}}).
+- On every `joined`, a Radio clears it first. If the Account is still paused,
+  a `paused` follows straight after `transcripts`.
+- While it is set, a Radio SHOULD NOT POST its Turns to `/transcribe`. The
+  service refuses them by its own count either way.
+- A Radio MUST NOT send a refused Turn again, at `resumes` or ever. Sent later,
+  it would land in the Channel late, out of order, and on the next day's
+  minutes.
+- A Radio MUST NOT stop, delay or refuse a Turn because Transcripts are paused.
+
+How a Radio shows that Transcripts are paused is in {{CLIENT-BEHAVIOUR}}.
 
 # Private
 
@@ -1092,20 +1456,23 @@ first, before either side sends anything. The service drops a Frame whose
 `version` is not its connection's N ({{what-the-service-does-with-a-frame}}).
 
 Any change to the wire format MUST bump the version: the subprotocol, the
-`version` byte and the `v` in `joined`. Two changes are exceptions:
+`version` byte and the `v` in `joined`. Three changes are exceptions:
 
 - **A new control message.** Radios ignore messages they do not know, so adding
-  one does not bump the version (`transcript`, `transcripts`, `private` and
-  `channels` were added this way).
+  one does not bump the version (`transcript`, `transcripts`, `private`,
+  `channels` and `paused` were added this way).
 - **A new codec value.** A codec value added by an RFC does not bump the version,
   provided every conforming Radio is required to decode it (codec 1 was added
   this way).
-- **A new endpoint or query parameter.** A new path or query parameter does not
-  bump the version, provided every request a Radio could already send gets the
-  same answer as before and nothing sent on an open connection changes. A Radio
-  that does not know it never uses it, and a service that does not know it
-  refuses it before any upgrade (signed requests, pairing, the Channel list and
-  joining by reference were added this way).
+- **A new endpoint, query parameter or refusal.** A new path or query
+  parameter, or a new error answer from an HTTP endpoint, does not bump the
+  version, provided nothing sent on an open connection changes and any other
+  request a Radio could already send gets the same answer as before. A Radio
+  that does not know a new path or parameter never uses it, and a service that
+  does not know it refuses it before any upgrade. A Radio that does not know a
+  new error answer treats it as the endpoint's failure (signed requests,
+  pairing, the Channel list, joining by reference, signing in and out, and the
+  quota's 429 on `/transcribe` were added this way).
 
 The service MUST accept every version that has shipped, so a Radio that missed an
 update keeps talking. How Radios of different versions share one Channel is for
@@ -1119,10 +1486,13 @@ Wire changes go through a numbered RFC in `docs/rfcs/` of the repository, accept
 by both authors (issue #146). Wording fixes, and the client behaviour in
 {{CLIENT-BEHAVIOUR}}, may be changed by either author.
 
-This version folds in four accepted RFCs: RFC 0001 from issue #149, the
+This version folds in six accepted RFCs: RFC 0001 from issue #149, the
 `overline.v1` subprotocol; RFC 0002 from issue #54, Opus as codec 1; RFC 0003
-from issue #201, Radio keys and pairing {{OVERLINE-RFC0003}}; and RFC 0004 from
-issue #202, the Channel list and joining by reference {{OVERLINE-RFC0004}}.
+from issue #201, Radio keys and pairing {{OVERLINE-RFC0003}}; RFC 0004 from
+issue #202, the Channel list and joining by reference {{OVERLINE-RFC0004}};
+RFC 0006 from issue #317, a signed-in Person's Radio {{OVERLINE-RFC0006}}; and
+RFC 0007 from issue #341, telling a Radio its Account's Transcripts are paused
+{{OVERLINE-RFC0007}}.
 
 # Security Considerations
 
@@ -1161,6 +1531,25 @@ Points already decided:
 - **A reference is not a secret.** It grants nothing: while the shared token
   lasts the token is the gate. The `channels` message carries no data and goes
   only to the Radio whose list changed.
+- **Signing in binds a key to a Person** ({{signing-in}}). The signature proves
+  the Radio holds the key, and the provider's token proves the Person signed
+  in. The token is not inside the signature, because a browser's script cannot
+  read the provider's cookie. The main threat is another page getting a
+  Person's browser to sign in a key of its own. The `Origin` check, the JSON
+  body, no cross-origin headers on `/radio/sign-in`, and a provider cookie that
+  is `SameSite=Lax` or stricter each stop it. A phone app sends no cookie, so it
+  cannot be ridden this way.
+- **A sign-in is always fresh.** The service refuses a token issued more than
+  10 minutes ago, and the sign-in provider's session for Radios SHOULD be short,
+  such as 15 minutes, and separate from the Portal's. A Radio never keeps the
+  token ({{signing-in}}).
+- **Removal sticks.** A Radio removed, signed out, or removed with its Person
+  gets 410 for good, and MUST NOT sign in again by itself
+  ({{following-a-person}}).
+- **A refused Turn's audio is not used** ({{transcripts-paused}}): the service
+  refuses on the quota before it reads the body, except to check a signed Turn's
+  signature, which covers the body. That audio is not transcribed, kept or
+  counted.
 
 # Privacy Considerations
 
@@ -1176,6 +1565,15 @@ Points already decided:
 - **The Channel list** ({{the-channel-list}}) tells a Radio only its own Channels
   and its own name, and only to the holder of its key. A renamed Channel keeps
   its reference, so only Radios with it on their list learn the new name.
+- **A Person's email** reaches the Radio they sign in on, in the `signed-in`
+  answer, and only the holder of the key with a good token for that Person
+  gets it. Members never do: a Member is known only by the Radio's name, which
+  the service never makes from the email ({{signing-in}}). A `choose` answer
+  lists only the Person's own Accounts, and `No such Account` does not say
+  whether an Account exists.
+- **`paused`** ({{paused}}) goes only to the Account's own Channels and carries
+  no counts. Every Account resumes at the same 00:00 UTC, so `resumes` says
+  nothing about the Account.
 
 # IANA Considerations
 
@@ -1213,7 +1611,7 @@ issue in the authors' repository where the replacement is decided.
 | The service accepts a Radio that offers no subprotocol, as `overline.v1` ({{subprotocol}}) | The `Sec-WebSocket-Protocol` header is required: a Radio without it gets HTTP 400 `No supported Overline version`. This happens once every Radio offers it and the service's `no subprotocol` log has been empty for 7 days | #149 |
 | TLS only; the service can hear audio | End-to-end sealing with XChaCha20-Poly1305 and the Channel key. The header stays readable and becomes the associated data, with the Channel bound in | #156 |
 | Shared test token in the URL | Each Radio signs its requests with its own key pair ({{radio-keys}}); only a Member of a Channel may join it | #153 |
-| A Radio may join, and send Transcripts, by Channel name, resolved within the one Account ({{connecting}}) | Joining by reference only ({{OVERLINE-RFC0004}}). The name URL and `channel` go once both R1s and the puck are paired and join by reference, talk.html joins by reference (which waits for browsers to sign in, so this document is not submitted before then), and the service's `joined by name` log has been empty for 7 days; the service then answers them 404. The service logs `joined by name`, with the Member name and the Channel name, for each join by name | #202 |
+| A Radio may join, and send Transcripts, by Channel name, resolved within the one Account ({{connecting}}) | Joining by reference only ({{OVERLINE-RFC0004}}). The name URL and `channel` go once both R1s and the puck are paired and join by reference, talk.html joins by reference (which waits for browsers to sign in, {{signing-in}}, so this document is not submitted before then), and the service's `joined by name` log has been empty for 7 days; the service then answers them 404. The service logs `joined by name`, with the Member name and the Channel name, for each join by name | #202 |
 | The service hands out sender ids from 1 and reuses them after someone leaves | Ids fixed to each device's key, because the sealing nonce includes the sender | #156 |
 | Kept Transcripts are readable with the shared token, and nothing clears them | Decided access to kept Transcripts, and a way to clear them | #154 |
 | No missed-message replay | The service keeps the last Turn for 24 hours | |
@@ -1265,6 +1663,12 @@ RFC ({{changing-this-specification}}).
     added, the `channels` message, the `/ref/<ref>/ws` path, and staying
     `overline.v1`: the reasons and the alternatives are in {{OVERLINE-RFC0003}}
     and {{OVERLINE-RFC0004}}.
+12. **Signing in, and pausing Transcripts.** The sign-in URL on the web Radio's
+    own host, the `choose` answer, refusing a key paired by code, removing a
+    Radio on sign-out, the 429 with `resumes`, the `paused` message, and
+    rewording the third Versioning exception rather than moving to
+    `overline.v2`: the reasons and the alternatives are in {{OVERLINE-RFC0006}}
+    and {{OVERLINE-RFC0007}}.
 
 # Implementation Notes
 {: removeInRFC="true"}
@@ -1277,3 +1681,13 @@ Android app, a web page, and a shared C core for embedded builds. All live at
 Some WebSocket client libraries do not check the subprotocol in the server's
 answer (OkHttp and Espressif's `esp_websocket_client` among them). A Radio built
 on one checks it itself, or relies on `joined`'s `v` ({{subprotocol}}).
+
+The reference deployment's sign-in provider is Cloudflare Access, with an
+application for Radio sign-in of its own, separate from the Portal's. Access
+hands the service its `Cf-Access-Jwt-Assertion` header, an RS256 JWT whose `iss`
+is the team domain and whose `aud` is that application's audience tag. A
+browser Radio gets Access's `CF_Authorization` cookie by visiting a sign-in page
+on the site, top level; a phone app runs Access's Managed OAuth in the system's
+browser sheet and sends the access token it gets as `Authorization: Bearer`.
+When Access is replaced, the Radio sends the new provider's token the same way,
+and the endpoint does not change ({{signing-in}}).

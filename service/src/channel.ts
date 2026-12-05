@@ -24,6 +24,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { readHeader } from "./frame";
 import { agree, NO_VERSION } from "./subprotocol";
+import { pausedMessage } from "./quota";
 
 const MAX_MEMBERS = 10;
 export const SILENCE_MS = 1500;
@@ -68,6 +69,8 @@ const TRANSCRIPTS_PAGE = 20;
 const CLOSED_KEY = "closed";
 // The register's number for the last archive change applied (#256).
 const CHANGE_KEY = "archive-change";
+// Set while the Channel's Account is suspended (#343): it refuses joins as if archived.
+const SUSPENDED_KEY = "suspended";
 // What a join hears while it is set: the same answers the Worker gives.
 const CLOSED_ANSWER = { archived: "The Channel is archived\n", deleted: "No such Channel\n" };
 const TRANSCRIPT_PREFIX = "transcript:";
@@ -106,14 +109,16 @@ export class Channel extends DurableObject<Env> {
   // A new client. The Worker has already checked the token, channel, name and subprotocol.
   // A join by reference (RFC 0004) also carries `radio`, the paired Radio's reference,
   // and is refused 404 rather than 400 while the Channel is closed, so the Radio fetches
-  // its list again.
+  // its list again. While the Account's Transcripts are paused (RFC 0007, #342) the Worker
+  // adds `paused`, when they resume, and the Member hears it straight after `transcripts`.
   async fetch(request: Request): Promise<Response> {
     const params = new URL(request.url).searchParams;
     const name = params.get("name") ?? "";
     const radio = params.get("radio") ?? undefined;
+    const paused = params.has("paused") ? Number(params.get("paused")) : null;
     const agreed = agree(request.headers.get("Sec-WebSocket-Protocol"));
     if (!agreed) return new Response(`${NO_VERSION}\n`, { status: 400 });
-    const closed = await this.ctx.storage.get<"archived" | "deleted">(CLOSED_KEY);
+    const closed = (await this.ctx.storage.get<"archived" | "deleted">(CLOSED_KEY)) ?? ((await this.ctx.storage.get(SUSPENDED_KEY)) ? "archived" : undefined);
     if (closed) return new Response(CLOSED_ANSWER[closed], { status: radio ? 404 : 400 });
     await this.dropSilent(); // so joined never lists a Member that's gone
     const isPrivate = await this.isPrivate();
@@ -139,6 +144,7 @@ export class Channel extends DurableObject<Env> {
       private: isPrivate,
     });
     send(server, { t: "transcripts", list: kept });
+    if (paused !== null) send(server, pausedMessage(paused));
     this.broadcast({ t: "member", id, name, present: true }, server);
     await this.schedule();
     // RFC 0001: the runtime doesn't add the selected subprotocol for us, so the 101 carries it.
@@ -211,6 +217,14 @@ export class Channel extends DurableObject<Env> {
     return told.length;
   }
 
+  /**
+   * Tells every Member that the Account's Transcripts are paused until `resumes`, or (null)
+   * have resumed early (RFC 0007, #342). The Channel keeps nothing of it: the Account does.
+   */
+  async paused(resumes: number | null): Promise<void> {
+    this.broadcast(pausedMessage(resumes));
+  }
+
   /** Up to 20 kept Transcripts, oldest first: the last ones, or those that ended before `before`. */
   async transcripts(before?: number): Promise<Transcript[]> {
     const found = await this.ctx.storage.list<Transcript>({
@@ -220,6 +234,14 @@ export class Channel extends DurableObject<Env> {
       limit: TRANSCRIPTS_PAGE,
     });
     return [...found.values()].reverse();
+  }
+
+  /**
+   * A new Channel's object, got first with its Account's region as the location hint
+   * (#336): it keeps the region, so it exists there from now on, before anyone joins.
+   */
+  async place(region: string): Promise<void> {
+    await this.ctx.storage.put("region", region);
   }
 
   /** The Channel's mode: true for Private, false for Transcribe, which it starts as. */
@@ -242,9 +264,21 @@ export class Channel extends DurableObject<Env> {
     else await this.ctx.storage.delete(CLOSED_KEY);
   }
 
-  /** Closes every Member and refuses joins and Transcripts, archived or deleted. */
-  private async closeAll(reason: "archived" | "deleted"): Promise<void> {
-    await this.ctx.storage.put(CLOSED_KEY, reason);
+  /**
+   * Its Account is closed, or open again: suspended by a Steward (#343) or being deleted by
+   * an Owner (#345); the register says which, and tells it `on` only while either holds.
+   * Closed, it closes every Member as an archived Channel does (the protocol has no answer
+   * of its own for a closed Account) and refuses joins until opened. Its archived or
+   * deleted state is its own, and stays.
+   */
+  async suspend(on: boolean): Promise<void> {
+    if (!on) return void (await this.ctx.storage.delete(SUSPENDED_KEY));
+    await this.ctx.storage.put(SUSPENDED_KEY, true);
+    await this.closeSockets("archived");
+  }
+
+  /** Closes every Member's connection with status 1000 and `reason`, and lets each go. */
+  private async closeSockets(reason: string): Promise<void> {
     for (const ws of this.openSockets()) {
       await this.onLeave(ws);
       try {
@@ -253,6 +287,12 @@ export class Channel extends DurableObject<Env> {
         // already closed
       }
     }
+  }
+
+  /** Closes every Member and refuses joins and Transcripts, archived or deleted. */
+  private async closeAll(reason: "archived" | "deleted"): Promise<void> {
+    await this.ctx.storage.put(CLOSED_KEY, reason);
+    await this.closeSockets(reason);
   }
 
   /**

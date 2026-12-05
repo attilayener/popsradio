@@ -27,8 +27,25 @@
 // when adding them, by email or by Invite. Owners and Admins have every Channel. The
 // Invites themselves are in the directory, which a link reaches with no Account in hand;
 // the register writes their entries in the record of changes.
+//
+// It also keeps the Account's daily quota of transcribed minutes and today's use (#342,
+// RFC 0007; see src/quota.ts): the quota in `settings` once a Steward sets one, and the
+// ms of audio transcribed on each UTC day in `usage`, with how many Turns: the last 7 days'
+// only, for the Steward's Accounts view (#343), which shows today's and the week's.
+//
+// And whether a Steward has suspended the Account (#343, ADR 0002), in `settings`. While
+// it is, every Channel resolves as archived, so its Radios' joins and Transcripts meet
+// the protocol's archived answers; the Portal refuses its Persons (src/admin.ts).
+//
+// And whether an Owner is deleting the Account (#345, spec #327 "Deleting an Account"), in
+// `settings`: when it started, and who started it. For its 30 days it is closed just as a
+// suspended Account is, and apart from that: a Steward restoring it doesn't cancel the
+// deletion, and an Owner cancelling it doesn't restore a suspension. Once they're up the
+// directory erases it (src/directory.ts): every Channel's object, then everything here.
 
 import { DurableObject } from "cloudflare:workers";
+import { DELETE_MS } from "./clock.ts";
+import { DAY_MS, dayOf, DEFAULT_MINUTES, nextMidnight, type Quota } from "./quota.ts";
 import { Radios, type CodeEntry, type MemberEntry, type PairAnswer, type PairedRadio, type RadioAction, type RadioEdit, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
 
 export interface ChannelEntry {
@@ -48,7 +65,8 @@ export type Resolved = { object: string; ref: string } | "unknown" | "archived";
  * and renaming one or changing its Channels (#280); an Owner or Admin adding a Person, and an
  * Invite made, sent, revoked or used (#338); an Owner or Admin removing a Person, and a
  * Person signing one of their Radios out (#339); an Owner or Admin linking a Radio to a
- * Person or unlinking it, and setting a Person's Channels (#340).
+ * Person or unlinking it, and setting a Person's Channels (#340); a Person signing in on a
+ * Radio (#320).
  */
 export type Action =
   | "created"
@@ -63,6 +81,13 @@ export type Action =
   | "left"
   | "removed"
   | "changed Person Channels"
+  | "quota changed"
+  | "created Account"
+  | "region changed"
+  | "suspended"
+  | "restored"
+  | "deletion started"
+  | "deletion cancelled"
   | RadioAction
   | InviteAction;
 
@@ -103,11 +128,27 @@ export interface PersonEntry {
  * `removed` (#339) has `name` the Person an Owner or Admin removed and `role` the role
  * they had. A Radio linked to a Person names them in `person`: `removed Radio` when it
  * went with its Person (removed, or left), and `signed out Radio`, by the Person.
+ * `signed in Radio` (#320), by the Person, names them in `person` too: a Radio they signed
+ * in on, which follows their Channels.
  *
  * `linked Radio` (#340) names the Person in `person`, and has `order` the names of the
  * Channels the Person was given with it (empty for none); `unlinked Radio` names the
  * Person it followed. `changed Person Channels` has `ref` null, `name` the Person, and
  * `order` the names of their Channels now, in the Account's order.
+ *
+ * `quota changed` (#342), by the Steward who set it, has `ref` and `name` null, the daily
+ * quota before in `from` (its minutes, as text, as `from` always is) and after in `minutes`.
+ *
+ * `created Account` (#336) is an Account's first entry, by the Person who started it from
+ * their Invite, its first Owner: `ref` null, `name` the Account's name, and `region` its region.
+ *
+ * `region changed` (#344), by the Owner who changed it, has `ref` and `name` null, the
+ * region before in `from` and after in `region`. It applies to new Channels only.
+ *
+ * `suspended` and `restored` (#343), by the Steward who did it, have `ref` and `name` null.
+ *
+ * `deletion started` and `deletion cancelled` (#345), by the Owner who did it, have `ref` and
+ * `name` null. Erasing the Account erases the record too: the directory keeps the trace.
  */
 export interface ChangeEntry {
   at: string; // ISO time
@@ -119,6 +160,8 @@ export interface ChangeEntry {
   order?: string[];
   role?: Role;
   person?: string;
+  minutes?: number;
+  region?: string;
 }
 
 /** Why an Admin's change was refused, or the Channel it made or changed. */
@@ -175,6 +218,8 @@ interface ChangeRow {
   order_names: string | null;
   role: string | null;
   person: string | null;
+  minutes: number | null;
+  region: string | null;
   [key: string]: SqlStorageValue;
 }
 
@@ -188,6 +233,8 @@ const changeEntry = (r: ChangeRow): ChangeEntry => ({
   ...(r.order_names !== null && { order: JSON.parse(r.order_names) as string[] }),
   ...(r.role !== null && { role: r.role as Role }),
   ...(r.person !== null && { person: r.person }),
+  ...(r.minutes !== null && { minutes: r.minutes }),
+  ...(r.region !== null && { region: r.region }),
 });
 
 interface Row {
@@ -237,6 +284,20 @@ export class Account extends DurableObject<Env> {
     // The Person a Radio's entry names (#339).
     if (!this.sql.exec<{ name: string }>("PRAGMA table_info(audit)").toArray().some((c) => c.name === "person")) {
       this.sql.exec("ALTER TABLE audit ADD COLUMN person TEXT");
+    }
+    // A quota's minutes after a `quota changed` entry (#342).
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(audit)").toArray().some((c) => c.name === "minutes")) {
+      this.sql.exec("ALTER TABLE audit ADD COLUMN minutes INTEGER");
+    }
+    // The region a `created Account` entry names (#336).
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(audit)").toArray().some((c) => c.name === "region")) {
+      this.sql.exec("ALTER TABLE audit ADD COLUMN region TEXT");
+    }
+    // Today's use of the quota (#342): the UTC day, by its first ms, and the ms of audio transcribed on it.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS usage (day INTEGER PRIMARY KEY, ms INTEGER NOT NULL)");
+    // How many Turns were transcribed each day (#343): added to a table made before it.
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(usage)").toArray().some((c) => c.name === "turns")) {
+      this.sql.exec("ALTER TABLE usage ADD COLUMN turns INTEGER NOT NULL DEFAULT 0");
     }
     // Each name once only, so a deleted `family` stays deleted.
     this.sql.exec("CREATE TABLE IF NOT EXISTS moves (name TEXT PRIMARY KEY)");
@@ -516,6 +577,40 @@ export class Account extends DurableObject<Env> {
     return this.radios.signOut(ref, person);
   }
 
+  /**
+   * Adds the key the directory handed over (Directory.signIn) as a Radio signed in for
+   * `who` (#320), named `name`: it follows their Channels live, as a linked Radio does
+   * (#340). One `signed in Radio` entry, by them. "no person" if they aren't in the
+   * Account, as the register has it; refused, the directory takes the key back (unclaim).
+   */
+  signIn(w: Waiting, who: string, name: string): RadioEntry | "no person" | "bad name" | "taken" | "in an Account" {
+    if (this.roleOf(who) === null) return "no person";
+    return this.radios.signIn(w, name, who);
+  }
+
+  /** The paired Radio with the key `key` as the Portal lists it, and the Person it follows; null if none is paired here. */
+  radioOfKey(key: string): { radio: RadioEntry; person: string | null } | null {
+    const found = this.radios.ofKey(key);
+    if (found?.state !== "paired") return null;
+    return { radio: this.radios.list().find((r) => r.ref === found.ref)!, person: found.person };
+  }
+
+  /**
+   * A signed-in Radio signs itself out, by its key (#320, for #321's exchange): removed as
+   * signOut() does, with its `signed out Radio` entry by its Person. Its ref, for closing
+   * it; "unknown" for a key with no Person here, or not paired here.
+   */
+  signOutKey(key: string): { ref: string } | "unknown" {
+    const found = this.radios.ofKey(key);
+    if (found?.state !== "paired" || found.person === null) return "unknown";
+    return this.radios.signOut(found.ref, found.person) === true ? { ref: found.ref } : "unknown";
+  }
+
+  /** The keys of the Radios with these refs, in any state: for the directory's index of their Persons (#320). */
+  radioKeysOf(refs: string[]): string[] {
+    return this.radios.keysOf(refs);
+  }
+
   /** `who`'s own view of the Account (#339): their Channels in use (an Owner's or Admin's are every one), and their Radios; null if not in it. */
   mine(who: string): Mine | null {
     who = who.toLowerCase();
@@ -527,7 +622,23 @@ export class Account extends DurableObject<Env> {
     return { who, role, channels, radios: this.radios.of(who) };
   }
 
-  /** The Account's name, or null until it has one (naming an Account comes with its Invite). */
+  /**
+   * Starts a new Account from an Invite (#336): its name, its region and `who` as its first
+   * Owner, with its first entry, `created Account`. Only the Worker's accept calls it, on
+   * a register it has just made with a new id. Once only: false, changing nothing, for a
+   * register that has started or moved in already.
+   */
+  start(who: string, name: string, region: string): boolean {
+    const started = this.sql.exec("SELECT 1 FROM settings WHERE key IN ('name', 'region')").toArray().length > 0;
+    if (started || this.sql.exec("SELECT 1 FROM people").toArray().length > 0) return false;
+    who = who.toLowerCase();
+    this.sql.exec("INSERT INTO settings (key, value) VALUES ('name', ?), ('region', ?)", name, region);
+    this.sql.exec("INSERT INTO people (who, role) VALUES (?, 'owner')", who);
+    this.record(who, "created Account", { name, region });
+    return true;
+  }
+
+  /** The Account's name, or null until it has one: the first Account has none; a new one is named as it starts (#336). */
   name(): string | null {
     return this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'name'").toArray()[0]?.value ?? null;
   }
@@ -539,6 +650,19 @@ export class Account extends DurableObject<Env> {
   /** The Account's region, one of Cloudflare's location hints; null before it moved in. */
   region(): string | null {
     return this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'region'").toArray()[0]?.value ?? null;
+  }
+
+  /**
+   * An Owner changes the Account's region (#344, spec #327 "Regions"), with one `region
+   * changed` entry: new Channels are made there from now on. Existing Channels stay where
+   * they are. "same" if it is that region already, which writes nothing.
+   */
+  setRegion(region: string, by: string): { region: string } | "same" {
+    const from = this.region();
+    if (region === from) return "same";
+    this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('region', ?)", region);
+    this.record(by, "region changed", { ...(from !== null && { from }), region });
+    return { region };
   }
 
   /** The Account's Persons, their roles, and their Channels in the Account's order. */
@@ -556,18 +680,18 @@ export class Account extends DurableObject<Env> {
       .map((r) => r.ref);
   }
 
-  /** A Channel name, resolved within the Account. */
+  /** A Channel name, resolved within the Account. Every Channel is archived while the Account is closed (#343, #345). */
   resolve(name: string): Resolved {
     const row = this.byName(name);
     if (!row) return "unknown";
-    return row.archived ? "archived" : { object: row.object, ref: row.ref };
+    return row.archived || this.closed() ? "archived" : { object: row.object, ref: row.ref };
   }
 
-  /** A Channel's reference, as a Radio joins by (RFC 0004): its object and name, or why there is none. */
+  /** A Channel's reference, as a Radio joins by (RFC 0004): its object and name, or why there is none. Archived while closed, as resolve(). */
   resolveRef(ref: string): { object: string; ref: string; name: string } | "unknown" | "archived" {
     const row = this.byRef(ref);
     if (!row) return "unknown";
-    return row.archived ? "archived" : { object: row.object, ref: row.ref, name: row.name };
+    return row.archived || this.closed() ? "archived" : { object: row.object, ref: row.ref, name: row.name };
   }
 
   /** Every Channel, archived ones included, in order. */
@@ -646,15 +770,205 @@ export class Account extends DurableObject<Env> {
     return true;
   }
 
+  /** The daily quota of transcribed minutes (#342): a Steward's, or the default. */
+  private quotaMinutes(): number {
+    const set = this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'quota'").toArray()[0];
+    return set ? Number(set.value) : DEFAULT_MINUTES;
+  }
+
+  /** The ms of audio transcribed on the UTC day `now` falls on. */
+  private usedMs(now: number): number {
+    return this.sql.exec<{ ms: number }>("SELECT ms FROM usage WHERE day = ?", dayOf(now)).toArray()[0]?.ms ?? 0;
+  }
+
+  /** The quota and today's use at `now` (#342), as the Portal and the Steward see them. */
+  quota(now: number): Quota {
+    const minutes = this.quotaMinutes();
+    const used = this.usedMs(now);
+    return { minutes, usedSeconds: Math.round(used / 1000), paused: used >= minutes * 60_000, resumes: nextMidnight(now) };
+  }
+
+  /** When the Account's Transcripts resume, if they are paused at `now` (RFC 0007); otherwise null. */
+  pausedUntil(now: number): number | null {
+    const q = this.quota(now);
+    return q.paused ? q.resumes : null;
+  }
+
+  /**
+   * Counts one Turn of `ms` of transcribed audio against the UTC day `now` falls on (#342).
+   * Returns when Transcripts resume if this Turn took the Account to its quota, so its
+   * Radios must be told; otherwise null. Use before the last 7 days is forgotten (#343).
+   */
+  useTranscribed(ms: number, now: number): number | null {
+    const wasPaused = this.quota(now).paused;
+    this.sql.exec("DELETE FROM usage WHERE day < ?", weekOf(now));
+    this.sql.exec("INSERT INTO usage (day, ms, turns) VALUES (?, ?, 1) ON CONFLICT (day) DO UPDATE SET ms = ms + excluded.ms, turns = turns + 1", dayOf(now), ms);
+    const q = this.quota(now);
+    return q.paused && !wasPaused ? q.resumes : null;
+  }
+
+  /**
+   * A Steward sets the daily quota (#342), with one `quota changed` entry, unless it is the
+   * same. Returns the quota now, what it was, and what the Account's Radios must be told:
+   * paused until `resumes`, resumed (null), or nothing (undefined).
+   */
+  setQuota(minutes: number, by: string, now: number): { quota: Quota; from: number; tell?: number | null } {
+    const before = this.quota(now);
+    if (minutes === before.minutes) return { quota: before, from: before.minutes };
+    this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('quota', ?)", String(minutes));
+    this.record(by, "quota changed", { from: String(before.minutes), minutes });
+    const quota = this.quota(now);
+    const tell = quota.paused === before.paused ? undefined : quota.paused ? quota.resumes : null;
+    return { quota, from: before.minutes, ...(tell !== undefined && { tell }) };
+  }
+
+  /** Whether a Steward has suspended the Account (#343). */
+  suspended(): boolean {
+    return this.sql.exec("SELECT 1 FROM settings WHERE key = 'suspended'").toArray().length > 0;
+  }
+
+  /**
+   * A Steward suspends the Account, or restores it (#343), with one `suspended` or
+   * `restored` entry; `changed` false if it was so already, which writes nothing. And the
+   * objects of all its Channels, for the caller to close or open: suspended, each refuses
+   * joins itself too, so none the Worker let through just before gets on. They're given
+   * either way, so asking again puts right an object that missed the first time.
+   */
+  setSuspended(on: boolean, by: string): { changed: boolean; objects: string[]; closed: boolean } {
+    const changed = on !== this.suspended();
+    if (changed) {
+      if (on) this.sql.exec("INSERT INTO settings (key, value) VALUES ('suspended', '1')");
+      else this.sql.exec("DELETE FROM settings WHERE key = 'suspended'");
+      this.record(by, on ? "suspended" : "restored", {});
+    }
+    return { changed, objects: this.channelObjects(), closed: this.closed() };
+  }
+
+  /**
+   * Whether the Account is closed to its Radios and Persons: suspended by a Steward (#343),
+   * or being deleted by an Owner (#345). Each is kept apart, so undoing one leaves the other.
+   */
+  closed(): boolean {
+    return this.suspended() || this.deletion() !== null;
+  }
+
+  /** When an Owner started deleting the Account (#345), in ms, and who; null if no one is. */
+  deletion(): Deletion | null {
+    const row = this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'deleting'").toArray()[0];
+    return row ? (JSON.parse(row.value) as Deletion) : null;
+  }
+
+  /** Whether the Account has been erased (#345): the one thing its register keeps, so a retried erasure can finish. */
+  erased(): boolean {
+    return this.sql.exec("SELECT 1 FROM settings WHERE key = 'erased'").toArray().length > 0;
+  }
+
+  /**
+   * An Owner starts deleting the Account at `now` (#345), having typed `typed`: its name,
+   * or with none, its id `id` (spaces round it forgiven). One `deletion started` entry. If
+   * it is being deleted already, `changed` is false and nothing is written; the caller's
+   * role check comes first. The deletion as it stands (who started it, not who asked again),
+   * and every Channel's object, for the caller to close; they're given either way, so asking
+   * again puts right one that missed.
+   */
+  startDeletion(typed: unknown, id: string, by: string, now: number): { changed: boolean; deletion: Deletion; objects: string[] } | { wrong: string } {
+    const was = this.deletion();
+    if (was !== null) return { changed: false, deletion: was, objects: this.channelObjects() };
+    const want = this.name() ?? id;
+    if (typeof typed !== "string" || typed.trim() !== want) return { wrong: want };
+    const deletion: Deletion = { started: now, by: by.toLowerCase() };
+    this.sql.exec("INSERT INTO settings (key, value) VALUES ('deleting', ?)", JSON.stringify(deletion));
+    this.record(by, "deletion started", {});
+    return { changed: true, deletion, objects: this.channelObjects() };
+  }
+
+  /**
+   * An Owner cancels the deletion (#345): one `deletion cancelled` entry. "not deleting" if
+   * no one is deleting it, which writes nothing. Every Channel's object, for the caller to
+   * open again, and whether the Account is still closed (a Steward's suspension stays).
+   */
+  cancelDeletion(by: string, now: number): { objects: string[]; closed: boolean } | "not deleting" | "too late" {
+    if (this.deletion() === null) return "not deleting";
+    // From the end of the 30 days it is being erased: too late to cancel, so the two can't cross.
+    if (this.dueForErasure(now)) return "too late";
+    this.sql.exec("DELETE FROM settings WHERE key = 'deleting'");
+    this.record(by, "deletion cancelled", {});
+    return { objects: this.channelObjects(), closed: this.closed() };
+  }
+
+  /** The deletion as the Portal and the Steward see it (#345), or null. */
+  deleting(): Deleting | null {
+    const d = this.deletion();
+    return d && { started: new Date(d.started).toISOString(), erases: new Date(d.started + DELETE_MS).toISOString() };
+  }
+
+  /** Every Channel's object, archived ones and any being deleted included: for closing, opening and erasing them all. */
+  channelObjects(): string[] {
+    return this.sql.exec<Row>("SELECT object FROM channels").toArray().map((r) => r.object);
+  }
+
+  /**
+   * Erases everything the Account holds (#345): its Channels, Radios and their keys'
+   * state, Persons, settings, usage and record of changes. Only the directory calls it,
+   * once every Channel's object has erased its own; false, erasing nothing, unless its 30
+   * days are up at `now`. Every table is emptied, so nothing is left to read; the tables
+   * stay, so a late call answers as an empty Account rather than failing; one `erased`
+   * setting is left, so the directory knows to finish if it failed after this. Once erased,
+   * nothing reaches it: the directory holds none of its Persons or Radio keys.
+   */
+  erase(now: number): boolean {
+    if (!this.dueForErasure(now)) return false;
+    const tables = this.sql
+      .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) <> 'sqlite_' AND substr(name, 1, 4) <> '_cf_'")
+      .toArray()
+      .map((t) => t.name);
+    for (const t of tables) this.sql.exec(`DELETE FROM "${t}"`);
+    this.sql.exec("INSERT INTO settings (key, value) VALUES ('erased', ?)", String(now));
+    this.lastList.clear();
+    console.log("account erased");
+    return true;
+  }
+
+  /** Whether an Owner's deletion's 30 days are up at `now` (#345), so it is to be erased and can't be cancelled. */
+  dueForErasure(now: number): boolean {
+    const d = this.deletion();
+    return d !== null && d.started + DELETE_MS <= now;
+  }
+
+  /**
+   * The Account's usage counts at `now`, for the Steward's Accounts view (#343): how many
+   * paired Radios, Channels in use and archived, and Persons; Turns transcribed and their
+   * seconds today and over the last 7 UTC days (today's included); the quota; and whether
+   * it is suspended. Counts only: never a name, an email or a Transcript (ADR 0002).
+   */
+  usage(now: number): Usage {
+    const count = (q: string) => this.sql.exec<{ n: number }>(q).one().n;
+    const used = (from: number) => {
+      const r = this.sql.exec<{ turns: number; ms: number }>("SELECT COALESCE(SUM(turns), 0) AS turns, COALESCE(SUM(ms), 0) AS ms FROM usage WHERE day >= ? AND day <= ?", from, dayOf(now)).one();
+      return { turns: r.turns, seconds: Math.round(r.ms / 1000) };
+    };
+    return {
+      suspended: this.suspended(),
+      deleting: this.deleting(),
+      radios: this.radios.list().length,
+      channels: count("SELECT COUNT(*) AS n FROM channels WHERE archived = 0"),
+      archived: count("SELECT COUNT(*) AS n FROM channels WHERE archived <> 0"),
+      persons: count("SELECT COUNT(*) AS n FROM people"),
+      today: used(dayOf(now)),
+      week: used(weekOf(now)),
+      quota: this.quota(now),
+    };
+  }
+
   /** The newest `limit` entries in the record of changes, newest first. */
   changes(limit: number): ChangeEntry[] {
     return this.sql.exec<ChangeRow>("SELECT * FROM audit ORDER BY id DESC LIMIT ?", limit).toArray().map(changeEntry);
   }
 
   /** Writes one entry in the record of changes, and a line in the Worker's logs. */
-  private record(admin: string, action: Action, c: { ref?: string; name?: string; from?: string; order?: string[]; role?: Role; person?: string }): void {
+  private record(admin: string, action: Action, c: { ref?: string; name?: string; from?: string; order?: string[]; role?: Role; person?: string; minutes?: number; region?: string }): void {
     this.sql.exec(
-      "INSERT INTO audit (at, admin, action, ref, name, from_name, order_names, role, person) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO audit (at, admin, action, ref, name, from_name, order_names, role, person, minutes, region) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       Date.now(),
       admin,
       action,
@@ -664,8 +978,14 @@ export class Account extends DurableObject<Env> {
       c.order ? JSON.stringify(c.order) : null,
       c.role ?? null,
       c.person ?? null,
+      c.minutes ?? null,
+      c.region ?? null,
     );
-    const what = c.order
+    const what = c.region !== undefined
+      ? c.name === undefined ? `${c.from ?? "none"} -> ${c.region}` : `${c.name} in ${c.region}`
+      : c.minutes !== undefined
+      ? `${c.from} -> ${c.minutes} minutes`
+      : c.order
       ? `${c.ref ? `${c.ref} ${c.name}: ` : ""}${c.order.join(", ")}`
       : c.role !== undefined
         ? c.from !== undefined ? `${c.name} ${c.from} -> ${c.role}` : `${c.name} as ${c.role}`
@@ -680,6 +1000,35 @@ export class Account extends DurableObject<Env> {
   private byRef(ref: string): Row | undefined {
     return this.sql.exec<Row>("SELECT * FROM channels WHERE ref = ?", ref).toArray()[0];
   }
+}
+
+/** A deletion as the Portal and the Steward see it (#345): when it started, and when the Account is erased, as ISO times. */
+/** An Owner's deletion as the register keeps it (#345): when it started, in ms, and which Owner. */
+export interface Deletion {
+  started: number;
+  by: string;
+}
+
+export interface Deleting {
+  started: string;
+  erases: string;
+}
+
+/** The first ms of the oldest of the last 7 UTC days at `now`, today's included (#343). */
+const weekOf = (now: number): number => dayOf(now) - 6 * DAY_MS;
+
+/** An Account's usage counts (#343), as Account.usage() gives them. */
+export interface Usage {
+  suspended: boolean;
+  /** While an Owner is deleting it (#345): when that started, and when it is erased. Dates only, never who. */
+  deleting: Deleting | null;
+  radios: number;
+  channels: number;
+  archived: number;
+  persons: number;
+  today: { turns: number; seconds: number };
+  week: { turns: number; seconds: number };
+  quota: Quota;
 }
 
 /** An opaque reference: 128 random bits as 32 hex digits. */

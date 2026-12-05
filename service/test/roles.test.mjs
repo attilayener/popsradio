@@ -49,6 +49,9 @@ const ROUTES = [
   // A Person's own view and their own Radios (#339), whatever their role.
   ["GET", "/me", undefined, 200, 200, 200],
   ["DELETE", "/me/radios/0123456789abcdef0123456789abcdef", undefined, 404, 404, 404],
+  // The Account's region (#344): Owners and Admins see it; only an Owner changes it.
+  ["GET", "/region", undefined, 200, 200, 403],
+  ["PUT", "/region", { region: "weur" }, 200, 403, 403],
 ];
 
 for (const [i, role] of ["owner", "admin", "none"].entries()) {
@@ -127,7 +130,7 @@ test("the last Owner can't stop being one or leave; with another Owner they can"
   assert.equal((await setRole(w, "pat@example.com", "owner")).status, 200);
   assert.equal((await leave(AS.owner)).status, 204);
   assert.deepEqual(said(w, 2), ["chris@example.com role changed pat@example.com none owner", "chris@example.com left chris@example.com"]);
-  assert.deepEqual(await json(await w.call("/portal/api/accounts", { as: AS.owner })), { status: 200, who: AS.owner, list: [] });
+  assert.deepEqual(await json(await w.call("/portal/api/accounts", { as: AS.owner })), { status: 200, who: AS.owner, steward: false, list: [] });
   assert.equal((await w.call("/portal/api/channels", { as: AS.owner })).status, 404, "gone from the Account");
   assert.equal((await leave("pat@example.com")).status, 409, "and now Pat is the last Owner");
 
@@ -160,6 +163,7 @@ test("GET /portal/api/accounts lists the Person's Accounts with their role in ea
   assert.deepEqual(await json(await w.call("/portal/api/accounts", { as: "Pat@Example.com" })), {
     status: 200,
     who: "pat@example.com",
+    steward: false,
     list: [
       { account: FIRST, name: null, role: "none" },
       { account: B, name: null, role: "admin" },

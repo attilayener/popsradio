@@ -7,11 +7,12 @@ import { portalApi, nameProblem, asName, talkLink, inOrder, moved, deleteWarning
 import { changeText, changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js";
 import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js";
 import { chooseAccount, switcherOptions, roleText, canManage, noRoleNote } from "./portal.js";
-import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning, inviteFromUrl, withoutInvite, acceptedText, roleSetText } from "./portal.js";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning, inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js";
 import { asCode, codeProblem, radioNameProblem, agoText, foundText, tickedInOrder, radioChannelsText, removeWarning, CODE_ALPHABET } from "./portal.js";
 import { hasChannel, notMembers, membersText, channelsEditorNote } from "./portal.js";
 import { mayRemove, removePersonWarning, signOutWarning, myAccounts, myChannelsNote, myRadiosNote } from "./portal.js";
 import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js";
+import { quotaText, deletionTarget, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js";
 
 const ch = (ref, name, position, archived = false) => ({ ref, name, position, archived });
 
@@ -379,6 +380,27 @@ test("an Invite's link: the token comes from the address, and comes off it once 
   assert.equal(roleSetText("pat@x.nz", "none"), "pat@x.nz has no role now: just their Channels.");
 });
 
+// Opening an Invite's link (#333): what it is, and for one to start a new Account, what's next.
+
+test("opening an Invite's link asks the service what it is, naming no Account", async () => {
+  const f = fakeFetch({ body: { newAccount: true, email: "pat@x.nz", role: "owner", expires: "2026-12-12T01:00:00.000Z" } });
+  const api = portalApi(f, () => "acct-1");
+  assert.equal((await api.openInvite("the-token")).newAccount, true);
+  assert.deepEqual(f.calls, [{ url: "/portal/api/invites/open", method: "POST", body: { token: "the-token" } }]);
+});
+
+test("an Invite to start a new Account says it's for them, until when, and what comes next", () => {
+  const v = newAccountInvite({ newAccount: true, email: "pat@x.nz", role: "owner", expires: "2026-12-12T01:00:00.000Z" }, "en-NZ", "UTC");
+  assert.equal(v.title, "You're invited to the Pop's Radio beta");
+  assert.equal(v.lead, "This Invite is for pat@x.nz: to start your own Account on Pop's Radio, as its Owner.");
+  assert.deepEqual(v.steps, [
+    "Accept the Invite, then name your Account and confirm its region. That makes your Account.",
+    "Add a Channel or two: one for each group who talk together.",
+    "Add your Radios, and invite your people.",
+  ]);
+  assert.equal(v.until, "The link works once, until 12 December.");
+});
+
 test("bringing people in is worded in Recent changes, with the Person marked out", () => {
   const p = (action, more) => change(action, "nan@x.nz", { ref: null, ...more });
   assert.equal(changeText(p("added", { role: "none" })), "added nan@x.nz");
@@ -584,6 +606,12 @@ test("removing a Person, their Radios going with them, and signing out are worde
   assert.equal(changeText(e("signed out Radio", "Pat's R1", { person: "pat@x.nz" })), "signed out Radio Pat's R1");
 });
 
+test("signing in on a Radio (#320) is worded in Recent changes", () => {
+  const e = { at: "2026-12-05T01:00:00.000Z", admin: "pat@x.nz", action: "signed in Radio", ref: "r", name: "Pat's phone", person: "pat@x.nz" };
+  assert.equal(changeText(e), "signed in on Radio Pat's phone");
+  assert.deepEqual(changeParts(e), ["signed in on Radio ", { radio: "Pat's phone" }]);
+});
+
 // Linking a paired Radio to a Person (#340).
 
 test("linking, unlinking and a Person's Channels go to their routes; a refused link carries its extra Channels", async () => {
@@ -642,4 +670,74 @@ test("linking, unlinking and a Person's Channels are worded in Recent changes", 
   assert.equal(changeText(e("unlinked Radio", "Spare", { person: "pat@x.nz" })), "unlinked Radio Spare from pat@x.nz");
   assert.equal(changeText(e("changed Person Channels", "pat@x.nz", { ref: null, order: ["kitchen", "hall"] })), "gave pat@x.nz the Channels kitchen, hall");
   assert.equal(changeText(e("changed Person Channels", "pat@x.nz", { ref: null, order: [] })), "took pat@x.nz's Channels away");
+});
+
+test("today's use of the quota (#342) is fetched from /portal/api/quota, naming the Account", async () => {
+  const q = { minutes: 15, usedSeconds: 200, paused: false, resumes: 1796515200000 };
+  const f = fakeFetch({ body: q });
+  assert.deepEqual(await portalApi(f, () => "acct").quota(), q);
+  assert.deepEqual(f.calls, [{ url: "/portal/api/quota", method: "GET", body: undefined, account: "acct" }]);
+});
+
+test("today's use is one small line: minutes used of the quota, or paused until when, in local time", () => {
+  const now = new Date(2026, 11, 6, 9, 30);
+  const at = (d, h, m = 0) => new Date(2026, 11, d, h, m).getTime();
+  assert.equal(quotaText({ minutes: 15, usedSeconds: 0, paused: false, resumes: at(6, 13) }, now), "Transcribed today: 0 of 15 minutes");
+  assert.equal(quotaText({ minutes: 15, usedSeconds: 20, paused: false, resumes: at(6, 13) }, now), "Transcribed today: under 1 of 15 minutes");
+  assert.equal(quotaText({ minutes: 15, usedSeconds: 200, paused: false, resumes: at(6, 13) }, now), "Transcribed today: 3 of 15 minutes");
+  assert.equal(quotaText({ minutes: 1, usedSeconds: 61, paused: true, resumes: at(6, 13) }, now), "Transcripts paused until 1:00 pm: 1 of 1 minute used");
+  assert.equal(quotaText({ minutes: 15, usedSeconds: 905, paused: true, resumes: at(7, 9, 5) }, now), "Transcripts paused until 9:05 am tomorrow: 15 of 15 minutes used");
+});
+
+test("a Steward changing the quota is worded in Recent changes", () => {
+  const e = { at: "2026-12-05T01:00:00.000Z", admin: "stew@x.nz", action: "quota changed", ref: null, name: null, from: "15", minutes: 30 };
+  assert.equal(changeText(e), "set the daily Transcripts quota from 15 to 30 minutes");
+  assert.equal(changeText({ ...e, from: "30", minutes: 1 }), "set the daily Transcripts quota from 30 to 1 minute");
+});
+
+test("deleting the Account (#345) and cancelling it go to /portal/api/account/deletion, naming the Account", async () => {
+  const got = { started: "2026-12-05T21:14:00.000Z", erases: "2027-01-04T21:14:00.000Z" };
+  const f = fakeFetch({ body: got }, { body: { cancelled: true } });
+  const api = portalApi(f, () => "acct");
+  assert.deepEqual(await api.startDeletion("The Bees"), got);
+  assert.deepEqual(await api.cancelDeletion(), { cancelled: true });
+  assert.deepEqual(f.calls, [
+    { url: "/portal/api/account/deletion", method: "POST", body: { confirm: "The Bees" }, account: "acct" },
+    { url: "/portal/api/account/deletion", method: "DELETE", body: undefined, account: "acct" },
+  ]);
+});
+
+test("deleting the Account is confirmed by typing its name, or its id while it has none", () => {
+  const named = { account: "0123abcd", name: "The Bees", role: "owner" };
+  const unnamed = { account: "0123abcd", name: null, role: "owner" };
+  assert.equal(deletionTarget(named), "The Bees");
+  assert.equal(deletionTarget(unnamed), "0123abcd");
+  assert.equal(deletionConfirmLabel(named), "Type the Account's name, The Bees, to confirm");
+  assert.equal(deletionConfirmLabel(unnamed), "Type the Account's id, 0123abcd, to confirm");
+  assert.equal(deletionProblem(" The Bees ", named), null);
+  assert.equal(deletionProblem("the bees", named), "That isn't it. Type The Bees exactly.");
+  assert.equal(deletionProblem("", unnamed), "Type 0123abcd to confirm.");
+  assert.match(deleteAccountWarning("The Bees"), /^Deleting The Bees closes it at once/);
+  assert.match(deleteAccountWarning("The Bees"), /30 days/);
+  assert.match(deleteAccountWarning("The Bees"), /Channels, Transcripts, Radios and people/);
+});
+
+test("an Account being deleted says when it goes, in local time, and who can cancel", () => {
+  const deleting = { started: "2026-12-05T21:14:00.000Z", erases: "2027-01-04T21:14:00.000Z" };
+  assert.equal(
+    deletingText(deleting, "owner", "en-NZ", "Pacific/Auckland"),
+    "This Account is being deleted. On Tuesday 5 January 2027 at 10:14 am, its Channels, Transcripts, Radios and people are erased for good. You can cancel that until then.",
+  );
+  for (const role of ["admin", "none"]) {
+    assert.equal(
+      deletingText(deleting, role, "en-NZ", "UTC"),
+      "This Account is being deleted. On Monday 4 January 2027 at 9:14 pm, its Channels, Transcripts, Radios and people are erased for good. An Owner can cancel that until then.",
+    );
+  }
+});
+
+test("starting and cancelling a deletion are worded in Recent changes", () => {
+  const e = (action) => ({ at: "2026-12-05T01:00:00.000Z", admin: "bea@x.nz", action, ref: null, name: null });
+  assert.equal(changeText(e("deletion started")), "started deleting the Account");
+  assert.equal(changeText(e("deletion cancelled")), "cancelled deleting the Account");
 });

@@ -25,11 +25,9 @@ import { byKey, identify } from "./identity.ts";
 import { REF_RE } from "./params.ts";
 import { agree, NO_VERSION } from "./subprotocol.ts";
 import { accountOf, registerOf } from "./which-account.ts";
+import { addPaused } from "./quota.ts";
 
 const text = (body: string, status: number) => new Response(`${body}\n`, { status });
-
-/** A refusal's words in sentence case, as the protocol writes every error body: `Not paired`, `Bad signature`. */
-const sentence = (error: string) => error.charAt(0).toUpperCase() + error.slice(1);
 
 /** GET /ref/<ref>/ws: a paired Radio joins one of its Account's Channels by reference. */
 export async function joinByReference(request: Request, env: Env, url: URL): Promise<Response> {
@@ -41,19 +39,22 @@ export async function joinByReference(request: Request, env: Env, url: URL): Pro
   if (!agreed) return text(NO_VERSION, 400);
 
   const signed = byKey(await identify(request, env));
-  if ("error" in signed) return text(sentence(signed.error), signed.status);
+  if ("error" in signed) return text(signed.error, signed.status);
   const { radio } = signed;
   if (!agreed.protocol) console.log(`no subprotocol: name=${JSON.stringify(radio.name)} ref=${ref}`);
 
   const account = await accountOf(signed.who, env);
   if (account === null) return text("Not paired", 403); // the key left its Account since the check
-  const found = await registerOf(env, account).resolveRef(ref);
+  const reg = registerOf(env, account);
+  const found = await reg.resolveRef(ref);
   if (found === "unknown") return text("No such Channel", 404);
   if (found === "archived") return text("The Channel is archived", 404);
 
-  // The Channel's object reads the Member name and the Radio from the query it is given.
+  // The Channel's object reads the Member name and the Radio from the query it is given,
+  // and, while the Account's Transcripts are paused, when they resume (RFC 0007).
   const inner = new URL("https://channel/ws");
   inner.searchParams.set("name", radio.name);
   inner.searchParams.set("radio", radio.ref);
+  await addPaused(inner, reg, env);
   return env.CHANNEL.get(env.CHANNEL.idFromName(found.object)).fetch(new Request(inner, request));
 }

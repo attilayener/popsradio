@@ -10,7 +10,9 @@
 //      a Steward if that is on the STEWARDS list.
 //   2. a `sig` query parameter: a request signed with a Radio's key (RFC 0003), which
 //      the pairing checks (src/radio.ts): the directory says which Account has the key,
-//      and that Account's register knows the Radio (#206, #334). A Radio, by its key.
+//      and that Account's register knows the Radio (#206, #334). A Radio, by its key,
+//      with its Account and the Person it belongs to: signed in for them (#320), or
+//      linked to them (#340); null for none.
 //   3. a `token` query parameter. TEMPORARY(hack day): the shared test token
 //      (src/token.ts). A Radio with no key of its own.
 //
@@ -40,7 +42,18 @@ export interface KnownRadio {
  * clock, the key's state, the nonce. `pairing(env)` (src/radio.ts) is one.
  */
 export interface RadioCheck {
-  verify(request: Request, url: URL, body: Uint8Array | null): Promise<{ radio: KnownRadio } | { status: number; error: string }>;
+  verify(request: Request, url: URL, body: Uint8Array | null): Promise<RadioFound | { status: number; error: string }>;
+}
+
+/**
+ * A Radio the pairing admitted: what it knows of it, and, from the service's own pairing,
+ * the Account the directory has its key in and the Person it belongs to (#320), null for
+ * none. A stand-in pairing may leave those out.
+ */
+export interface RadioFound {
+  radio: KnownRadio;
+  account?: string;
+  person?: string | null;
 }
 
 export type Identity =
@@ -53,7 +66,7 @@ export type Identity =
    * `refused` if a signature beside it was refused: a route that needs a Radio's own key
    * (RFC 0004, by reference) answers with that.
    */
-  | { kind: "radio"; key: string; radio: KnownRadio }
+  | { kind: "radio"; key: string; radio: KnownRadio; account?: string; person?: string | null }
   | { kind: "radio"; key: null; refused?: Refusal }
   /** No one the service knows. `refused` is RFC 0003's answer when a Radio's signature was refused. */
   | { kind: "nobody"; refused?: Refusal };
@@ -75,7 +88,10 @@ export async function identify(request: Request, env: Env, opts: IdentifyOpts = 
   let refused: Refusal | undefined;
   if (url.searchParams.has("sig")) {
     const got = await (opts.pairing ?? pairing(env)).verify(request, url, opts.body ?? null);
-    if ("radio" in got) return { kind: "radio", key: got.radio.key, radio: got.radio };
+    if ("radio" in got) {
+      const { radio, account, person } = got;
+      return { kind: "radio", key: radio.key, radio, ...(account !== undefined && { account, person: person ?? null }) };
+    }
     console.log(`radio signature refused: ${got.status} ${got.error}`);
     refused = { status: got.status, error: got.error };
   }

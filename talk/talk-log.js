@@ -23,10 +23,27 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
  */
 export function timeOf(at, now) {
   const d = new Date(at);
-  const time = `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
-  const today = new Date(now);
-  const daysBefore = (n) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - n).toDateString();
-  if (d.toDateString() === daysBefore(0)) return time;
-  if (d.toDateString() === daysBefore(1)) return `Yesterday ${time}`;
+  const time = clock(d);
+  if (d.toDateString() === dayFrom(now, 0)) return time;
+  if (d.toDateString() === dayFrom(now, -1)) return `Yesterday ${time}`;
   return `${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]} ${time}`;
 }
+
+/**
+ * The line where the newest Transcript sits while the Account's Transcripts are paused
+ * (docs/client-behaviour.md, "Transcripts paused"): "Transcripts paused until 13:00",
+ * in this browser's time zone and the Transcripts' clock, with "tomorrow" on the next day.
+ */
+export function pausedLine(resumes, now) {
+  const d = new Date(resumes);
+  let until = clock(d);
+  if (d.toDateString() === dayFrom(now, 1)) until += " tomorrow";
+  else if (d.toDateString() !== dayFrom(now, 0)) until = timeOf(resumes, now);
+  return `Transcripts paused until ${until}`;
+}
+
+const clock = (d) => `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+const dayFrom = (now, n) => {
+  const t = new Date(now);
+  return new Date(t.getFullYear(), t.getMonth(), t.getDate() + n).toDateString();
+};

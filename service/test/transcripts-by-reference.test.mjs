@@ -42,7 +42,7 @@ test("a signature over another body is refused 401: the seam hashes the WAV it w
   other.write("x", 100);
   const r = await post(`ref=${c.ref}&who=1&spurt=3`, { signedBody: other });
   assert.equal(r.status, 401);
-  assert.deepEqual(await r.json(), { error: "bad signature" });
+  assert.deepEqual(await r.json(), { error: "Bad signature" });
 });
 
 test("GET /transcripts with ref= lists that Channel's kept Transcripts", async () => {
@@ -98,7 +98,7 @@ test("by reference it must be a Radio's own key: the token alone 400, a removed 
   assert.equal((await w.call(`/portal/api/radios/${radio.ref}`, { method: "DELETE", as: "chris@example.com" })).status, 204);
   const r = await list(`ref=${c.ref}&before=1`);
   assert.equal(r.status, 410);
-  assert.deepEqual(await r.json(), { error: "removed" });
+  assert.deepEqual(await r.json(), { error: "Removed" });
 });
 
 test("channel= is unchanged: the token's Radio, or a paired Radio by name in its own Account", async () => {

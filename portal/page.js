@@ -1,15 +1,18 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=340-link";
-import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=340-link";
-import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=340-link";
-import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=340-link";
-import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=340-link";
-import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=340-link";
-import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=340-link";
-import { inviteFromUrl, withoutInvite, acceptedText, roleSetText } from "./portal.js?v=340-link";
-import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=340-link";
-import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=340-link";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=345-delete";
+import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=345-delete";
+import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=345-delete";
+import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=345-delete";
+import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=345-delete";
+import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=345-delete";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=345-delete";
+import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=345-delete";
+import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=345-delete";
+import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=345-delete";
+import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=345-delete";
+import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=345-delete";
+import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=345-delete";
 
 let accounts = []; // the Person's Accounts, with their role in each (#337)
 let current = null; // the chosen Account's id, which every call names
@@ -28,6 +31,7 @@ let loaded = false;
 let changesLimit = CHANGES_FIRST; // how many recent changes to show (#253)
 let changesGot = 0;
 let people = []; // the Account's Persons (#338)
+let invitedToStart = false; // the page was opened by an Invite to start a new Account (#333)
 let invites = []; // its pending Invites
 let who = ""; // the signed-in Person's email
 
@@ -744,7 +748,12 @@ function openAccount() {
   $("account-bar").hidden = !a;
   $("manage").hidden = true;
   $("no-role").hidden = true;
+  $("quota").hidden = true;
+  $("region-bar").hidden = true;
+  $("region-form").hidden = true;
   $("mine").hidden = true;
+  $("deleting").hidden = true;
+  $("delete-account").hidden = true;
   mine = null;
   channels = [];
   people = [];
@@ -760,11 +769,27 @@ function openAccount() {
   changesLimit = CHANGES_FIRST;
   draw();
   $("changes").replaceChildren();
-  if (!a) return say("You aren't in an Account yet. Ask an Owner or Admin of one to add you.");
+  // Someone invited to start an Account (#333) has none yet, and the Invite says what's next.
+  if (!a) return say(invitedToStart ? "" : "You aren't in an Account yet. Ask an Owner or Admin of one to add you.");
   saved.set(a.account);
   $("account-only").textContent = accountLabel(a, i);
   $("role").textContent = roleText(a.role);
   $("role").dataset.role = a.role;
+  // Being deleted (#345): when it goes, for everyone; an Owner can cancel. Nothing else in it opens.
+  if (a.deleting) {
+    $("deleting-text").textContent = deletingText(a.deleting, a.role, navigator.language || "en-NZ");
+    $("cancel-deletion").hidden = a.role !== "owner";
+    $("cancel-deletion").disabled = false;
+    $("deleting").hidden = false;
+    return say("");
+  }
+  if (a.role === "owner") {
+    $("delete-account-warning").textContent = deleteAccountWarning(accountLabel(a, i));
+    $("delete-confirm-label").textContent = deletionConfirmLabel(a);
+    $("delete-confirm").value = "";
+    fieldProblem($("delete-confirm"), $("delete-confirm-problem"), null);
+    $("delete-account").hidden = false;
+  }
   if (!canManage(a.role)) {
     $("no-role").textContent = noRoleNote(accountLabel(a, i));
     $("no-role").hidden = false;
@@ -775,7 +800,107 @@ function openAccount() {
   }
   $("manage").hidden = false;
   loadPeople();
+  loadQuota();
+  loadRegion(a.role);
   return act(() => api.list());
+}
+
+/** Today's use of the quota (#342): one small line, or none if it couldn't be had. */
+async function loadQuota() {
+  const shown = current;
+  try {
+    const q = await api.quota();
+    if (current !== shown) return;
+    $("quota").textContent = quotaText(q);
+    $("quota").hidden = false;
+  } catch {
+    // Only a line: the rest of the page says what's wrong, if anything.
+  }
+}
+
+// Deleting the Account (#345): the Owner types its name (or id), and it closes for 30 days.
+$("delete-account-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const a = accounts.find((x) => x.account === current);
+  const input = $("delete-confirm");
+  const problem = deletionProblem(input.value, a);
+  fieldProblem(input, $("delete-confirm-problem"), problem);
+  if (problem) return input.focus();
+  try {
+    await api.startDeletion(input.value.trim());
+  } catch (err) {
+    return fieldProblem(input, $("delete-confirm-problem"), err.message);
+  }
+  await start(current);
+};
+
+$("cancel-deletion").onclick = async () => {
+  $("cancel-deletion").disabled = true;
+  try {
+    await api.cancelDeletion();
+  } catch (err) {
+    $("cancel-deletion").disabled = false;
+    return say(err.message, true);
+  }
+  await start(current);
+  say("Cancelled. The Account is open again, as it was.");
+};
+/**
+ * The Account's region (#344): one line, and for an Owner a way to change it. The line
+ * says where the region is really served from, when that differs; so does the change.
+ */
+async function loadRegion(role) {
+  const shown = current;
+  try {
+    const region = await api.region();
+    if (current !== shown || !region) return; // every Account has one; an Account without shows no line
+    showRegion(region, role === "owner");
+  } catch {
+    // Only a line, as the quota's is.
+  }
+}
+
+/** The region menu's options, `chosen` selected: starting an Account (#336) and changing its region (#344). */
+const regionOptions = (chosen) => regionChoices(chosen).map((r) => el("option", { value: r.value, textContent: r.text, selected: r.selected }));
+
+function showRegion(region, owner) {
+  $("region-line").textContent = regionLine(region);
+  $("region-bar").hidden = false;
+  $("region-change").hidden = !owner;
+  $("region-form").hidden = true;
+  const select = $("region-select");
+  const note = () => ($("region-note").textContent = regionChangeNote(region, select.value));
+  const close = () => {
+    $("region-form").hidden = true;
+    $("region-change").hidden = false;
+    $("region-change").focus();
+  };
+  $("region-change").onclick = () => {
+    select.replaceChildren(...regionOptions(region));
+    note();
+    $("region-problem").hidden = true;
+    $("region-change").hidden = true;
+    $("region-form").hidden = false;
+    select.focus();
+  };
+  select.onchange = note;
+  $("region-cancel").onclick = close;
+  $("region-form").onsubmit = async (e) => {
+    e.preventDefault();
+    if (select.value === region) return close();
+    $("region-save").disabled = true;
+    try {
+      const got = await api.setRegion(select.value);
+      showRegion(got.region, owner);
+      say(regionChangedText(got.region));
+      loadChanges(); // its `region changed` entry
+    } catch (err) {
+      $("region-problem").textContent = err.message;
+      $("region-problem").hidden = false;
+    } finally {
+      $("region-save").disabled = false;
+    }
+  };
 }
 
 $("account").onchange = (e) => {
@@ -784,11 +909,34 @@ $("account").onchange = (e) => {
   openAccount();
 };
 
-/** An Invite's link opened the page (#338): offer to accept it, once. */
-function offerInvite(token) {
-  $("invited").hidden = false;
+/**
+ * An Invite's link opened the page (#338): asks what it is (#333). One into an Account is
+ * offered to accept, once; one to start a new Account, from the beta, says what comes
+ * next; one that's no use says why.
+ */
+async function offerInvite(token) {
   // The token comes off the address at once, so it isn't left in the history; the page keeps it.
   history.replaceState(null, "", withoutInvite(location.href));
+  let inv;
+  try {
+    inv = await api.openInvite(token);
+  } catch (e) {
+    $("invite-problem").textContent = e.message;
+    $("invite-problem").hidden = false;
+    return;
+  }
+  if (inv.newAccount) {
+    invitedToStart = true;
+    const v = newAccountInvite(inv, navigator.language || "en-NZ");
+    $("new-invite-title").textContent = v.title;
+    $("new-invite-lead").textContent = v.lead;
+    $("new-invite-steps").replaceChildren(...v.steps.map((s) => el("li", { textContent: s })));
+    $("new-invite-until").textContent = v.until;
+    $("new-invite").hidden = false;
+    offerStart(token, inv);
+    return;
+  }
+  $("invited").hidden = false;
   const done = () => {
     $("invited").hidden = true;
   };
@@ -808,11 +956,56 @@ function offerInvite(token) {
   };
 }
 
+/**
+ * An Invite to start a new Account (#336): accepting it shows a short step, to name the
+ * Account and confirm its region (the service's guess, or the browser's time zone's).
+ * Starting it makes the Account, which then opens in the switcher.
+ */
+function offerStart(token, inv) {
+  const region = $("start-region");
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  region.replaceChildren(...regionOptions(defaultRegion(inv.region, timeZone)));
+  const noteRegion = () => {
+    const note = regionNote(region.value);
+    $("start-region-note").textContent = note ?? "";
+    $("start-region-note").hidden = !note;
+  };
+  region.onchange = noteRegion;
+  noteRegion();
+  $("start-name").oninput = () => fieldProblem($("start-name"), $("start-name-problem"), null);
+  $("start-accept").onclick = () => {
+    $("start-offer").hidden = true;
+    $("start-form").hidden = false;
+    $("start-name").focus();
+  };
+  $("start-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const problem = accountNameProblem($("start-name").value);
+    fieldProblem($("start-name"), $("start-name-problem"), problem);
+    if (problem) return $("start-name").focus();
+    $("start-problem").hidden = true;
+    $("start-go").disabled = true;
+    try {
+      const got = await api.accept(token, { name: $("start-name").value.trim(), region: region.value });
+      invitedToStart = false;
+      $("new-invite").hidden = true;
+      await start(got.account);
+      say(startedText(got.name, got.region));
+    } catch (err) {
+      $("start-problem").textContent = err.message;
+      $("start-problem").hidden = false;
+    } finally {
+      $("start-go").disabled = false;
+    }
+  };
+}
+
 async function start(choose = null) {
   try {
     const mine = await api.accounts();
     accounts = mine.list;
     who = mine.who;
+    $("beta-link").hidden = mine.steward !== true; // the Beta area, for Stewards only (#331)
   } catch (e) {
     return say(e.message, true);
   }
@@ -834,5 +1027,5 @@ if (fromQr) {
   $("pair-code").value = fromQr;
 }
 const invited = inviteFromUrl(location.search);
-if (invited) offerInvite(invited);
+if (invited) await offerInvite(invited);
 start();

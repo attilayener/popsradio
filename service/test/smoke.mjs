@@ -476,6 +476,11 @@ check((await changes("", "wrong")).status === 404, "/admin/changes with a wrong 
 check((await fetch(`${BASE}/portal/api/changes`)).status === 401, "GET /portal/api/changes without an Access token is 401");
 const loggedChange = await logHas(`portal change: local renamed ${k.ref} ${kitchen} -> ${pantry}`);
 if (loggedChange !== null) check(loggedChange, "the Worker logs each change");
+// #336: each new Channel's object is made at once in its Account's region (oc for the first).
+const placeFailed = await logHas("placing Channel", 500);
+if (placeFailed !== null) check(!placeFailed, "each new Channel's object is made in the Account's region: no placing failure logged");
+const startNoAccess = await fetch(`${BASE}/portal/api/invites/accept`, { method: "POST", body: JSON.stringify({ token: "x", name: "Mine", region: "oc" }) });
+check(startNoAccess.status === 401, "POST /portal/api/invites/accept (starting an Account) without an Access token is 401");
 
 console.log("\nThe Radio that joined as the Account moved in, later (#334)");
 const moverJoined = mover.got.find((m) => m.t === "joined");
@@ -498,7 +503,7 @@ const tokenQuery = `token=${encodeURIComponent(TOKEN ?? "")}`;
 const signedGet = (path, query = "") => me.signUrl("GET", `${BASE}${path}`, "", { query });
 const myList = async (etag) => fetch(await signedGet("/radio/channels"), etag ? { headers: { "If-None-Match": etag } } : {});
 const unpaired = await myList();
-check(unpaired.status === 403 && (await unpaired.json()).error === "not paired", "before it is paired, GET /radio/channels is 403 not paired");
+check(unpaired.status === 403 && (await unpaired.json()).error === "Not paired", "before it is paired, GET /radio/channels is 403 Not paired");
 const [lounge, porch] = await Promise.all([`la-${RUN}`, `lb-${RUN}`].map((n) => adminApi("", "POST", { name: n }).then((r) => r.json())));
 const waiting = await me.pair("R1");
 const claimed = await fetch(`${BASE}/admin/radios?${tokenQuery}`, {
@@ -647,7 +652,7 @@ check(removedBy.status === 204 && kitchenR1.ws.readyState >= 2, `removed by the 
 check(!byName.got.some((m) => m.t === "channels") && byName.ws.readyState === 1, "a join by name on the same Channel stays, and hears no channels");
 await sleep(1000);
 const removed = await myList();
-check(removed.status === 410 && (await removed.json()).error === "removed", "and its list is 410 removed");
+check(removed.status === 410 && (await removed.json()).error === "Removed", "and its list is 410 Removed");
 const removedJoin = await handshakeAt(await byRef(lounge.ref), "overline.v1");
 check(removedJoin.status === 410, `joining again by reference: 410 (${removedJoin.status})`);
 check((await changes("&limit=1").then((r) => r.json())).list[0]?.action === "removed Radio", "and one removed Radio entry");
@@ -658,7 +663,71 @@ check((await fetch(`${BASE}/portal/api/me`)).status === 401, "GET /portal/api/me
 // Linking a Radio to a Person and a Person's Channels (#340) are an Owner's or Admin's, behind Access.
 check((await fetch(`${BASE}/portal/api/radios/${myRef}/person`, { method: "PUT", body: "{}" })).status === 401, "PUT /portal/api/radios/<ref>/person without an Access token is 401");
 check((await fetch(`${BASE}/portal/api/people/x%40example.com/channels`, { method: "PUT", body: "{}" })).status === 401, "PUT /portal/api/people/<who>/channels without an Access token is 401");
+// The Account's region (#344) is an Owner's or Admin's to see and an Owner's to change, behind Access.
+check((await fetch(`${BASE}/portal/api/region`)).status === 401, "GET /portal/api/region without an Access token is 401");
+check((await fetch(`${BASE}/portal/api/region`, { method: "PUT", body: JSON.stringify({ region: "weur" }) })).status === 401, "PUT /portal/api/region without an Access token is 401");
 check((await fetch(`${BASE}/portal/api/me/radios/${"0".repeat(32)}`, { method: "DELETE" })).status === 401, "DELETE /portal/api/me/radios/<ref> without an Access token is 401");
+
+// The beta (#331): an Application from the site, with Turnstile's test keys
+// (TEMPORARY(#329)): the test site key's widget gives this token, and the service's test
+// secret passes it at Cloudflare's siteverify. A Steward lists it, through /admin/beta, the
+// local-only twin of the Portal's Beta area.
+console.log("\nThe beta: applying, and a Steward listing it (#331)");
+const BETA_SITE = "https://popsradio.chrisbarlow.nz";
+const betaSite = await fetch(`${BASE}/beta/turnstile`, { headers: { Origin: BETA_SITE } });
+check(betaSite.headers.get("access-control-allow-origin") === BETA_SITE && (await betaSite.json()).siteKey === "1x00000000000000000000AA", "GET /beta/turnstile: the test site key, with CORS for the site");
+const betaName = `Smoke ${RUN}`;
+const application = {
+  name: betaName, email: `smoke-${RUN}@example.com`, country: "NZ", city: "Dunedin", heard: "The smoke checks", group: "family", size: 4,
+  ages: "8 to 90", languages: "English", radios: ["browser", "r1"], wifi: "yes", hopes: "That it works", feedback: true, call: false, consent: true,
+  turnstile: "XXXX.DUMMY.TOKEN.XXXX",
+};
+const betaPost = (body) => fetch(`${BASE}/beta/apply`, { method: "POST", headers: { "Content-Type": "application/json", Origin: BETA_SITE }, body: JSON.stringify(body) });
+const noConsent = await betaPost({ ...application, consent: false });
+check(noConsent.status === 400 && (await noConsent.json()).field === "consent", "an Application without consent is 400");
+const applied = await betaPost(application);
+const appliedBody = await applied.json().catch(() => ({}));
+check(applied.status === 201 && typeof appliedBody.withdraw === "string", `POST /beta/apply: 201 with a withdraw token (${applied.status} ${JSON.stringify(appliedBody.error ?? "")})`);
+const betaList = await fetch(`${BASE}/admin/beta/applications?${tokenQuery}`).then((r) => r.json());
+const betaListed = betaList.list?.find((a) => a.name === betaName);
+check(betaListed?.status === "new" && betaListed.email === application.email, "a Steward lists it, status new");
+const stewardRecord = await fetch(`${BASE}/admin/beta/record?${tokenQuery}&limit=50`).then((r) => r.json());
+check(stewardRecord.list?.some((e) => e.action === "applied" && e.application === betaListed?.id && e.by === "applicant"), "and the Steward record has its applied entry");
+check((await fetch(`${BASE}/portal/api/beta/applications`)).status === 404, "the Portal's Beta area without an Access token is 404, as if it weren't there");
+
+// Reviewing it (#332), through /admin/beta as the Steward `local`, and withdrawing by the link.
+const stewardCall = (path, method = "GET", body) =>
+  fetch(`${BASE}/admin/beta${path}${path.includes("?") ? "&" : "?"}${tokenQuery}`, { method, ...(body && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }) });
+const appPath = `/applications/${betaListed?.id}`;
+const noted = await stewardCall(`${appPath}/notes`, "POST", { text: "Smoke note" });
+check(noted.status === 201, `a Steward adds a note: 201 (${noted.status})`);
+const full = await stewardCall(appPath).then((r) => r.json());
+check(full.hopes === application.hopes && full.notes?.[0]?.text === "Smoke note" && full.notes[0].by === "local", "and reads the Application in full, with the note");
+const approvedApp = await stewardCall(appPath, "PATCH", { status: "approved" }).then((r) => r.json());
+check(approvedApp.status === "approved", "approves it");
+const byStatus = await stewardCall("/applications?status=approved&country=NZ").then((r) => r.json());
+check(byStatus.list?.some((a) => a.id === betaListed?.id) && byStatus.list.every((a) => a.status === "approved" && a.country === "NZ"), "and finds it filtered by status and country");
+// Inviting the applicant (#333): an Invite to start a new Account; resent, revoked, and made again.
+// TEMPORARY(#329): the outbox sends nothing yet, so the link comes back to copy.
+const invited = await stewardCall(`${appPath}/invite`, "POST");
+const invitedBody = await invited.json();
+check(invited.status === 201 && invitedBody.role === "owner" && invitedBody.emailed === false && /\/portal\/\?invite=[\w-]{43}$/.test(invitedBody.link ?? ""), `a Steward invites it: 201, as an Owner, with the link to copy (${invited.status})`);
+check((await stewardCall(appPath).then((r) => r.json())).status === "invited", "and it's invited");
+check((await stewardCall(appPath, "PATCH", { status: "declined" })).status === 409, "an invited one can't be declined: 409");
+const resent = await stewardCall(`${appPath}/invite/resend`, "POST").then((r) => r.json());
+check(resent.id === invitedBody.id && resent.link !== invitedBody.link, "resending gives the same Invite a new link");
+const revokedApp = await stewardCall(`${appPath}/invite`, "DELETE").then((r) => r.json());
+check(revokedApp.status === "approved" && revokedApp.invite === null, "revoking it approves the Application again");
+check((await stewardCall(`${appPath}/invite`, "POST")).status === 201, "and it can be invited afresh");
+const withdrawBeta = (token) => fetch(`${BASE}/beta/withdraw`, { method: "POST", headers: { "Content-Type": "application/json", Origin: BETA_SITE }, body: JSON.stringify({ token }) });
+check((await withdrawBeta("not-the-token")).status === 404, "a wrong withdraw link is 404");
+const withdrawn = await withdrawBeta(appliedBody.withdraw);
+check(withdrawn.status === 200 && withdrawn.headers.get("access-control-allow-origin") === BETA_SITE, `the applicant withdraws by their link: 200 (${withdrawn.status})`);
+check((await withdrawBeta(appliedBody.withdraw)).status === 410, "the same link again is 410, and changes nothing");
+const afterRecord = await fetch(`${BASE}/admin/beta/record?${tokenQuery}&limit=50`).then((r) => r.json());
+const mine = afterRecord.list.filter((e) => e.application === betaListed?.id).map((e) => `${e.by} ${e.action}`).reverse();
+check((await stewardCall(`${appPath}/invite/resend`, "POST")).status === 409, "withdrawn, its Invite is revoked: nothing to resend");
+check(mine.join() === "applicant applied,local noted,local approved,local invited,local resent,local revoked,local invited,applicant withdrawn",`the Steward record has one entry for each (${mine.join()})`);
 
 console.log(`\nA Member that goes silent (no pings, no close; dropped after ${STALE_MS / 1000} s)`);
 check(ghostOpened && ghostJoined?.you === 2, "Ghost joins as 2, after Watcher");
@@ -676,5 +745,54 @@ const laterJoined = await later.waitFor((m) => m.t === "joined");
 check(laterJoined?.members?.map((m) => m.name).join() === "Watcher,Later" && laterJoined.you === 2, "a later joined lists Watcher and Later, not Ghost (and reuses id 2)");
 check(watcher.ws.readyState === 1, "Watcher, who pings, is never dropped");
 for (const r of [watcher, later]) await r.close();
+
+// The Accounts view (#343), through /admin/beta as the Steward `local`, who reaches the first
+// Account only. Last, as suspending it closes every Radio in it.
+console.log("\nThe Accounts view: usage counts, suspend and restore");
+const accountsList = await stewardCall("/accounts").then((r) => r.json());
+const firstUsage = accountsList.list?.[0];
+check(accountsList.list?.length === 1 && firstUsage.suspended === false && firstUsage.channels > 0 && typeof firstUsage.today?.turns === "number", "a Steward lists the first Account's usage counts");
+check(!JSON.stringify(accountsList).includes(quiet), "and no Channel's name");
+const onQuiet = radio(quiet, "Suspended");
+await onQuiet.opened;
+await onQuiet.waitFor((m) => m.t === "joined");
+const suspended = await stewardCall("/accounts/first/suspend", "POST");
+check(suspended.status === 200 && (await suspended.json()).suspended === true, `it suspends the Account: 200 (${suspended.status})`);
+for (let i = 0; i < 50 && onQuiet.ws.readyState < 2; i++) await sleep(100);
+check(onQuiet.ws.readyState >= 2, "its Radio's connection is closed");
+const refusedJoin = await handshake(quiet, "Late", "overline.v1");
+check(refusedJoin.status === 400 && refusedJoin.body.trim() === "The Channel is archived", `and a join is refused as archived (${refusedJoin.status} ${refusedJoin.body?.trim()})`);
+check((await stewardCall("/accounts/first/suspend", "POST")).status === 409, "suspending it again is 409");
+check((await stewardCall("/accounts/first/restore", "POST")).status === 200, "a Steward restores it");
+check((await handshake(quiet, "Back", "overline.v1")).status === 101, "and a join works again");
+const accountRecord = await stewardCall("/record?limit=5").then((r) => r.json());
+check(accountRecord.list?.slice(0, 2).map((e) => e.action).join() === "restored,suspended", "the Steward record has one entry each");
+
+// Deleting an Account (#345), through /admin as the local Owner of the first Account: it is
+// started and cancelled, never left to be erased, so the local service keeps its Account.
+console.log("\nDeleting an Account: started with the typed id, then cancelled");
+const deletion = (method, confirm) =>
+  fetch(`${BASE}/admin/account/deletion?${tokenQuery}`, { method, ...(confirm !== undefined && { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirm }) }) });
+check((await deletion("POST", "not its id")).status === 400, "a wrong confirmation is 400");
+const onDoomed = radio(quiet, "Doomed");
+await onDoomed.opened;
+await onDoomed.waitFor((m) => m.t === "joined");
+const started = await deletion("POST", firstUsage?.account);
+const startedBody = await started.json();
+check(started.status === 200 && Date.parse(startedBody.erases) - Date.parse(startedBody.started) === 30 * 86_400_000, `typing the Account's id starts it, for 30 days (${started.status})`);
+for (let i = 0; i < 50 && onDoomed.ws.readyState < 2; i++) await sleep(100);
+check(onDoomed.ws.readyState >= 2, "its Radio's connection is closed");
+const doomedJoin = await handshake(quiet, "Late", "overline.v1");
+check(doomedJoin.status === 400 && doomedJoin.body.trim() === "The Channel is archived", `and a join is refused as archived (${doomedJoin.status} ${doomedJoin.body?.trim()})`);
+const blocked = await changes();
+check(blocked.status === 403 && /being deleted/.test((await blocked.json()).error), "and the rest of the Account is closed, saying when it goes");
+const deletingUsage = (await stewardCall("/accounts").then((r) => r.json())).list?.[0];
+check(deletingUsage?.deleting?.erases === startedBody.erases, "a Steward sees it being deleted, and when it goes");
+check((await deletion("POST", firstUsage?.account)).status === 409, "starting it again is 409");
+check((await deletion("DELETE")).status === 200, "the Owner cancels it");
+check((await handshake(quiet, "Back again", "overline.v1")).status === 101, "and a join works again");
+const deletionEntries = await changes("&limit=2").then((r) => r.json());
+check(deletionEntries.list?.map((e) => e.action).join() === "deletion cancelled,deletion started", "the record of changes has one entry each");
+check((await deletion("DELETE")).status === 409, "cancelling it again is 409");
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

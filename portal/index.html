@@ -14,14 +14,14 @@
      /portal/api/channels, at this origin, behind the same sign-in.
      ?v=: bump when portal.css or the scripts change (GitHub Pages caches 10 min). -->
 <link rel="stylesheet" href="/site.css">
-<link rel="stylesheet" href="/portal/portal.css?v=340-link">
-<script type="module" src="/portal/page.js?v=340-link"></script>
+<link rel="stylesheet" href="/portal/portal.css?v=345-delete">
+<script type="module" src="/portal/page.js?v=345-delete"></script>
 </head>
 <body>
 <header class="top">
   <div class="wrap">
     <a class="mark" href="/"><svg viewBox="0 0 64 64" aria-hidden="true"><g class="cap"><path d="M13 44V20a4 4 0 0 1 4-4h30a4 4 0 0 1 4 4v24z" fill="#ea6a1f"/><path d="M13 36h38v8H13z" fill="#b84d10"/></g><rect x="4" y="42" width="56" height="14" rx="2" fill="#1d1d1d"/></svg>Pop's Radio</a>
-    <span class="tag">Portal</span>
+    <nav class="portal-nav" aria-label="Portal"><a id="beta-link" href="/portal/beta/" hidden>Beta</a> <span class="tag">Portal</span></nav>
   </div>
 </header>
 
@@ -38,6 +38,35 @@
     </div>
   </div>
 
+  <!-- An Invite to start a new Account, from the beta (#333): what it is and what comes next.
+       Accepting it (#336): name the Account and confirm its region, which makes it. -->
+  <section id="new-invite" class="note invited new-invite" hidden aria-labelledby="new-invite-title">
+    <h2 id="new-invite-title"></h2>
+    <p id="new-invite-lead"></p>
+    <h3>What happens next</h3>
+    <ol id="new-invite-steps"></ol>
+    <p id="new-invite-until" class="small muted"></p>
+    <div id="start-offer" class="row">
+      <button id="start-accept" class="btn primary" type="button">Accept the Invite</button>
+    </div>
+    <form id="start-form" class="add start" novalidate hidden aria-labelledby="start-title">
+      <h3 id="start-title">Name your Account, and confirm its region</h3>
+      <label for="start-name">The Account's name</label>
+      <input id="start-name" name="name" maxlength="60" autocomplete="off" placeholder="Such as The Barlows" aria-describedby="start-name-problem start-name-hint" required>
+      <p id="start-name-hint" class="small muted">Everyone you bring in sees it. You can't change it yet.</p>
+      <p id="start-name-problem" class="problem" hidden></p>
+      <label for="start-region">Its region</label>
+      <select id="start-region" name="region" aria-describedby="start-region-hint start-region-note"></select>
+      <p id="start-region-hint" class="small muted">Your Channels' audio is relayed from here. Pick the one nearest your people: we guessed from where you are.</p>
+      <p id="start-region-note" class="small" hidden></p>
+      <div class="row">
+        <button id="start-go" class="btn primary" type="submit">Start our Account</button>
+      </div>
+      <p id="start-problem" class="problem" role="alert" hidden></p>
+    </form>
+  </section>
+  <p id="invite-problem" class="status error" role="alert" hidden></p>
+
   <!-- The Account switcher (#337): the Person's Accounts and their role in each. With
        one Account, its name; with several, a choice. -->
   <div id="account-bar" class="account-bar" hidden>
@@ -46,9 +75,34 @@
     <span id="account-only" class="account-name" hidden></span>
     <span id="role" class="role"></span>
   </div>
+  <!-- Today's use of the daily quota of transcribed minutes (#342), for Owners and Admins. -->
+  <p id="quota" class="small muted" hidden></p>
+  <!-- The Account's region (#344), for Owners and Admins: where its new Channels are made.
+       An Owner may change it; existing Channels stay where they are. -->
+  <div id="region-bar" class="region-bar" hidden>
+    <p id="region-line" class="small muted"></p>
+    <button id="region-change" class="btn small" type="button" hidden>Change region</button>
+  </div>
+  <form id="region-form" class="add region-form" novalidate hidden aria-labelledby="region-title">
+    <h3 id="region-title">Change the Account's region</h3>
+    <label for="region-select">Its region</label>
+    <select id="region-select" name="region" aria-describedby="region-note"></select>
+    <p id="region-note" class="small"></p>
+    <div class="row">
+      <button id="region-save" class="btn primary" type="submit">Change the region</button>
+      <button id="region-cancel" class="btn" type="button">Cancel</button>
+    </div>
+    <p id="region-problem" class="problem" role="alert" hidden></p>
+  </form>
 
   <p id="status" class="status" role="status" aria-live="polite" hidden></p>
   <p id="no-role" class="note" hidden></p>
+
+  <!-- An Account being deleted (#345): everyone in it sees when it is erased; an Owner can cancel. -->
+  <section id="deleting" class="note deleting-note" hidden aria-label="This Account is being deleted">
+    <p id="deleting-text"></p>
+    <button id="cancel-deletion" class="btn primary" type="button" hidden>Cancel the deletion</button>
+  </section>
 
   <!-- My Channels (#339): what a Person with no role sees: their Accounts, their Channels
        and their Radios, and signing one of their Radios out. -->
@@ -170,6 +224,20 @@
     <h2>Pending Invites</h2>
     <ul id="invite-list" class="people" aria-label="Pending Invites"></ul>
     <p id="no-invites" class="muted" hidden>No pending Invites.</p>
+
+    <!-- Deleting the Account (#345), Owners only, with a typed confirmation. -->
+    <section id="delete-account" class="note delete-account" hidden aria-labelledby="delete-account-title">
+      <h2 id="delete-account-title">Delete this Account</h2>
+      <p id="delete-account-warning"></p>
+      <form id="delete-account-form" novalidate>
+        <label for="delete-confirm" id="delete-confirm-label"></label>
+        <div class="row">
+          <input id="delete-confirm" autocomplete="off" spellcheck="false" aria-describedby="delete-confirm-problem">
+          <button class="btn danger" type="submit">Delete this Account</button>
+        </div>
+        <p id="delete-confirm-problem" class="problem" hidden></p>
+      </form>
+    </section>
   </section>
 
   <section id="panel-changes" role="tabpanel" aria-labelledby="tab-changes" tabindex="0" hidden>
