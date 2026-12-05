@@ -504,7 +504,7 @@ with or without Channels:
 | 400 | Bad body, or a signature parameter missing or malformed |
 | 401 | `Bad signature`, `Clock` or `Replayed` ({{signing-a-request}}) |
 | 410 | `Removed`: this key was removed. Make a new one and register that |
-| 429 | Too many (below). Carries `Retry-After` in seconds |
+| 429 | `Too many` (below). Carries `Retry-After` in seconds |
 {: title="/radio/pair answers"}
 
 **The Pairing code** is six characters drawn uniformly at random from this
@@ -809,7 +809,7 @@ is enough. The service answers with the Radio's Channels and an `ETag`:
 | 400, 401 | A signature problem ({{signing-a-request}}) |
 | 403 | `Not paired`: show the pairing screen ({{unknown-and-removed-keys}}) |
 | 410 | `Removed`: make a new key and show the pairing screen ({{unknown-and-removed-keys}}) |
-| 429 | Too many: at most one a second per key. Carries `Retry-After` in seconds |
+| 429 | `Too many`: at most one a second per key. Carries `Retry-After` in seconds |
 {: title="/radio/channels answers"}
 
 **The `ETag`** is opaque and strong (Section 8.8.3 of {{RFC9110}}). It changes
@@ -1220,8 +1220,9 @@ nothing.
 The service checks a request in this order, and answers the first that fails:
 the token or the signature and the key (401, 403, 410); the parameters and the
 Channel (400, 404); the Channel's mode (409); the Account's quota (429); the
-body (413, 400); then transcription (200, 502). It reads the body only after
-the quota check.
+body (413, 400); then transcription (200, 502). A `Content-Length` over the
+limit is 413 before any other check, so a body that large is never read. The
+service reads the body only to check a signature before the quota check.
 
 A Radio MUST treat an answer from `/transcribe` that it does not know as a
 failure for that Turn: the Turn has no Transcript, and the Radio does not send
@@ -1280,8 +1281,9 @@ arrives, transcription moves to a Member's device.
 
 ## Transcripts Paused
 
-Each Account has a daily quota of transcribed minutes, counted per UTC day. Once
-it is used up, the Account's Transcripts are paused until the next 00:00 UTC.
+Each Account has a daily quota of transcribed minutes, counted per UTC day. It is
+used up once today's use reaches it, and then the Account's Transcripts are
+paused until the next 00:00 UTC. A quota of 0 is always used up.
 Turns do not change: the Floor, Frames and Turns work exactly as before, and a
 Radio never goes quiet because Transcripts are paused. How the quota is set is
 not part of this protocol. The reasons for the choices below are in
@@ -1306,10 +1308,10 @@ Date: Sat, 05 Dec 2026 21:14:00 GMT
 
 `Retry-After` is the whole seconds to `resumes`, rounded up (Section 10.2.3 of
 {{RFC9110}}). It is there for anything generic that reads it; a Radio reads
-`resumes`. The service reads, transcribes, sends and keeps nothing for a refused
-Turn. Every `/transcribe` that would run transcription counts against the
-Account it resolves to, with `ref` or `channel` or without either, signed or
-with the token.
+`resumes`. The service transcribes, sends, keeps and counts nothing for a
+refused Turn, and reads its body only to check a signature. Every `/transcribe`
+that would run transcription counts against the Account it resolves to, with
+`ref` or `channel` or without either, signed or with the token.
 
 **The Turn that crosses the line is transcribed in full.** The service decides
 by the Account's use when the POST arrives. A Turn that starts inside the quota
@@ -1322,7 +1324,7 @@ Account's own Channels:
 
 - `on: true` to every connection as soon as the quota is used up: when the
   Turn that crosses the line has been transcribed, and when the quota is
-  lowered below today's use;
+  lowered to today's use or below;
 - `on: true` to a Radio coming on a Channel while the Account is paused,
   straight after `joined` and `transcripts`. Nothing is sent on joining when it
   is not;
@@ -1544,8 +1546,10 @@ Points already decided:
 - **Removal sticks.** A Radio removed, signed out, or removed with its Person
   gets 410 for good, and MUST NOT sign in again by itself
   ({{following-a-person}}).
-- **A refused Turn's audio is not read** ({{transcripts-paused}}): the service
-  refuses on the quota before it reads the body.
+- **A refused Turn's audio is not used** ({{transcripts-paused}}): the service
+  refuses on the quota before it reads the body, except to check a signed Turn's
+  signature, which covers the body. That audio is not transcribed, kept or
+  counted.
 
 # Privacy Considerations
 

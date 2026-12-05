@@ -19,8 +19,8 @@
 //
 // Answers: 200 {"text": …}, 401 wrong token, 400 not a WAV or a bad channel, ref, who
 // or spurt, 409 the Channel is Private, 413 over 62 s of codec 0 audio, 405 not
-// POST, 502 if Whisper fails. By reference: the signature's 400, 401, 403 `not paired`
-// or 410 `removed`, and 404 for a reference that is unknown or archived. The Channel is
+// POST, 502 if Whisper fails. By reference: the signature's 400, 401, 403 `Not paired`
+// or 410 `Removed`, and 404 for a reference that is unknown or archived. The Channel is
 // looked up in the Radio's own Account (#334), so another Account's Channel answers as
 // one in no Account: 400 by name, 404 by reference. CORS lets the site call it.
 //

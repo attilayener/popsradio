@@ -72,9 +72,9 @@ export async function checkSigned(request: Request, body: Uint8Array | null, now
   } catch {
     good = false; // a key that isn't a point on the curve
   }
-  if (!good) return { status: 401, error: "bad signature" };
+  if (!good) return { status: 401, error: "Bad signature" };
 
   const ts = Number(tsText);
-  if (Math.abs(now - ts) > CLOCK_MS) return { status: 401, error: "clock" };
+  if (Math.abs(now - ts) > CLOCK_MS) return { status: 401, error: "Clock" };
   return { key: encode(key), ts, nonce: encode(nonce) };
 }
