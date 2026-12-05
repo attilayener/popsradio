@@ -46,6 +46,22 @@ seen() { for _ in $(seq 1 $(( $1 * 2 ))); do tail -n +"$from" "$log" | grep -qE 
 admin() { curl -s -o "$OUT/admin.json" -w '%{http_code}' -X "$1" -H 'Content-Type: application/json' \
   ${3:+--data "$3"} "$BASE/admin$2?token=$TOKEN"; }
 shot() { adb exec-out screencap -p > "$OUT/$1.png"; echo "Screenshot $1.png"; }
+# Nana hears every Turn on #$CH1, the tone talker's too (#473), so the app's are picked out by
+# its id, as Nana saw it come on, and by being newer than the line count `nana_mark` took.
+nana_from=0
+nana_mark() { nana_from=$(wc -l < "$OUT/nana.log"); }
+# Waits up to 10 s for Nana to log a Turn from the app after the last `nana_mark`, and prints it.
+nana_heard_app() {
+  local id l
+  id=$(sed -nE 's/.*"t":"member","id":([0-9]+),"name":"'"$NAME"'","present":true.*/\1/p' "$OUT/nana.log" | tail -1)
+  [ -n "$id" ] || return 1
+  for _ in $(seq 1 20); do
+    l=$(tail -n +"$(( nana_from + 1 ))" "$OUT/nana.log" | grep -E "^Nana heard a Turn from id $id, " | head -1)
+    [ -n "$l" ] && { echo "$l"; return 0; }
+    sleep 0.5
+  done
+  return 1
+}
 
 # Two Channels, made through the admin API, and Nana on the first.
 for ch in "$CH1" "$CH2"; do
@@ -122,6 +138,7 @@ read -r x1 y1 x2 y2 <<< "$(echo "$bounds" | tr -c '0-9' ' ')"
 x=$(( (x1 + x2) / 2 )); y=$(( (y1 + y2) / 2 ))
 echo "HOLD TO TALK at $bounds: holding ($x, $y) for 3 s"
 mark
+nana_mark
 down=$(date +%s%N)
 adb shell input motionevent DOWN "$x" "$y"
 seen 5 "Screen: TALKING$" || { adb shell input motionevent UP "$x" "$y"; fail "no TALKING"; }
@@ -131,10 +148,9 @@ shot talking
 left=$(( 3000 - ($(date +%s%N) - down) / 1000000 ))
 [ "$left" -gt 0 ] && sleep "$(awk -v ms="$left" 'BEGIN { printf "%.3f", ms / 1000 }')"
 adb shell input motionevent UP "$x" "$y"
-for _ in $(seq 1 20); do grep -q "Nana heard a Turn from" "$OUT/nana.log" && break; sleep 0.5; done
-line=$(grep -E "Nana heard a Turn from id [0-9]+, spurt 0: [0-9]+ Frames" "$OUT/nana.log" | tail -1) || true
-echo "${line:-Nana heard nothing}"
-frames=$(echo "$line" | sed -nE 's/.*spurt 0: ([0-9]+) Frames.*/\1/p')
+line=$(nana_heard_app) || true
+echo "${line:-Nana heard nothing from the app}"
+frames=$(echo "$line" | sed -nE 's/.*: ([0-9]+) Frames.*/\1/p')
 # 3 s held, from button down: Pre-roll and all, about 150 Frames.
 [ -n "$frames" ] && [ "$frames" -ge 135 ] && [ "$frames" -le 170 ] || fail "Nana heard ${frames:-no} Frames, expected about 150"
 echo "$line" | grep -q "codec 1$" || fail "the app's Turn wasn't codec 1"
@@ -168,17 +184,15 @@ grep -qE "Notification: #$CH1, " "$log" || fail "the notification didn't name #$
 # A headset's button, with the screen off: press to talk, press again 3 s later to end. Sent
 # through the media session service, as a Bluetooth headset's are: `input keyevent` would
 # queue them for the stopped screen.
-before=$(grep -c "Nana heard a Turn from" "$OUT/nana.log" || true)
 mark
+nana_mark
 adb shell cmd media_session dispatch headsethook # a wired headset's button
 seen 5 "Headset button: talk$" || fail "the headset button didn't talk"
 seen 5 "Screen: TALKING$" || fail "the headset button's Turn wasn't granted"
 sleep 3
 adb shell cmd media_session dispatch play-pause # a Bluetooth one's
 seen 5 "Headset button: end$" || fail "the second press didn't end the Turn"
-for _ in $(seq 1 20); do [ "$(grep -c "Nana heard a Turn from" "$OUT/nana.log" || true)" -gt "$before" ] && break; sleep 0.5; done
-line=$(grep -E "Nana heard a Turn from" "$OUT/nana.log" | tail -1)
-[ "$(grep -c "Nana heard a Turn from" "$OUT/nana.log" || true)" -gt "$before" ] || fail "Nana didn't hear the headset's Turn"
+line=$(nana_heard_app) || fail "Nana didn't hear the headset's Turn"
 echo "$line"
 frames=$(echo "$line" | sed -nE 's/.*: ([0-9]+) Frames.*/\1/p')
 # 3 s between TALKING and the second press, and the Pre-roll before it: 150 Frames and more.
