@@ -23,10 +23,6 @@ void ui_show(const session_view *view);
 /* Each is safe from any task. */
 void ui_set_wifi(bool up);
 
-/* The Account is closed (docs/client-behaviour.md, "Account closed"): CLOSED in place of
- * CONNECTING, with the Portal's line under it. */
-void ui_set_closed(bool closed);
-
 /* The modes switched on, in the row's order, and the one highlighted. With only one, there's no
  * row: the brief's "With Talk only, there is no row at all". */
 void ui_set_modes(const char *const *labels, int count, int current);

@@ -73,7 +73,8 @@ static int word_fits(int band_top, int band_bottom) {
 /* Shows a view, lets `ms` pass, and copies the screen into the next place on the sheet. */
 static int shot(pr_state state, bool held, const char *talker, const char *detail, int ms) {
     static int taken;
-    session_view view = {.state = state, .held = held, .private_on = strcmp(detail, "Private") == 0};
+    session_view view = {.state = state, .held = held, .private_on = strcmp(detail, "Private") == 0,
+                         .closed = strcmp(detail, "closed") == 0};
     strlcpy(view.talker, talker, sizeof view.talker);
     strlcpy(view.detail, detail, sizeof view.detail);
     ui_show(&view);
@@ -115,9 +116,7 @@ int main(int argc, char **argv) {
     ui_show(&(session_view){.state = PR_READY});
     pass(100);
     right += shot(PR_NO_LINK, false, "", "connection lost", 2400);
-    ui_set_closed(true);
-    right += shot(PR_NO_LINK, false, "", "", 100);
-    ui_set_closed(false);
+    right += shot(PR_NO_LINK, false, "", "closed", 100);
     ui_set_channels(ONE, 1, 0);
     right += shot(PR_READY, false, "", "", 100);
     ui_set_modes(MODES, 4, 0);
