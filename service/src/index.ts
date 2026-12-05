@@ -57,6 +57,7 @@ export const ROUTES: Route[] = [
   { path: "/admin/channels", methods: ["GET", "POST"], handle: admin },
   { path: "/admin/channels/order", methods: ["PUT"], handle: admin },
   { path: "/admin/channels/:ref", methods: ["PATCH", "DELETE"], handle: admin },
+  { path: "/admin/channels/:ref/region", methods: ["PUT"], handle: admin }, // #415
   { path: "/admin/channels/:ref/members", methods: ["GET"], handle: admin },
   { path: "/admin/channels/:ref/members/:radio", methods: ["PUT", "DELETE"], handle: admin },
   { path: "/admin/changes", methods: ["GET"], handle: admin },
@@ -68,6 +69,7 @@ export const ROUTES: Route[] = [
   { path: "/portal/api/channels", methods: ["GET", "POST"], handle: portalApi },
   { path: "/portal/api/channels/order", methods: ["PUT"], handle: portalApi },
   { path: "/portal/api/channels/:ref", methods: ["PATCH", "DELETE"], handle: portalApi },
+  { path: "/portal/api/channels/:ref/region", methods: ["PUT"], handle: portalApi }, // moving a Channel to another region (#415)
   { path: "/portal/api/channels/:ref/members", methods: ["GET"], handle: portalApi },
   { path: "/portal/api/channels/:ref/members/:radio", methods: ["PUT", "DELETE"], handle: portalApi },
   { path: "/portal/api/changes", methods: ["GET"], handle: portalApi },

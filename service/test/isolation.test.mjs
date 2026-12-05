@@ -202,6 +202,8 @@ const channelRoutes = (base, refused) => ({
     refused: refused(404),
   },
   [`DELETE ${base}/channels/:ref`]: { aimed: (t) => [{ path: `${base}/channels/${t.ref}`, method: "DELETE" }], refused: refused(404) },
+  // Moving a Channel to another region (#415): B's Channel, by its reference, can't be moved.
+  [`PUT ${base}/channels/:ref/region`]: { aimed: (t) => [{ path: `${base}/channels/${t.ref}/region`, method: "PUT", body: { region: "weur" } }], refused: refused(404) },
   // A Channel's Members (#280): B's Channel, by its reference.
   [`GET ${base}/channels/:ref/members`]: { aimed: (t) => [{ path: `${base}/channels/${t.ref}/members` }], refused: refused(404) },
   [`GET ${base}/changes`]: { implicit: () => [{ path: `${base}/changes?limit=500` }] },

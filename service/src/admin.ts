@@ -53,6 +53,14 @@
 //   PATCH  /channels/<ref>          {"name"} renames; {"archived": true|false}                  Owner, Admin
 //   PUT    /channels/order          {"refs": [every Channel's ref, each once]} → {"list"}       Owner, Admin
 //   DELETE /channels/<ref>          204; 409 unless archived. Removes its Transcripts           Owner, Admin
+//   PUT    /channels/<ref>/region   {"region"} → Channel: moves the Channel in use to another     Owner, Admin
+//                                   region (#415). Its new object there keeps its reference, name,
+//                                   Transcripts and Private; its Members are closed and join again
+//                                   at once. 400 for a region not one of src/region.ts's; 409 if
+//                                   it is in that region already, archived, or still moving to
+//                                   another region; 503 if the move stopped part way: send it
+//                                   again to finish, and nothing is lost. Archiving it is 409 until
+//                                   then
 //   GET    /changes?limit=N         {"list": [ChangeEntry, …]} newest first; N 1 to 500, def. 50 Owner, Admin
 //   GET    /people                  {"list": [{"who", "role", "channels"}, …]}                  Owner, Admin
 //   POST   /people                  {"who", "role", "channels"} → 201 {"who", "role", "channels"}: Owner, Admin
@@ -108,8 +116,8 @@
 //                                   Steward sets the quota
 //
 // A Channel is {"ref", "name", "position", "archived", "region"}: "region" is where its
-// object was made (#414), which never changes; Channels made before #414 have the
-// Account's region then. Names follow the join URL's rule: 1 to 32 of a-z, 0-9 and '-'.
+// object is (#414), which changes only when an Owner or Admin moves it (#415); Channels
+// made before #414 have the Account's region then. Names follow the join URL's rule: 1 to 32 of a-z, 0-9 and '-'.
 // 400 for a bad body, 404 for an unknown ref or Person, 405 for a method a path doesn't have. <who> is the Person's email (or
 // `service:<client id>`), URL-encoded. An Account always has an Owner: making the last
 // Owner anything else, or the last Owner leaving, is 409.
@@ -189,7 +197,7 @@
 // answers 404, as if there were no admin API. (Under `wrangler dev` the request's host is
 // the deployed domain, so the host can't tell this laptop from production.)
 
-import type { Account, AddRefusal, Change, ChannelEntry, Deleting, PersonRefusal, Role } from "./account.ts";
+import type { Account, AddRefusal, Change, ChannelEntry, Deleting, Move, PersonRefusal, Role } from "./account.ts";
 import type { Refused } from "./radios.ts";
 import { CHANNEL_RE } from "./params.ts";
 import { hasTestToken, identify } from "./identity.ts";
@@ -206,12 +214,15 @@ type Register = DurableObjectStub<Account>;
 const json = (body: object | null, status = 200) =>
   new Response(body === null ? null : JSON.stringify(body), { status, headers: body === null ? {} : { "Content-Type": "application/json" } });
 
-const REFUSED: Record<Exclude<Change, object> | PersonRefusal | AddRefusal, [number, string]> = {
+const REFUSED: Record<Exclude<Change, object> | PersonRefusal | AddRefusal | "moving" | "same" | "archived", [number, string]> = {
   taken: [409, "That name is taken in the Account"],
   unknown: [404, "No such Channel"],
   "not archived": [409, "Archive the Channel before deleting it"],
   "bad order": [400, "Give every Channel's ref, each once"],
   deleting: [409, "The Channel is being deleted"],
+  moving: [409, "The Channel is moving to another region: move it there again to finish"],
+  same: [409, "The Channel is in that region already"],
+  archived: [409, "Bring the Channel back before moving it"],
   "no person": [404, "No such Person in the Account"],
   "last owner": [409, "An Account always has an Owner: make someone else an Owner first"],
   "in already": [409, "They're already in the Account"],
@@ -296,6 +307,8 @@ export const ROUTES: readonly Route[] = [
   { method: "PUT", path: /^\/channels\/order$/, roles: ADMINS, run: reorder },
   { method: "PATCH", path: new RegExp(`^/channels/${REF}$`), roles: ADMINS, run: patchChannel },
   { method: "DELETE", path: new RegExp(`^/channels/${REF}$`), roles: ADMINS, run: deleteChannel },
+  // Moving a Channel to another region (#415).
+  { method: "PUT", path: new RegExp(`^/channels/${REF}/region$`), roles: ADMINS, run: moveChannel },
   { method: "GET", path: /^\/changes$/, roles: ADMINS, run: changes },
   { method: "GET", path: /^\/people$/, roles: ADMINS, run: async (c) => json({ list: await c.reg.people() }) },
   { method: "POST", path: /^\/people$/, roles: ADMINS, run: addPerson },
@@ -639,7 +652,7 @@ async function create(c: Ctx): Promise<Response> {
  * Makes a new Channel's object in its region (#336, #414, spec #327 "Regions"): the
  * Account's, or the one chosen for it. The location hint counts only on an object's first
  * get(), so it is got here, at once, and keeps the region, so it exists where the hint put
- * it. Existing Channels never move. If this fails, the Channel is made anyway, and its
+ * it. An existing Channel moves only when moved (#415). If this fails, the Channel is made anyway, and its
  * object where its first join is.
  */
 async function place(c: Ctx, { ref, region }: ChannelEntry): Promise<void> {
@@ -666,7 +679,7 @@ async function patchChannel(c: Ctx, [, ref]: RegExpExecArray): Promise<Response>
   if (b.name !== undefined) return goodName(b.name) ? answer(await c.reg.rename(ref, b.name, c.by)) : json({ error: "Give a name: 1 to 32 of a-z, 0-9 and -" }, 400);
   if (typeof b.archived !== "boolean") return json({ error: "archived is true or false" }, 400);
   const done = await c.reg.setArchived(ref, b.archived, c.by);
-  if (typeof done === "string") return answer(done);
+  if (typeof done === "string") return done === "moving" ? refused(done) : answer(done);
   // The object closes every Member and refuses joins and Transcripts while archived, so
   // a join looked up just before the register changed can't get in after. It applies
   // only the newest change, so two requests that cross leave it as the register is
@@ -682,6 +695,52 @@ async function deleteChannel(c: Ctx, [, ref]: RegExpExecArray): Promise<Response
   // Transcripts first: if that fails, the Channel is still listed and can be deleted again.
   await c.env.CHANNEL.get(c.env.CHANNEL.idFromName(gone.object)).erase();
   return (await c.reg.remove(ref, c.by)) ? json(null, 204) : answer("unknown");
+}
+
+/**
+ * Moves a Channel to another region (#415, spec #327 "Regions"), in the order that lets a
+ * move that stopped part way start again and lose nothing, as a delete keeps to its order:
+ *
+ * 1. The register names the new object (once: a move started again gets the same one).
+ * 2. The new object, got first with the region as its hint so it is made there, takes over
+ *    what the old one keeps: its Transcripts, Private and Account. The Channel stays on the
+ *    air meanwhile, in the old object.
+ * 3. The register switches the Channel's row to the new object, with its `region changed`
+ *    entry: joins and Transcripts go there from now.
+ * 4. The old object closes its Members, who join again at the new one, and hands over what
+ *    it kept since step 2, which the new one adds.
+ * 5. The old object is erased, and the register ends the move.
+ *
+ * Until step 5 the old object holds every Transcript it had, so a failure anywhere leaves
+ * them in one object or both, never neither. Sent again, the move goes on from its step.
+ */
+async function moveChannel(c: Ctx, [, ref]: RegExpExecArray): Promise<Response> {
+  const b = await body(c.request);
+  if (!isRegion(b?.region)) return badRegion();
+  const move = await c.reg.startMove(ref, b.region);
+  if (typeof move === "string") return refused(move);
+  if ("moving" in move) return json({ error: `The Channel is moving to ${move.moving}: move it there again to finish first` }, 409);
+  try {
+    return json(await carryOut(c, ref, move));
+  } catch (e) {
+    console.log(`moving Channel ${ref} to ${move.region} stopped: ${e}`);
+    return json({ error: "The move stopped part way. Move it again to finish: nothing is lost" }, 503);
+  }
+}
+
+/** Steps 2 to 5 of moveChannel, from wherever `move` is. */
+async function carryOut(c: Ctx, ref: string, move: Move): Promise<ChannelEntry> {
+  const old = c.env.CHANNEL.get(c.env.CHANNEL.idFromName(move.from));
+  const made = c.env.CHANNEL.get(c.env.CHANNEL.idFromName(move.to), { locationHint: move.region as DurableObjectLocationHint });
+  if (!move.switched) {
+    await made.takeOver(await old.keptForMove(), move.region);
+    if ((await c.reg.switchMove(ref, c.by)) === "unknown") throw new Error("not moving");
+  }
+  await made.takeOver(await old.moveOut(), move.region);
+  await old.erase();
+  const done = await c.reg.endMove(ref);
+  if (done === "unknown") throw new Error("not moving");
+  return done;
 }
 
 /** <who> from the path, in lower case; null if it isn't good URL-encoding. */
