@@ -556,6 +556,53 @@ jobs:
           echo "--- a fresh start"; grep "CHANNELS" build/app-channels.log
           echo "--- the archive"; grep "CHANNELS" build/app-archive.log
 
+      # A closed Account, live (#450, RFC 0008): the paired app is on #ios-308 by reference. A
+      # Steward suspends the first Account through the local Steward API: the service closes the
+      # app's connection with 1000 `closed`, and the app shows CLOSED with the line. Started again
+      # while suspended, its Channel list answers 423 and it shows CLOSED, never the pairing
+      # screen. Restored, it rejoins #ios-308 by itself, its next check no sooner than the
+      # list's Retry-After (60 s).
+      - name: CLOSED while the Account is suspended, then back on its Channel
+        shell: bash
+        run: |
+          steward() { curl -s -o build/steward.json -w '%{http_code}' -X POST \
+            "$POPSRADIO_LIVE_BASE/admin/beta/accounts/first/$1?token=$POPSRADIO_LIVE_TOKEN"; }
+          # Waits up to $3 s (default 20) for a line in the app's log.
+          seen() { for i in $(seq 1 $((2 * ${3:-20}))); do grep -qF "$2" "$1" && return 0; sleep 0.5; done; echo "Not seen: $2"; cat "$1"; return 1; }
+          line="PopsRadio: CLOSED: This Account isn't open just now. Ask its Owner."
+          # Open again for whatever comes after, whatever happens below (409 if it is already).
+          trap 'echo "Restore on the way out: HTTP $(steward restore)"' EXIT
+
+          # On its Channel, suspended: closed with `closed`, and CLOSED with the line.
+          seen build/app-archive.log "PopsRadio: CHANNELS joined #ios-308 ($REF_SECOND)"
+          status=$(steward suspend); echo "POST /admin/beta/accounts/first/suspend: HTTP $status"; cat build/steward.json; echo
+          [ "$status" = 200 ] || exit 1
+          seen build/app-archive.log "PopsRadio: Screen: CLOSED"
+          seen build/app-archive.log "$line"
+          sleep 1
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-closed-live.png
+
+          # Started again while suspended: the Channel list's 423, and CLOSED with the line.
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+            xcrun simctl launch --stderr="$PWD/build/app-closed.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          seen build/app-closed.log "PopsRadio: Screen: CLOSED"
+          seen build/app-closed.log "$line"
+          sleep 1
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-closed-started.png
+          if grep -q "CHANNELS joined\|^PAIRING waiting" build/app-closed.log; then echo "It joined, or showed the pairing screen, while closed"; cat build/app-closed.log; exit 1; fi
+
+          # Restored: the next list fetch (Retry-After, 60 s) finds it open, and the app rejoins.
+          status=$(steward restore); echo "POST /admin/beta/accounts/first/restore: HTTP $status"; cat build/steward.json; echo
+          [ "$status" = 200 ] || exit 1
+          restored=$(date +%s)
+          seen build/app-closed.log "PopsRadio: CHANNELS joined #ios-308 ($REF_SECOND)" 100
+          echo "Back on #ios-308 $(( $(date +%s) - restored )) s after the restore"
+          sleep 1
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-reopened.png
+          echo "--- on the Channel, suspended"; grep -E "PopsRadio: (Screen|CLOSED|CHANNELS)" build/app-archive.log | tail -6
+          echo "--- started while suspended, then restored"; grep -E "PopsRadio: (Screen|CLOSED|CHANNELS)" build/app-closed.log
+
       - name: wrangler dev log
         if: always()
         run: cat ../service/wrangler-dev.log || true
@@ -579,6 +626,10 @@ jobs:
             ios/build/pops-radio-channel-2.png
             ios/build/app-channels.log
             ios/build/app-archive.log
+            ios/build/pops-radio-closed-live.png
+            ios/build/pops-radio-closed-started.png
+            ios/build/pops-radio-reopened.png
+            ios/build/app-closed.log
             ios/build/xcodebuild-test.log
             ios/build/second-member.log
             ios/build/pops-radio-talking.png

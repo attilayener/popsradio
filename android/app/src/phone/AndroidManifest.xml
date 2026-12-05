@@ -16,6 +16,15 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- The sign-in's redirect back from Access (#435): nz.chrisbarlow.popsradio:/oauth/callback,
+                 the private-use URI the Access app allows exactly (#319). The path is checked in code,
+                 with the sign-in's state, since a filter with no host ignores the path. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="nz.chrisbarlow.popsradio" />
+            </intent-filter>
         </activity>
         <!-- Stays on the Channel with the screen off, with its notification and the headset
              button (#430). Typed for both; it starts as mediaPlayback alone until the
