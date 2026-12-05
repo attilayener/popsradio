@@ -384,6 +384,9 @@ export const CASES = {
   // The Account's region (#344) names nothing: the credential's own Account's. Changing it changes A's only.
   "GET /portal/api/region": { implicit: () => [{ path: "/portal/api/region" }] },
   "PUT /portal/api/region": { implicit: () => [{ path: "/portal/api/region", method: "PUT", body: { region: "weur" } }, { path: "/portal/api/region", method: "PUT", body: { region: "eeur" } }] },
+  // Whether its people can sign in yet (#491) names nothing: A's Persons and Invites only. Its retry is the directory's sync, which no Account owns.
+  "GET /portal/api/sign-in": { implicit: () => [{ path: "/portal/api/sign-in" }] },
+  "POST /portal/api/sign-in/retry": { implicit: () => [{ path: "/portal/api/sign-in/retry", method: "POST" }] },
   // Signing out a Radio (#339): B's Radio is no Radio of anyone's in A. Every role gets as far as that.
   "DELETE /portal/api/me/radios/:ref": { on: "radios", aimed: (t) => [{ path: `/portal/api/me/radios/${t.ref}`, method: "DELETE" }], refused: { ...portalOnly(404), person: 404 } },
   // Adding a Person or making an Invite (#338) with one of B's Channels: no such Channel in A.

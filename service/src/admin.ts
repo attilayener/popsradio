@@ -71,6 +71,12 @@
 //                                   "emailed": made, and emailed through the outbox. 409 if
 //                                   they're in the Account, or have a pending Invite to it
 //   DELETE /invites/<id>             204: revoked. 409 if used, revoked or expired already         Owner, Admin
+//   GET    /sign-in                 {"on", "failed", "waiting": [email, …]}: whether its Persons   Owner, Admin
+//                                   and pending Invites can sign in yet (#491): "waiting" are
+//                                   those the Access group didn't take at its last good sync
+//                                   (#490); "failed" if the last sync failed; "on" false, and
+//                                   nobody waiting, while the sync is off
+//   POST   /sign-in/retry           → the same: after a failed sync, the next try is now          Owner
 //
 // An Invite (#338, spec #327 "Invites") is {"id", "email", "role", "channels", "by",
 // "made", "expires"}: one use, for 7 days. Its link, /portal/?invite=<token>, is in the
@@ -316,6 +322,9 @@ export const ROUTES: readonly Route[] = [
   { method: "GET", path: /^\/invites$/, roles: ADMINS, run: async (c) => json({ list: (await directory(c.env).invitesOf(c.account, now(c.env))).map(shown) }) },
   { method: "POST", path: /^\/invites$/, roles: ADMINS, run: makeInvite },
   { method: "DELETE", path: new RegExp(`^/invites/${REF}$`), roles: ADMINS, run: revokeInvite },
+  // Whether its people can sign in yet (#491), and an Owner's "Try again" after a failed sync.
+  { method: "GET", path: /^\/sign-in$/, roles: ADMINS, run: signIn },
+  { method: "POST", path: /^\/sign-in\/retry$/, roles: OWNERS, run: async (c) => (await directory(c.env).retryAccess(), signIn(c)) },
   { method: "PATCH", path: /^\/people\/([^/]+)$/, roles: OWNERS, run: setRole },
   { method: "DELETE", path: /^\/people\/([^/]+)$/, roles: ANYONE, run: removePerson },
   { method: "GET", path: /^\/me$/, roles: ANYONE, run: async (c) => json(await c.reg.mine(c.by)) },
@@ -845,6 +854,14 @@ function inviteEmail(i: Invite, link: string): Email {
  * sent its email, one `invite sent`. Refused, sending and writing nothing, for someone
  * in the Account already or with a pending Invite to it.
  */
+/** Whether the Account's Persons and pending Invites can sign in yet (#491): service tokens aren't emails, so never wait. */
+async function signIn(c: Ctx): Promise<Response> {
+  const dir = directory(c.env);
+  const [people, invites] = await Promise.all([c.reg.people(), dir.invitesOf(c.account, now(c.env))]);
+  const emails = [...people.map((p) => p.who), ...invites.map((i) => i.email)].filter((e) => e.includes("@") && !e.startsWith("service:"));
+  return json(await dir.signInOf(emails));
+}
+
 async function makeInvite(c: Ctx): Promise<Response> {
   const b = await body(c.request);
   if (!isEmail(b?.email)) return json({ error: "Give email: the Person's email" }, 400);

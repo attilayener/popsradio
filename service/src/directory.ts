@@ -101,6 +101,16 @@ export interface AccessStatus {
   retry: string | null;
 }
 
+/** Whether an Account's people can sign in yet, for its Owners and Admins (#491). */
+export interface SignInStatus {
+  /** False while the sync is off: nothing is known, so nothing is shown. */
+  on: boolean;
+  /** The last sync failed: it is tried again with backoff, or at once by an Owner. */
+  failed: boolean;
+  /** The emails the group didn't take at its last good sync, lower case, sorted. */
+  waiting: string[];
+}
+
 interface AccessRow {
   due: number | null;
   tries: number;
@@ -580,6 +590,26 @@ export class Directory extends DurableObject<Env> {
       last: row.at === null ? null : { at: iso(row.at)!, ok: row.ok === 1, error: row.error },
       retry: iso(row.due),
     };
+  }
+
+  /**
+   * Whether `emails` (an Account's Persons and pending Invites) can sign in yet (#491): those
+   * the group didn't take at its last good sync are `waiting`, in lower case, sorted;
+   * `failed` if the last sync failed. Never Cloudflare's words: those are for Stewards.
+   */
+  async signInOf(emails: string[]): Promise<SignInStatus> {
+    if (accessGroupOf(this.env) === null) return { on: false, failed: false, waiting: [] };
+    const row = this.accessRow();
+    const synced = new Set<string>(row.synced === null ? [] : JSON.parse(row.synced));
+    const waiting = [...new Set(emails.map((e) => e.toLowerCase()))].filter((e) => !synced.has(e)).sort();
+    return { on: true, failed: row.ok === 0, waiting };
+  }
+
+  /** An Owner's "Try again" (#491): after a failed sync, the next try is now, not the backoff's. */
+  async retryAccess(): Promise<void> {
+    if (accessGroupOf(this.env) === null || this.accessRow().ok !== 0) return;
+    this.sql.exec("UPDATE access_sync SET due = ? WHERE one = 1", now(this.env));
+    await this.schedule();
   }
 
   /**
