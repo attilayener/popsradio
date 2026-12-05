@@ -123,6 +123,14 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 }
 .people select:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 .people .actions { display: flex; gap: 8px; }
+/* Whether each person can sign in yet (#491): a dot and words, so it isn't colour alone. */
+.people .sign-in { font-weight: 700; display: flex; align-items: center; gap: 6px; }
+.people .sign-in::before { content: ""; width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.people .sign-in[data-state="ready"] { color: var(--good); }
+.people .sign-in[data-state="ready"]::before { background: var(--good); }
+.people .sign-in[data-state="waiting"] { color: var(--muted); }
+.people .sign-in[data-state="waiting"]::before { border: 1.5px solid var(--muted); }
+#sign-in-trouble p { margin: 0 0 10px; }
 #invite-list li { border-style: dashed; }
 
 dialog { background: var(--panel); color: var(--ink); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 22px; max-width: 28rem; }

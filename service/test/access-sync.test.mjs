@@ -321,3 +321,58 @@ test("Cloudflare's API: one GET and one PUT that rebuilds the whole include list
   assert.ok(said.some((s) => /Authentication error/.test(s)), "the refusal is logged, in Cloudflare's words");
   assert.ok(!everything.includes(TOKEN_VALUE), "no token anywhere");
 });
+
+// Whether each Person and pending Invite of an Account can sign in yet (#491): the Portal's
+// People tab asks GET /portal/api/sign-in, Owners and Admins, and an Owner can make a failed
+// sync try again at once with POST /portal/api/sign-in/retry.
+
+test("sign-in status: off without a group; nobody waits", async () => {
+  const w = world();
+  await w.call("/portal/api/people", { as: "chris@example.com", method: "POST", body: { who: "nan@example.com", role: "none", channels: [] } });
+  assert.deepEqual(await w.call("/portal/api/sign-in", { as: "chris@example.com" }).then(json), { status: 200, on: false, failed: false, waiting: [] });
+});
+
+test("sign-in status: a Person or Invite waits until the group has taken their email; only this Account's are named", async () => {
+  const { settle, api } = syncWorld();
+  await settle(); // the first Account moves in
+  await settle(); // its first sync
+  assert.deepEqual(await api("/sign-in"), { status: 200, on: true, failed: false, waiting: [] });
+  await api("/people", { method: "POST", body: { who: "Nan@Example.com", role: "admin", channels: [] } });
+  await api("/invites", { method: "POST", body: { email: "Bex@Example.com", role: "none", channels: [] } });
+  const before = await api("/sign-in");
+  assert.deepEqual(before, { status: 200, on: true, failed: false, waiting: ["bex@example.com", "nan@example.com"] });
+  // An Admin sees it too; a Person with no role doesn't.
+  assert.equal((await api("/sign-in", { as: "nan@example.com" })).status, 200);
+  await api("/people", { method: "POST", body: { who: "pat@example.com", role: "none", channels: [] } });
+  assert.equal((await api("/sign-in", { as: "pat@example.com" })).status, 403);
+  await settle();
+  assert.deepEqual(await api("/sign-in"), { status: 200, on: true, failed: false, waiting: [] });
+});
+
+test("sign-in status: a failed sync says so, without Cloudflare's words; an Owner's retry tries at once, an Admin's is refused", async (t) => {
+  const error = console.error;
+  console.error = () => {};
+  t.after(() => void (console.error = error));
+  const { w, group, dir, settle, api } = syncWorld();
+  await settle();
+  await settle();
+  await api("/people", { method: "POST", body: { who: "ada@example.com", role: "admin", channels: [] } });
+  await settle(); // Ada is in the group
+  group.up = false;
+  await api("/people", { method: "POST", body: { who: "nan@example.com", role: "none", channels: [] } });
+  await settle();
+  const failed = await api("/sign-in");
+  assert.deepEqual(failed, { status: 200, on: true, failed: true, waiting: ["nan@example.com"] });
+  assert.ok(!JSON.stringify(failed).includes("502"), "Cloudflare's error is for Stewards");
+  const at = () => Date.now() + w.clock.ahead;
+  assert.ok(Date.parse((await dir().accessStatus()).retry) > at() + 30_000, "the alarm's own retry is a while off");
+
+  assert.equal((await api("/sign-in/retry", { as: "ada@example.com", method: "POST" })).status, 403, "only an Owner");
+  group.up = true;
+  const asked = await api("/sign-in/retry", { method: "POST" });
+  assert.deepEqual(asked, { status: 200, on: true, failed: true, waiting: ["nan@example.com"] }, "the status, its try still to come");
+  assert.ok(w.alarms.directory <= at() + 1000, "the alarm is brought forward to now");
+  await dir().alarm();
+  assert.ok(group.held.includes("nan@example.com"));
+  assert.deepEqual(await api("/sign-in"), { status: 200, on: true, failed: false, waiting: [] });
+});
