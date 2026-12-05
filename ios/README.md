@@ -89,11 +89,17 @@ CI's simulator has no microphone, so a debug build launched with `POPSRADIO_TEST
 
 ### Transcripts
 
-Each Turn's words (#304) are `TranscriptsController` in PopsRadioKit. `TalkController.onTurn` hands over this Radio's own Turn as it was sent, Pre-roll included, when it ends; `OwnTurn.wav` makes it a 16 kHz mono 16-bit WAV, cut at 62 s; and `turnEnded(_:)` POSTs it to `/transcribe` once, inside a `beginBackgroundTask` (`App/Sources/BackgroundWork.swift`). It isn't sent while the Channel is Private or the Account's Transcripts are paused, and a refused Turn is never sent again. `TranscriptsService` makes the requests: by Channel name with the token for now, or by reference and signed through `ServiceSigner`, which is the same call with the other initialiser (#308).
+Each Turn's words (#304) are `TranscriptsController` in PopsRadioKit. `TalkController.onTurn` hands over this Radio's own Turn as it was sent, Pre-roll included, when it ends; `OwnTurn.wav` makes it a 16 kHz mono 16-bit WAV, cut at 62 s; and `turnEnded(_:)` POSTs it to `/transcribe` once, inside a `beginBackgroundTask` (`App/Sources/BackgroundWork.swift`). It isn't sent if the Channel was Private at any moment since the press (see Private, below) or while the Account's Transcripts are paused, and a refused Turn is never sent again. `TranscriptsService` makes the requests: by Channel name with the token for now, or by reference and signed through `ServiceSigner`, which is the same call with the other initialiser (#308).
 
 The controller keeps the list newest first. A `transcripts` message on joining replaces it, each `transcript` goes on top, and `loadOlder()` fetches older ones with `GET /transcripts?before=` until it gets an empty list. It also keeps the paused state: `paused` and a 429 `Transcripts paused` set it; `paused` off, every `joined`, and reaching `resumes` by the service's clock clear it. `SaidAt` formats the times ("7:51", "Yesterday 7:51", "Tue 3 Dec 7:51") and the "Transcripts paused until 13:00" line in the phone's time zone, as the R1 and talk.html do.
 
 `LiveTranscriptsTests` sends a tone Turn through a local `wrangler dev` started with `--var "FAKE_TRANSCRIPT:Dinner's at six"`, and checks that both Members get its `transcript`. Set `POPSRADIO_LIVE_TRANSCRIPT` to those words to check the text too. CI does both. CI then checks that the app's own test Turn comes back with those words and shows on screen. It also sets the Account's quota to 0 to screenshot the paused line.
+
+### Private
+
+The Channel's mode (#305) is `ChannelMode` in PopsRadioKit, kept by `TranscriptsController` from `joined` and `private`. `TalkController.onTurnStarted` fires when a press sends `floor`, and from then to the Turn's end any moment of Private marks the Turn, so `turnEnded(_:)` never POSTs it, even if the Channel is back in Transcribe by then. A 409 from `/transcribe` is quiet. On screen, the Private chip sits beside Settings ("Private: off" with an open padlock, or "Private: on" filled with a closed one); a tap sends `{"t":"private","on":…}` and the chip changes when the service's `private` comes back. Each flip shows "Bob turned Private on" or "Bob turned transcripts back on" for 5 s and plays `Chime` (falling for Private, rising for Transcribe) through `Playback.play`.
+
+CI turns Private on as a scripted Member ([`ci/flip-private.mjs`](ci/flip-private.mjs)), checks that the app's next test Turn goes out but isn't POSTed, then has the app tap its own chip (`POPSRADIO_TEST_TAP_PRIVATE`) and screenshots both chip states.
 
 ## What needs a person
 

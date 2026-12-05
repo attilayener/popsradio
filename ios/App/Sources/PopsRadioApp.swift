@@ -39,10 +39,19 @@ struct RadioView: View {
                     Text(radio.channel.isEmpty ? Radio.name : "#\(radio.channel)")
                         .font(.title2.bold())
                     Spacer()
+                    if radio.settings.isComplete {
+                        PrivateChip(on: radio.isPrivate) { radio.togglePrivate() }
+                    }
                     Button { showingSettings = true } label: {
                         Image(systemName: "gearshape").font(.title2)
                     }
                     .accessibilityLabel("Settings")
+                }
+                if let line = radio.privateLine {
+                    Text(line)
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("private-line")
                 }
                 Spacer()
                 Text(headline)
@@ -130,6 +139,32 @@ struct RadioView: View {
         case .closed(.channelGone): return "\(radio.channel) was archived or deleted."
         default: return nil
         }
+    }
+}
+
+/// The Private control (#305, docs/client-behaviour.md "Private"): "Private: off" with an open
+/// padlock, quiet, or "Private: on" with a closed padlock, filled, the same width both ways. The
+/// filled chip is the steady marker while the Channel is Private. One tap flips it, no confirm.
+struct PrivateChip: View {
+    let on: Bool
+    let tap: () -> Void
+
+    var body: some View {
+        Button(action: tap) {
+            HStack(spacing: 6) {
+                Image(systemName: on ? "lock.fill" : "lock.open")
+                    .frame(width: 18)
+                Text(on ? "Private: on" : "Private: off")
+                    .font(.subheadline.weight(on ? .bold : .regular))
+            }
+            .frame(width: 136, height: 32)
+            .foregroundStyle(on ? Color.black : Color.white.opacity(0.85))
+            .background(on ? Color.white : Color.clear, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.white.opacity(on ? 1 : 0.5), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(on ? "Private is on: tap to transcribe" : "Private is off: tap for Private")
+        .accessibilityIdentifier("private-chip")
     }
 }
 

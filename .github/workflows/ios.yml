@@ -280,6 +280,47 @@ jobs:
           xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-paused.png
           grep "^PopsRadio: Transcripts paused until " build/app-turn.log || { echo "The app didn't show Transcripts paused"; exit 1; }
 
+      # Private (#305): the app joins again, then a scripted Member, Bob, turns Private on. The app
+      # shows "Bob turned Private on" and the filled chip, then takes its test Turn, which it
+      # doesn't POST to /transcribe. Then the app taps its own chip (POPSRADIO_TEST_TAP_PRIVATE),
+      # sending `private` off, and shows "Pop turned transcripts back on" and the quiet chip.
+      - name: Private from a scripted Member; the app's Turn isn't sent; the app flips it back
+        shell: bash
+        run: |
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          flip() { BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN node ci/flip-private.mjs "$POPSRADIO_LIVE_CHANNEL" Bob "$1"; }
+          # Transcribe again for the steps after, whatever happens below.
+          trap 'flip off > /dev/null 2>&1 || true' EXIT
+          SIMCTL_CHILD_OS_ACTIVITY_DT_MODE=enable \
+          SIMCTL_CHILD_POPSRADIO_TEST_TURN=3 \
+          SIMCTL_CHILD_POPSRADIO_TEST_TURN_AFTER=10 \
+          SIMCTL_CHILD_POPSRADIO_TEST_TAP_PRIVATE=20 \
+          SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+          SIMCTL_CHILD_POPSRADIO_TOKEN=$POPSRADIO_LIVE_TOKEN \
+          SIMCTL_CHILD_POPSRADIO_CHANNEL=$POPSRADIO_LIVE_CHANNEL \
+          SIMCTL_CHILD_POPSRADIO_NAME=Pop \
+            xcrun simctl launch --stderr="$PWD/build/app-private.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          for i in $(seq 1 30); do grep -q "^PopsRadio: Private: off on joining$" build/app-private.log && break; sleep 0.5; done
+          grep "^PopsRadio: Private: " build/app-private.log || { echo "The app didn't join"; cat build/app-private.log; exit 1; }
+
+          flip on | tee build/flip-private.log
+          for i in $(seq 1 20); do grep -q "^PopsRadio: Bob turned Private on$" build/app-private.log && break; sleep 0.25; done
+          grep "^PopsRadio: Bob turned Private on$" build/app-private.log || { echo "The app didn't show Bob's flip"; exit 1; }
+          sleep 0.5
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-private-on.png
+
+          for i in $(seq 1 40); do grep -q "^PopsRadio: Transcript: not sent for spurt 0" build/app-private.log && break; sleep 0.5; done
+          for i in $(seq 1 40); do grep -q "^PopsRadio: Pop turned transcripts back on$" build/app-private.log && break; sleep 0.5; done
+          sleep 0.5
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-private-off.png
+          echo "--- the app"; grep -E "PopsRadio: (Private|Transcript|Turn sent|.* turned |test)" build/app-private.log || true
+          echo "--- Nana"; grep '"t":"private"' build/second-member.log || true
+          grep -q "PopsRadio: Turn sent: spurt 0" build/app-private.log || { echo "The app's Turn didn't go out"; exit 1; }
+          grep -q "^PopsRadio: Transcript: not sent for spurt 0, the Channel is Private$" build/app-private.log || { echo "No sign the Private Turn was held back"; exit 1; }
+          if grep -q "^PopsRadio: Transcript sent\|^PopsRadio: Transcript: none for" build/app-private.log; then echo "The app POSTed a Private Turn"; exit 1; fi
+          grep -q '"t":"private","on":false,"who":[0-9]*,"name":"Pop"' build/second-member.log || { echo "The app's tap didn't reach Nana"; exit 1; }
+          grep -q "^PopsRadio: Pop turned transcripts back on$" build/app-private.log || { echo "The app didn't show its own flip"; exit 1; }
+
       # The pairing screen (#307): the app again with no hack day settings, so it shows its
       # Pairing code; then an Admin adds it through the admin API, as #206's scripted test
       # does, and it shows it was added. The debug build writes PAIRING lines to stderr.
@@ -337,6 +378,10 @@ jobs:
             ios/build/pops-radio-talking.png
             ios/build/pops-radio-transcripts.png
             ios/build/pops-radio-paused.png
+            ios/build/pops-radio-private-on.png
+            ios/build/pops-radio-private-off.png
+            ios/build/app-private.log
+            ios/build/flip-private.log
             ios/build/recorder.log
             ios/build/app-turn.log
             ios/build/recordings/
