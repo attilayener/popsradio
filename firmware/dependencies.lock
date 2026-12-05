@@ -278,6 +278,16 @@ dependencies:
       registry_url: https://components.espressif.com
       type: service
     version: 1.6.59~1
+  espressif/libsodium:
+    component_hash: d4066b373fc6d4c5196db42aeea7faef4ac7f3080af96c2b74e2476c08b78dc1
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.2'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.0.22~1
   espressif/qoi:
     component_hash: a6ba68ee51fabb676458c70b5203e4322b00eabaceecbc969bde360e41d4e304
     dependencies:
@@ -392,9 +402,10 @@ dependencies:
 direct_dependencies:
 - espressif/esp_lcd_ili9341
 - espressif/esp_websocket_client
+- espressif/libsodium
 - idf
 - lvgl/lvgl
 - waveshare/esp32_s3_touch_amoled_1_75c
-manifest_hash: b8a4955d6dd1e1d04471a44dce8bf810c11447c5202fee4103515414b1b5715b
+manifest_hash: 7c50d7988fb309bfdd6200d731223ac893340a02059980a021705516db9d43d5
 target: esp32s3
 version: 2.0.0

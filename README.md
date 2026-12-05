@@ -121,6 +121,7 @@ It is not an emergency alarm. In an emergency, call 111.
 | [R1 Flashing Runbook](docs/R1%20Flashing%20Runbook.md) | Step by step from stock R1 to rooted LineageOS on a Linux laptop: backup, unlock, flashing, Magisk, the side button as push-to-talk and a home screen. Done on both R1s, with what went wrong and the fixes |
 | [R1 Zello Smoke Test](docs/R1%20Zello%20Smoke%20Test.md) | The hack-day fallback (not our app), and it works: both R1s talk over Wi-Fi through Zello, with the side button as the talk button, about 0.5 s delay |
 | [Overline](docs/protocol.md) | The protocol spec, as an Internet-Draft in kramdown-rfc: the WebSocket messages and the audio frame shared by R1s, ESP32 radios and phones |
+| [Architecture](docs/architecture.md) | How it fits together today, with diagrams: the Radios, the site, the Channel service on Cloudflare, what is kept where, a Turn, and signing in |
 | [Client behaviour](docs/client-behaviour.md) | What every Radio shows and plays: states, sounds, colours, Transcripts and the Private chip. Not part of the wire spec |
 | [Hack Day Action Plan](docs/Hack%20Day%20Action%20Plan.md) | The plan for getting the two R1s talking at the 4 December hack day: what to do beforehand, and how to spend the day |
 | [Changelog](CHANGELOG.md) | What the project could do, and when: one entry for each day something changed |

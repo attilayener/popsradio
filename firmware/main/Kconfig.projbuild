@@ -110,12 +110,22 @@ menu "Pop's Radio"
             wss://host for the deployed Channel service, or ws://<LAN IP>:8787 for wrangler dev.
             No trailing slash.
 
+    config PR_JOIN_BY_NAME
+        bool "Development: join one Channel by name, without pairing"
+        default n
+        help
+            A paired puck gets its name and Channels from the Portal and joins by reference
+            (RFCs 0003 and 0004). This skips pairing and joins the Channel below by name, as
+            unpaired Radios still may during the move. For development only.
+
     config PR_CHANNEL
         string "Channel"
+        depends on PR_JOIN_BY_NAME
         default "test"
 
     config PR_NAME
         string "This Radio's name"
+        depends on PR_JOIN_BY_NAME
         default "Radio" if PR_BOARD_RADIO
         default "Puck"
 
