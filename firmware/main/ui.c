@@ -64,6 +64,7 @@ static const struct {
 static SemaphoreHandle_t s_lock;
 static session_view s_view = {.state = PR_NO_LINK};
 static bool s_wifi_up, s_changed = true;
+static char s_setup_name[33]; /* the access point's name while SET UP WI-FI is up, else empty */
 
 static lv_obj_t *s_word, *s_detail, *s_version, *s_private, *s_spinner, *s_vu, *s_bar[VU_BARS], *s_ctl_button[4];
 static void (*s_on_touch)(bool down);
@@ -78,6 +79,7 @@ static void (*s_on_touch)(bool down);
 #define POWER_POLL_MS 1000
 
 static i2c_master_dev_handle_t s_pmic;
+static lv_obj_t *s_setup, *s_setup_qr, *s_setup_name_label;
 static lv_obj_t *s_curtain; /* over everything while asleep, so the waking touch reaches nothing under it */
 static bool s_plugged = true, s_asleep;
 
@@ -139,15 +141,74 @@ static void animate(lv_timer_t *timer) {
     vu_draw();
 }
 
+/* ---- SET UP WI-FI (#406): over everything but the curtain, and it takes every touch, so nothing
+ * under it talks. The QR code is a Wi-Fi code: a phone's camera joins the open access point with
+ * one tap, and the phone then opens the setup page by itself. */
+#define SETUP_COLOUR 0x1F4E8C
+#define SETUP_QR 176
+
+static void setup_create(lv_obj_t *screen) {
+    s_setup = lv_obj_create(screen);
+    lv_obj_remove_style_all(s_setup);
+    lv_obj_set_floating(s_setup, true);
+    lv_obj_set_size(s_setup, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(s_setup, lv_color_hex(SETUP_COLOUR), 0);
+    lv_obj_set_style_bg_opa(s_setup, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(s_setup, lv_color_white(), 0);
+    lv_obj_set_flex_flow(s_setup, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_setup, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(s_setup, 12, 0);
+    lv_obj_set_scrollable(s_setup, false);
+
+    lv_obj_t *title = lv_label_create(s_setup);
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_letter_space(title, 2, 0);
+    lv_label_set_text_static(title, "SET UP WI-FI");
+    /* White round the code: a camera needs the quiet zone, and the blue is too dark to be one. */
+    s_setup_qr = lv_qrcode_create(s_setup);
+    lv_qrcode_set_size(s_setup_qr, SETUP_QR);
+    lv_qrcode_set_dark_color(s_setup_qr, lv_color_black());
+    lv_qrcode_set_light_color(s_setup_qr, lv_color_white());
+    lv_obj_set_style_border_color(s_setup_qr, lv_color_white(), 0);
+    lv_obj_set_style_border_width(s_setup_qr, 10, 0);
+    s_setup_name_label = lv_label_create(s_setup);
+    lv_obj_set_style_text_font(s_setup_name_label, &lv_font_montserrat_28, 0);
+    lv_obj_t *hint = lv_label_create(s_setup);
+    lv_obj_set_width(hint, 260);
+    lv_obj_set_style_text_font(hint, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_opa(hint, LV_OPA_80, 0);
+    lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text_static(hint, "Join this network\non your phone");
+    lv_obj_set_hidden(s_setup, true);
+}
+
+static void setup_draw(const char *name) {
+    static char shown[sizeof s_setup_name];
+    if (!strcmp(name, shown)) return;
+    strlcpy(shown, name, sizeof shown);
+    lv_obj_set_hidden(s_setup, !name[0]);
+    if (!name[0]) return;
+    char code[64];
+    snprintf(code, sizeof code, "WIFI:T:nopass;S:%s;;", name); /* the name has no backslash, ; , : or quote to escape */
+    lv_qrcode_update(s_setup_qr, code, strlen(code));
+    lv_label_set_text(s_setup_name_label, name);
+    ESP_LOGI(TAG, "screen: SET UP WI-FI %s", name);
+}
+
 static void render(lv_timer_t *timer) {
     static bool was_on, was_held, pressed_off, in_grace;
     static uint32_t dropped_at;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     bool changed = s_changed, wifi_up = s_wifi_up;
     const session_view view = s_view;
+    char setup_name[sizeof s_setup_name];
+    strlcpy(setup_name, s_setup_name, sizeof setup_name);
     s_changed = false;
     xSemaphoreGive(s_lock);
-    light(view.held || view.state > PR_READY);
+    /* SET UP WI-FI stays lit: someone is reading its code. */
+    light(view.held || view.state > PR_READY || setup_name[0]);
+    if (changed) setup_draw(setup_name);
+    if (setup_name[0]) return; /* the screen under it is drawn when it goes, as ui_set_setup marks a change */
 
     /* Off the Channel, as the R1's OnChannel.kt has it: grey CONNECTING; amber NOT CONNECTED only
      * while a press made off the Channel is held; and a drop from being on keeps the screen for
@@ -232,6 +293,13 @@ static void render(lv_timer_t *timer) {
 void ui_show(const session_view *view) {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_view = *view;
+    s_changed = true;
+    xSemaphoreGive(s_lock);
+}
+
+void ui_set_setup(const char *ap_name) {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    strlcpy(s_setup_name, ap_name ? ap_name : "", sizeof s_setup_name);
     s_changed = true;
     xSemaphoreGive(s_lock);
 }
@@ -440,6 +508,7 @@ void ui_start(void (*on_touch)(bool down)) {
     ctl_row(screen, CTL_VOLUME, true);
     ctl_row(screen, CTL_MIC, false);
     spinner_create(screen);
+    setup_create(screen);
     s_curtain = lv_obj_create(screen);
     lv_obj_remove_style_all(s_curtain);
     lv_obj_set_floating(s_curtain, true);

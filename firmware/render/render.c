@@ -12,7 +12,7 @@
 #include "audio.h"
 #include "ui.h"
 
-enum { W = BSP_LCD_H_RES, H = BSP_LCD_V_RES, GAP = 24, COLS = 5, ROWS = 2 };
+enum { W = BSP_LCD_H_RES, H = BSP_LCD_V_RES, GAP = 24, COLS = 4, ROWS = 3 };
 enum { SHEET_W = COLS * (W + GAP) + GAP, SHEET_H = ROWS * (H + GAP) + GAP };
 #define SHEET_GREY 0x16
 
@@ -141,6 +141,11 @@ int main(int argc, char **argv) {
     ui_show(&(session_view){.state = PR_READY});
     shot(PR_NO_LINK, false, "", "connection lost", true, 2400);
     shot(PR_NO_LINK, true, "", "connection lost", true, 100);
+    /* No network: SET UP WI-FI over everything, and a tap on it does not talk (#406). */
+    ui_set_setup("Pop's Radio 3F2A");
+    shot(PR_NO_LINK, false, "", "", false, 100);
+    if (!tap(W / 2, H / 2, false, "SET UP WI-FI")) return 1;
+    ui_set_setup(NULL);
 
     /* The talk button is the glass between the two control bands, rim included; the bands and
      * their buttons are not. */

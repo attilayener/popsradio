@@ -1,8 +1,8 @@
 idf_component_register(
-    SRCS main.c session.c ui.c audio.c ../../core/frame.c ../../core/ptt.c ../../core/preroll.c
+    SRCS main.c session.c ui.c audio.c wifi.c form.c ../../core/frame.c ../../core/ptt.c ../../core/preroll.c
          ../../core/playout.c ../../core/sounds.c
     INCLUDE_DIRS . ../../core
-    REQUIRES esp_wifi esp_event esp_netif nvs_flash json esp_driver_gpio esp_timer esp_ringbuf mbedtls esp_driver_i2c esp_http_client)
+    REQUIRES esp_wifi esp_event esp_netif nvs_flash json esp_driver_gpio esp_timer esp_ringbuf mbedtls esp_driver_i2c esp_http_client esp_http_server)
 
 # pr_version.h is rewritten on every build, so two builds never carry the same PR_VERSION. ESP-IDF's
 # own app version is no use for this: it keeps the commit and the time of the last full rebuild.

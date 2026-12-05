@@ -4,7 +4,7 @@ The firmware for the puck: a Waveshare ESP32-S3-Touch-AMOLED-1.75C, a round 466 
 
 It speaks [Overline](../docs/protocol.md) through the plain C in [`core/`](../core), the same files any other C build of a Radio would use.
 
-![The puck's screens: CONNECTING, READY, the wait for the Floor, TALKING, LISTENING, WAIT, Private, and NOT CONNECTED](render/puck-screens.png)
+![The puck's screens: CONNECTING, READY, the wait for the Floor, TALKING, LISTENING, WAIT, Private, NOT CONNECTED, and SET UP WI-FI](render/puck-screens.png)
 
 *Drawn on a computer by [`render/`](render), from the same code the puck runs. Not a photo.*
 
@@ -17,6 +17,20 @@ It speaks [Overline](../docs/protocol.md) through the plain C in [`core/`](../co
 - **Touching a dark screen only wakes it,** because you can't see what you're pressing. Touch again to talk. BOOT wakes it and talks in one press.
 - **On battery the screen is dimmer** than on USB power.
 
+## Setting up Wi-Fi from a phone
+
+A puck with no Wi-Fi shows **SET UP WI-FI**, with the name of its own network (`Pop's Radio` and four letters and numbers) and a QR code. Nothing needs installing.
+
+1. Point the phone's camera at the QR code and tap to join the network. Or join `Pop's Radio ...` in the phone's Wi-Fi settings: it has no password.
+2. The phone opens the puck's page by itself. If it doesn't, open any web address, such as `http://192.168.4.1`.
+3. Choose the Wi-Fi name, or type it, and its password, then tap Connect. The network must be 2.4 GHz.
+4. The puck shows CONNECTING, then the Channel. It keeps the network once it has joined it, so it joins by itself after a restart.
+
+- **A wrong name or password** brings SET UP WI-FI back after about 30 seconds. Join the puck's network again and try again.
+- **When the saved network goes away,** for example a new router, the puck shows SET UP WI-FI after about 30 seconds off it. While it waits, it tries the old network again every minute, so a router that is slow to come back after a power cut still gets the puck back.
+- **To change networks while the old one still works,** restart the puck: its network is up for the first minute after it starts.
+- **The puck's network is open,** with no password. It is up only while the puck has no Wi-Fi, and for the first minute after it starts, and the setup page is the only thing on it.
+
 ## Build and flash
 
 You need [ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/get-started/) 5.5 or later (we use 5.5.6), and the puck on a USB-C cable.
@@ -25,7 +39,7 @@ You need [ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3
 . ~/esp/esp-idf/export.sh     # wherever ESP-IDF is installed
 cd firmware
 idf.py build                  # the first build fetches the board's components and makes sdkconfig
-python3 set-wifi.py           # asks for the Wi-Fi name and password; the network must be 2.4 GHz
+python3 set-wifi.py           # optional: a Wi-Fi for development, used only when none is saved on the puck
 idf.py menuconfig             # "Pop's Radio": the Channel, this Radio's name, and the token
 ./puck.sh idf.py flash        # or plain `idf.py flash monitor`; Ctrl-] leaves the monitor
 ./puck.sh log 20              # the puck's log for 20 s, without resetting it
@@ -33,6 +47,8 @@ idf.py menuconfig             # "Pop's Radio": the Channel, this Radio's name, a
 
 - **Use `./puck.sh` when more than one shell or agent might reach the puck.** It runs one command on the puck's serial port at a time, and the others wait. Without it, a log read can land in the middle of someone else's flash and leave the puck unbootable ("Factory app partition is not bootable"). Flashing again fixes that.
 
+- **Wi-Fi is set from a phone** (above). `set-wifi.py` is the development fallback: the puck uses its network only when it has none saved, which saves flashing and then setting it up by phone each time. Leave it out to try the phone setup.
+- **An `sdkconfig` made before SET UP WI-FI** needs `CONFIG_LV_USE_QRCODE=y` set by hand, or a fresh one (delete `sdkconfig` and build again).
 - **Everything you set lands in `sdkconfig`,** which git ignores. Nothing secret goes in the repo.
 - **The token** is the shared test token, for now. Ask Chris or Richard for it. `TEMPORARY(hack day):` the Portal's pairing will replace it (#200).
 - **To use your own service,** set "Channel service URL" to `wss://your-host`, or to `ws://<this computer's LAN address>:8787` for `wrangler dev`, as [`service/README.md`](../service/README.md) describes.
@@ -43,7 +59,9 @@ idf.py menuconfig             # "Pop's Radio": the Channel, this Radio's name, a
 
 | File | What it does |
 | --- | --- |
-| `main/main.c` | Wi-Fi, the BOOT button, and starting the rest |
+| `main/main.c` | The BOOT button, and starting the rest |
+| `main/wifi.c` | Wi-Fi: the saved network, and the puck's own network and setup page when there is none |
+| `main/form.c` | Reads the setup page's form |
 | `main/session.c` | The connection to the Channel: joining, the Floor, Frames in and out, and sending each Turn for its Transcript |
 | `main/audio.c` | The microphone and speaker, the playout buffer and the Radio sounds |
 | `main/ui.c` | The screen and touch |
@@ -53,7 +71,7 @@ idf.py menuconfig             # "Pop's Radio": the Channel, this Radio's name, a
 
 ```sh
 make -C core test          # the protocol, turn-taking, playout and sounds
-make -C firmware/render    # writes render/puck-screens.png, and checks which touches reach the talk button
+make -C firmware/render    # checks the setup form, writes render/puck-screens.png, and checks which touches reach the talk button
 make -C firmware/render live   # the screen in a window to press and play with
 ```
 
