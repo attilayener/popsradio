@@ -137,6 +137,47 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(reports, [TurnReport(sender: 4, spurt: 0, frames: 2, gaps: 1, stalls: 0, skipped: 0, underruns: 0)])
     }
 
+    func testACodec1TurnPlaysWithItsMissingFramesConcealed() throws {
+        // As `opus-talker.mjs --drop 10,11` sends it (#303).
+        var reports: [TurnReport] = []
+        playback.onTurnFinished = { reports.append($0) }
+        try playback.start()
+        let packets = Codec1Tests.packets(Codec1Tests.tone(seconds: 0.4), try Codec1Encoder())
+        for (seq, p) in packets.enumerated() where seq != 10 && seq != 11 {
+            playback.heard(Frame(header: FrameHeader(codec: .opus, sender: 4, spurt: 0, seq: UInt16(seq)), payload: p))
+        }
+        XCTAssertEqual(playback.talker, 4)
+        playback.heard(.end(who: 4, reason: .end))
+        let played = output.pull(steps: 30)
+        XCTAssertEqual(reports, [TurnReport(sender: 4, spurt: 0, frames: 20, gaps: 0, stalls: 0, skipped: 0,
+                                            codec: .opus, concealed: 2)])
+        XCTAssertEqual(reports.first?.logLine,
+                       "Turn played: 20 Frames, 0 gaps, 0 stalls, 0 skipped, 0 underruns, codec 1, 2 concealed")
+        let tone = played[(14 * Playback.stepSamples)..<(23 * Playback.stepSamples)]
+        XCTAssertEqual(Codec1Tests.pitch(tone.map { Int16($0 * 32767) }[...]), 440, accuracy: 10, "the tone, decoded")
+    }
+
+    func testAReusedSenderIdsNewTurnPlaysAfterTalking() throws {
+        // A Member leaves and another joins with the same id: its first Turn is spurt 0 again.
+        var reports: [TurnReport] = []
+        playback.onTurnFinished = { reports.append($0) }
+        try playback.start()
+        playback.heard(frame(sender: 3, seq: 0, sample: 1))
+        playback.heard(.end(who: 3, reason: .end))
+        _ = output.pull(steps: 6)
+        playback.heard(.talking(who: 3))
+        playback.heard(frame(sender: 3, seq: 0, sample: 2))
+        XCTAssertEqual(playback.talker, 3)
+        playback.heard(.end(who: 3, reason: .end))
+        _ = output.pull(steps: 6)
+        XCTAssertEqual(reports.map(\.frames), [1, 1])
+    }
+
+    func testACodec0TurnsLineIsTheR1s() {
+        XCTAssertEqual(TurnReport(sender: 1, spurt: 0, frames: 150, gaps: 0, stalls: 0, skipped: 0).logLine,
+                       "Turn played: 150 Frames, 0 gaps, 0 stalls, 0 skipped, 0 underruns")
+    }
+
     func testABusyPlayoutIsAnUnderrunOfSilenceNotAWait() throws {
         var reports: [TurnReport] = []
         playback.onTurnFinished = { reports.append($0) }
@@ -183,9 +224,9 @@ final class PlaybackTests: XCTestCase {
 
     func testAFramePlayoutDropsShowsNoTalker() throws {
         try playback.start()
-        var opus = frame(sender: 3, seq: 0, sample: 1)
-        opus.header.codec = .opus
-        playback.heard(opus)
+        var unknown = frame(sender: 3, seq: 0, sample: 1)
+        unknown.header.codec = Codec(rawValue: 9)
+        playback.heard(unknown)
         XCTAssertNil(playback.talker)
         playback.heard(frame(sender: 3, seq: 0, sample: 1))
         playback.heard(.end(who: 3, reason: .end))

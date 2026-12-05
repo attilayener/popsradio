@@ -16,6 +16,8 @@ public protocol AudioOutput: AnyObject {
 /// buffer is silence and counts as an underrun, and the playout doesn't move on.
 public final class Playback {
     public static let sampleRate = 16_000.0
+    /// Non-blocking tries at the lock before a buffer is given up as an underrun.
+    static let lockTries = 1_000
     /// One 20 ms step of codec 0: 320 samples.
     public static let stepSamples = FrameHeader.pcm16PayloadBytes / 2
 
@@ -23,6 +25,8 @@ public final class Playback {
     private let deliver: (@escaping () -> Void) -> Void
     private let lock = NSLock()
     private let playout = Playout()
+    /// Codec 1 to PCM, on the session's queue: the decoding stays off the audio thread.
+    private let heardFrames: HeardFrames
 
     // The audio thread's, or under the lock.
     private var step = [Float](repeating: 0, count: Playback.stepSamples)
@@ -46,9 +50,11 @@ public final class Playback {
     public var onTurnFinished: ((TurnReport) -> Void)?
 
     /// `deliver` takes the Turn events off the audio thread: `DispatchQueue.main.async` in the app.
-    public init(output: AudioOutput, deliver: @escaping (@escaping () -> Void) -> Void = { $0() }) {
+    public init(output: AudioOutput, deliver: @escaping (@escaping () -> Void) -> Void = { $0() },
+                heardFrames: HeardFrames = HeardFrames()) {
         self.output = output
         self.deliver = deliver
+        self.heardFrames = heardFrames
         playout.onTurnStarted = { [unowned self] sender in
             underrunsAtTurnStart = underrunCount
             deliver { [weak self] in self?.onTurnStarted?(sender) }
@@ -85,6 +91,7 @@ public final class Playback {
 
     /// Forgets any Turn and the Talker: off the Channel.
     public func reset() {
+        heardFrames.reset()
         withLock {
             playout.reset()
             stepUsed = Self.stepSamples
@@ -92,10 +99,13 @@ public final class Playback {
         setTalker(nil)
     }
 
-    /// A heard Frame, as `ChannelSession.onFrame` gives it. Only a Frame the playout keeps
-    /// shows its Talker.
+    /// A heard Frame, as `ChannelSession.onFrame` gives it: codec 0, or codec 1 decoded here
+    /// with concealment for missing Frames. Only a Frame the playout keeps shows its Talker.
     public func heard(_ frame: Frame) {
-        if withLock({ playout.push(frame) }) { setTalker(frame.header.sender) }
+        let audio = heardFrames.decode(frame)
+        guard !audio.isEmpty else { return }
+        let kept = withLock { audio.reduce(false) { playout.push($1) || $0 } }
+        if kept { setTalker(frame.header.sender) }
     }
 
     /// A message from the service, as `ChannelSession.onMessage` gives it. `end` ends its
@@ -105,6 +115,9 @@ public final class Playback {
         switch message {
         case .joined:
             reset()
+        case .talking(let who):
+            heardFrames.talking(sender: who)
+            withLock { playout.talking(sender: who) }
         case .end(let who, _):
             withLock { playout.end(sender: who) }
             if talker == who { setTalker(nil) }
@@ -115,7 +128,11 @@ public final class Playback {
 
     /// Fills `out` from the playout, one 20 ms step at a time. On the audio thread.
     func render(_ out: UnsafeMutableBufferPointer<Float>) {
-        guard lock.try() else {
+        // The session's queue holds the lock for microseconds at a time (a push, `end`), so a
+        // few more tries, still never waiting, catch most of those instead of giving silence.
+        var locked = lock.try()
+        for _ in 0..<Self.lockTries where !locked { locked = lock.try() }
+        guard locked else {
             underrunCount += 1
             for i in out.indices { out[i] = 0 }
             return

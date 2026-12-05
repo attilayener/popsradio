@@ -65,9 +65,10 @@ final class TalkControllerTests: XCTestCase {
         logs = []
     }
 
-    /// A controller on the Channel, as sender 7.
+    /// A controller on the Channel, as sender 7, sending codec 0 so a test can read the samples
+    /// (Codec1TalkTests send codec 1).
     func linked() -> TalkController {
-        let t = TalkController(capture: capture, sink: sink, now: { [unowned self] in now })
+        let t = TalkController(capture: capture, sink: sink, now: { [unowned self] in now }, sendCodec: .pcm16)
         t.onLog = { [unowned self] in logs.append($0) }
         t.linkChanged(up: true)
         return t
@@ -192,7 +193,7 @@ final class TalkControllerTests: XCTestCase {
         XCTAssertFalse(capture.running)
         XCTAssertEqual(sink.wire, ["floor", "frame", "frame", "end"])
         XCTAssertEqual(t.floor.state, .ready)
-        XCTAssertTrue(logs.contains("Turn sent: spurt 0, 2 Frames (0.04 s)"), "\(logs)")
+        XCTAssertTrue(logs.contains("Turn sent: spurt 0, 2 Frames (0.04 s), codec 0"), "\(logs)")
     }
 
     func testEachFloorIsTheNextSpurtAndSeqStartsAgain() {
