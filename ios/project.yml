@@ -36,6 +36,10 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+      configs:
+        # A debug build may join a local `wrangler dev` over ws:// (#299); a release build can't.
+        Debug:
+          INFOPLIST_FILE: App/Info-Debug.plist
 
   PopsRadioTests:
     type: bundle.unit-test

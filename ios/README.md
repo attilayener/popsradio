@@ -43,6 +43,17 @@ CryptoKit's Ed25519 signatures may be randomised, unlike RFC 8032's, so the test
 
 The key itself lives in the Keychain (`App/Sources/KeychainRadioKeyStore.swift`), this device only and readable after first unlock; PopsRadioKit sees it through the `RadioKeyStore` protocol, with `InMemoryRadioKeyStore` for tests.
 
+### Joining a real Channel from `swift test`
+
+`LiveChannelTests` join a running Channel service through `URLSessionWebSocketTask` (#299). They skip unless three variables say where. Against a local `wrangler dev` (see [`service/README.md`](../service/README.md), with `--var ADMIN_PLACEHOLDER:on` and a Channel made through the admin API):
+
+```sh
+POPSRADIO_LIVE_BASE=http://127.0.0.1:8787 POPSRADIO_LIVE_CHANNEL=ios-299 \
+POPSRADIO_LIVE_TOKEN="$(sed -n 's/^TEST_TOKEN=//p' ../../service/.dev.vars)" swift test
+```
+
+CI's macOS job does this, and fails if they skip. They pass on Linux too.
+
 ## The app, on a Mac
 
 ```sh
@@ -51,10 +62,16 @@ cd ios
 xcodegen generate              # makes PopsRadio.xcodeproj, which git ignores
 open PopsRadio.xcodeproj       # or build and test from the command line:
 xcodebuild test -project PopsRadio.xcodeproj -scheme PopsRadio \
-  -destination 'platform=iOS Simulator,name=iPhone 16' CODE_SIGNING_ALLOWED=NO
+  -destination 'platform=iOS Simulator,name=iPhone 16' CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
 ```
 
-Change targets, settings and Info.plist keys in `project.yml`, never in the generated project: it is thrown away on the next `xcodegen generate`.
+Change targets, settings and Info.plist keys in `project.yml`, never in the generated project: it is thrown away on the next `xcodegen generate`. `App/Info-Debug.plist` holds only what build settings can't say, for debug builds: App Transport Security's local-network allowance, for a local `wrangler dev` over `ws://`.
+
+### Settings and the token
+
+On first launch the app opens its settings: your name, the Channel name and the shared test token. The token is typed once and kept in the Keychain; it is never built into the app or committed. A debug build also takes a local Channel service, such as `http://127.0.0.1:8787`; anything but this machine or the live service is ignored, since the token goes wherever it points.
+
+A debug build also reads `POPSRADIO_NAME`, `POPSRADIO_CHANNEL`, `POPSRADIO_TOKEN` and `POPSRADIO_SERVICE` from its environment for that run, without saving them. CI passes them with `SIMCTL_CHILD_` to take the READY screenshot, with [`ci/second-member.mjs`](ci/second-member.mjs) as the second Member.
 
 ## What needs a person
 
