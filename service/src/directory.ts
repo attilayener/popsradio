@@ -283,23 +283,25 @@ export class Directory extends DurableObject<Env> {
     if (!DECIDABLE.includes(a.status)) return "too late";
     this.sql.exec("UPDATE applications SET status = ?, status_at = ? WHERE id = ?", status, now, id);
     this.record(now, by, status, id);
-    this.schedule();
+    await this.schedule();
     return this.application(id)!;
   }
 
   /**
    * The applicant withdraws, by their link's token's SHA-256 (#332), with a `withdrawn`
    * entry by `applicant`. Refused, writing nothing: "unknown" for no such link (or one
-   * erased); "withdrawn" if it is already; "joined" once they've joined.
+   * erased); "withdrawn" if it is already; "joined" once they've joined. A declined one
+   * keeps the day it was declined, so withdrawing it doesn't put off its erasure.
    */
   async withdraw(hash: string, now: number): Promise<"done" | "unknown" | "withdrawn" | "joined"> {
     this.sweep(now);
     const row = this.sql.exec<ApplicationRow>("SELECT * FROM applications WHERE hash = ?", hash).toArray()[0];
     if (!row) return "unknown";
     if (row.status === "withdrawn" || row.status === "joined") return row.status;
-    this.sql.exec("UPDATE applications SET status = 'withdrawn', status_at = ? WHERE id = ?", now, row.id);
+    const since = row.status === "declined" ? row.status_at : now;
+    this.sql.exec("UPDATE applications SET status = 'withdrawn', status_at = ? WHERE id = ?", since, row.id);
     this.record(now, "applicant", "withdrawn", row.id);
-    this.schedule();
+    await this.schedule();
     return "done";
   }
 
@@ -324,15 +326,15 @@ export class Directory extends DurableObject<Env> {
   /** The alarm: erases what is due, then waits for the next one (#332). */
   async alarm(): Promise<void> {
     this.sweep(now(this.env));
-    this.schedule();
+    await this.schedule();
   }
 
   /** Sets the alarm for when the next declined or withdrawn Application is due to be erased, if any is. */
-  private schedule(): void {
+  private async schedule(): Promise<void> {
     const next = this.sql
       .exec<{ at: number | null }>("SELECT MIN(status_at) AS at FROM applications WHERE status IN ('declined', 'withdrawn')")
       .one().at;
-    if (next !== null) void this.ctx.storage.setAlarm(next + ERASE_MS);
+    if (next !== null) await this.ctx.storage.setAlarm(next + ERASE_MS);
   }
 
   /** The Steward record, newest first: `limit` entries. */

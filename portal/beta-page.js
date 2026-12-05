@@ -132,7 +132,7 @@ async function route() {
     open = await api.application(id);
   } catch (e) {
     say(e.message, true);
-    history.replaceState(null, "", location.pathname);
+    history.replaceState(null, "", location.pathname + location.search);
     return route();
   }
   $("note-text").value = "";

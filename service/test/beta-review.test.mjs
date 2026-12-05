@@ -182,6 +182,18 @@ test("with a stand-in clock: declined and withdrawn Applications 90 days old are
   assert.deepEqual(await names(), ["Approved", "New"], "a declined one goes 90 days after it was declined, not after it applied");
 });
 
+test("withdrawing a declined Application doesn't put off its erasure: it goes 90 days after it was declined", async () => {
+  const b = beta();
+  const { Pat } = await applied(b, [{ name: "Pat" }]);
+  const day0 = b.w.clock.ahead;
+  await b.steward(`/applications/${Pat.id}`, { method: "PATCH", body: { status: "declined" } });
+  b.w.clock.ahead = day0 + 60 * DAY;
+  assert.equal((await b.w.call("/beta/withdraw", { method: "POST", body: { token: Pat.withdraw } })).status, 200);
+  assert.equal((await call(b, `/applications/${Pat.id}`)).body.status, "withdrawn");
+  b.w.clock.ahead = day0 + 90 * DAY;
+  assert.deepEqual((await b.steward("/applications")).list, []);
+});
+
 test("the directory's alarm is set for the next erasure, and erases when it rings, with nobody asking", async () => {
   const b = beta();
   const { Pat, Sam } = await applied(b, [{ name: "Pat" }, { name: "Sam" }]);
