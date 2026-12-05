@@ -286,13 +286,14 @@ function watchSignIn() {
   signInLater = null;
   if (!stillSettingUp(signIn)) return;
   const asked = current;
-  signInLater = setTimeout(async () => {
-    const s = await api.signIn().catch(() => null);
-    if (asked !== current) return;
+  const timer = setTimeout(async () => {
+    const s = await api.signIn().catch(() => signIn); // a blip keeps what was known
+    if (asked !== current || signInLater !== timer) return; // another Account, or looked again meanwhile
     signIn = s;
     if (!busy) drawPeople();
     watchSignIn();
   }, 10_000);
+  signInLater = timer;
 }
 
 /** A Person's or an Invite's sign-in, as a line (#491), or nothing while it isn't known. */
@@ -857,6 +858,7 @@ function openAccount() {
   invites = [];
   signIn = null;
   clearTimeout(signInLater);
+  signInLater = null;
   $("invite-made").hidden = true;
   loaded = false;
   radios = [];

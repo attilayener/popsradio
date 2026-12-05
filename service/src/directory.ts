@@ -111,6 +111,9 @@ export interface SignInStatus {
   waiting: string[];
 }
 
+/** Whether `email` (lower case) is one the Access group takes: an email, not a service token (`service:<client id>`). */
+const signsInByEmail = (email: string) => email.includes("@") && !email.startsWith("service:");
+
 interface AccessRow {
   due: number | null;
   tries: number;
@@ -502,7 +505,7 @@ export class Directory extends DurableObject<Env> {
       .exec<{ email: string }>("SELECT DISTINCT email FROM invites WHERE used IS NULL AND revoked IS NULL AND expires > ?", t)
       .toArray()
       .map((r) => r.email);
-    const all = [...persons, ...invited, ...stewardEmails(this.env)].map((e) => e.toLowerCase()).filter((e) => e.includes("@") && !e.startsWith("service:"));
+    const all = [...persons, ...invited, ...stewardEmails(this.env)].map((e) => e.toLowerCase()).filter(signsInByEmail);
     return [...new Set(all)].sort();
   }
 
@@ -596,12 +599,13 @@ export class Directory extends DurableObject<Env> {
    * Whether `emails` (an Account's Persons and pending Invites) can sign in yet (#491): those
    * the group didn't take at its last good sync are `waiting`, in lower case, sorted;
    * `failed` if the last sync failed. Never Cloudflare's words: those are for Stewards.
+   * A service token isn't an email, so never waits.
    */
   async signInOf(emails: string[]): Promise<SignInStatus> {
     if (accessGroupOf(this.env) === null) return { on: false, failed: false, waiting: [] };
     const row = this.accessRow();
     const synced = new Set<string>(row.synced === null ? [] : JSON.parse(row.synced));
-    const waiting = [...new Set(emails.map((e) => e.toLowerCase()))].filter((e) => !synced.has(e)).sort();
+    const waiting = [...new Set(emails.map((e) => e.toLowerCase()))].filter((e) => signsInByEmail(e) && !synced.has(e)).sort();
     return { on: true, failed: row.ok === 0, waiting };
   }
 

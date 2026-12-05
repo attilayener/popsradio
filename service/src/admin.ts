@@ -324,7 +324,7 @@ export const ROUTES: readonly Route[] = [
   { method: "DELETE", path: new RegExp(`^/invites/${REF}$`), roles: ADMINS, run: revokeInvite },
   // Whether its people can sign in yet (#491), and an Owner's "Try again" after a failed sync.
   { method: "GET", path: /^\/sign-in$/, roles: ADMINS, run: signIn },
-  { method: "POST", path: /^\/sign-in\/retry$/, roles: OWNERS, run: async (c) => (await directory(c.env).retryAccess(), signIn(c)) },
+  { method: "POST", path: /^\/sign-in\/retry$/, roles: OWNERS, run: retrySignIn },
   { method: "PATCH", path: /^\/people\/([^/]+)$/, roles: OWNERS, run: setRole },
   { method: "DELETE", path: /^\/people\/([^/]+)$/, roles: ANYONE, run: removePerson },
   { method: "GET", path: /^\/me$/, roles: ANYONE, run: async (c) => json(await c.reg.mine(c.by)) },
@@ -849,19 +849,24 @@ function inviteEmail(i: Invite, link: string): Email {
   ]);
 }
 
+/** Whether the Account's Persons and pending Invites can sign in yet (#491). */
+async function signIn(c: Ctx): Promise<Response> {
+  const dir = directory(c.env);
+  const [people, invites] = await Promise.all([c.reg.people(), dir.invitesOf(c.account, now(c.env))]);
+  return json(await dir.signInOf([...people.map((p) => p.who), ...invites.map((i) => i.email)]));
+}
+
+/** An Owner's "Try again" (#491): after a failed sync, the next try is now. Answers the status, as GET /sign-in. */
+async function retrySignIn(c: Ctx): Promise<Response> {
+  await directory(c.env).retryAccess();
+  return signIn(c);
+}
+
 /**
  * An Owner or Admin makes an Invite (#338): one `invite made` entry, and, if the outbox
  * sent its email, one `invite sent`. Refused, sending and writing nothing, for someone
  * in the Account already or with a pending Invite to it.
  */
-/** Whether the Account's Persons and pending Invites can sign in yet (#491): service tokens aren't emails, so never wait. */
-async function signIn(c: Ctx): Promise<Response> {
-  const dir = directory(c.env);
-  const [people, invites] = await Promise.all([c.reg.people(), dir.invitesOf(c.account, now(c.env))]);
-  const emails = [...people.map((p) => p.who), ...invites.map((i) => i.email)].filter((e) => e.includes("@") && !e.startsWith("service:"));
-  return json(await dir.signInOf(emails));
-}
-
 async function makeInvite(c: Ctx): Promise<Response> {
   const b = await body(c.request);
   if (!isEmail(b?.email)) return json({ error: "Give email: the Person's email" }, 400);
