@@ -13,7 +13,6 @@ import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -28,7 +27,9 @@ import android.view.KeyEvent
  * - its ongoing notification, naming the Channel and the Talker, with Talk (press, then press
  *   again to end) and Leave;
  * - a MediaSession, so a wired or Bluetooth headset's button talks ([HeadsetButton]);
- * - a partial wake lock and the Wi-Fi lock, so pings and heard Turns keep flowing.
+ * - a partial wake lock, so pings and heard Turns keep flowing with the CPU otherwise asleep.
+ *   (Not the R1's low-latency Wi-Fi lock: Android holds that only for an app in front with
+ *   the screen on.)
  *
  * It runs only while the Radio is on a Channel: [PhoneRadio] starts it when it joins and stops
  * it when the person leaves or there's no Channel to be on.
@@ -36,7 +37,6 @@ import android.view.KeyEvent
 class RadioService : Service() {
     private lateinit var radio: PhoneRadio
     private lateinit var cpu: PowerManager.WakeLock
-    private lateinit var wifi: WifiManager.WifiLock
     private lateinit var session: MediaSession
     private var said: RadioNotification? = null
     private var types = 0
@@ -53,22 +53,20 @@ class RadioService : Service() {
         foreground()
         val pm = getSystemService(PowerManager::class.java)
         cpu = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "popsradio:channel").apply { setReferenceCounted(false); acquire() }
-        wifi = getSystemService(WifiManager::class.java)
-            .createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "popsradio:radio")
-            .apply { setReferenceCounted(false); acquire() }
         session = MediaSession(this, "PopsRadio").apply {
             setCallback(object : MediaSession.Callback() {
                 override fun onMediaButtonEvent(i: Intent): Boolean {
                     val e = keyEvent(i) ?: return false
                     when (HeadsetButton.of(e.keyCode, e.action, e.repeatCount)) {
-                        HeadsetButton.Press.TOGGLE -> radio.toggle("Headset button")
+                        HeadsetButton.Press.TOGGLE -> { foreground(); radio.toggle("Headset button") }
                         HeadsetButton.Press.END -> radio.endToggle("Headset button")
-                        null -> return e.keyCode in HEADSET_KEYS // a key's up, or a held key's repeat: ours, but nothing to do
+                        null -> return HeadsetButton.isTalkKey(e.keyCode) // a key's up, or a held key's repeat: ours, but nothing to do
                     }
                     return true
                 }
             })
             // Playing, so Android sends this session the media buttons while nothing else plays.
+            // A music app that starts playing after it takes them back (a person's check, #430).
             setPlaybackState(
                 PlaybackState.Builder()
                     .setActions(PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_STOP)
@@ -83,7 +81,7 @@ class RadioService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            TALK -> radio.toggle("Notification")
+            TALK -> { foreground(); radio.toggle("Notification") }
             LEAVE -> radio.leave()
             MIC -> { foreground(); Log.i(TAG, "Radio service: ${typeNames()}") } // the microphone was allowed: add its type
         }
@@ -96,19 +94,21 @@ class RadioService : Service() {
     override fun onDestroy() {
         radio.unwatch(changed)
         session.release()
-        if (wifi.isHeld) wifi.release()
         if (cpu.isHeld) cpu.release()
         running = false
         Log.i(TAG, "Radio service: off")
         super.onDestroy()
     }
 
-    /** Foreground, typed for what it may do now: the microphone only once it's allowed (Android 14). */
+    /**
+     * Foreground, typed for what it may do now: the microphone only once it's allowed (Android
+     * 14). Checked again at each press, in case it was allowed in Settings since.
+     */
     private fun foreground() {
         val mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val want = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or (if (mic) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
         if (want == types) return
-        val n = notification(RadioNotification.of(radio.channel, radio.shown, radio.talkerName, radio.whosOn.lines().size))
+        val n = notification(radio.notification())
         types = try {
             startForeground(NOTIFICATION, n, want)
             want
@@ -127,7 +127,7 @@ class RadioService : Service() {
 
     /** The Radio changed: say so in the notification, if what it says changed. */
     private fun update() {
-        val now = RadioNotification.of(radio.channel, radio.shown, radio.talkerName, radio.whosOn.lines().size)
+        val now = radio.notification()
         if (now == said) return
         Log.i(TAG, "Notification: ${now.title}, ${now.text} [${now.talk}] [Leave]")
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(now))
@@ -162,10 +162,6 @@ class RadioService : Service() {
         private const val TALK = "nz.chrisbarlow.popsradio.TALK"
         private const val LEAVE = "nz.chrisbarlow.popsradio.LEAVE"
         private const val MIC = "nz.chrisbarlow.popsradio.MIC"
-        private val HEADSET_KEYS = setOf(
-            KeyEvent.KEYCODE_HEADSETHOOK, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-            KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP,
-        )
 
         /** Running now. Main thread. */
         @Volatile var running = false

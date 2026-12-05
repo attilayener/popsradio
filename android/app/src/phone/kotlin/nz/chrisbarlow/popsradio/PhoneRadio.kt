@@ -107,6 +107,9 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     /** The Talker's name, for LISTENING and WAIT. */
     val talkerName get() = talker?.let { known[it] ?: "Someone" }
 
+    /** What the [RadioService]'s notification says now. */
+    fun notification() = RadioNotification.of(channel, shown, talkerName, whosOn.lines().size)
+
     init { applyExtras(null) }
 
     // The screen and the service.
@@ -174,15 +177,22 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         client?.stop()
         client = null
         onChannel.restarted(); whosOn.clear(); you = 0
-        buttonDown = false; waiting = false; toggle.ended()
+        letGo()
         RadioService.stop(app)
         focus.want(false)
+    }
+
+    /** The talk button is up, however it was down, with nothing left of the press. */
+    private fun letGo() {
+        buttonDown = false; waiting = false
+        toggle.ended()
+        main.removeCallbacks(turnLimit)
     }
 
     /** Joins the Channel [to], by its reference, leaving the one it was on. */
     private fun join(to: String) {
         // Moved while the button is down (the Channel list changed): that press ends with the old Channel.
-        if (buttonDown) { buttonDown = false; toggle.ended(); onChannel.released() }
+        if (buttonDown) { letGo(); onChannel.released() }
         client?.stop()
         ref = to
         hidePairing()
@@ -258,11 +268,15 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     /** Off the Channel, onto the pairing screen, asking every 5 s whether an Admin has added this Radio. */
     private fun showPairing() {
         if (client != null) Log.i(TAG, "No Channels: the pairing screen")
+        channels = emptyList(); ref = null
+        // With the screen away, nobody is there to pair it: off, until the screen comes back
+        // and fetches the Channel list. So a pairing never joins a Channel in the background.
+        if (screen == null) { offChannel(); refresh(); return }
         client?.stop(); client = null
         RadioService.stop(app) // nothing to stay on
         main.removeCallbacks(listTick)
-        channels = emptyList(); ref = null
-        buttonDown = false; waiting = false; toggle.ended()
+        letGo()
+        refresh() // and the audio focus goes
         if (!pairing) { pairing = true; screen?.pairing(true) }
         poll()
     }
@@ -334,10 +348,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
 
     fun released() {
         if (!buttonDown) return
-        buttonDown = false
-        waiting = false
-        toggle.ended()
-        main.removeCallbacks(turnLimit)
+        letGo()
         onChannel.released()
         client?.talkUp()
         refresh()
@@ -378,7 +389,6 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     private val turnLimit = Runnable {
         if (toggle.tick(SystemClock.elapsedRealtime()) == TalkToggle.Do.UP) {
             Log.i(TAG, "The Turn reached 60 s: end")
-            toggle.ended()
             released()
         }
     }
@@ -516,7 +526,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
                 // Ducking is the system's to do; a loss means another app is talking over us.
                 quiet = change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
                 Log.i(TAG, "Audio focus: $change${if (quiet) ", heard Turns quiet" else ""}")
-                if (change == AudioManager.AUDIOFOCUS_LOSS) held = false
+                if (change == AudioManager.AUDIOFOCUS_LOSS) held = false // asked for again at the next busy state
             }, main)
             .build()
         private var held = false
@@ -529,7 +539,9 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
             if (on) {
                 val got = audio.requestAudioFocus(request)
                 quiet = got == AudioManager.AUDIOFOCUS_REQUEST_FAILED
-                if (quiet) Log.i(TAG, "Audio focus refused: heard Turns quiet")
+                // Refused, such as during a call: asked for again at the next state, since a
+                // refused request hears nothing when the call ends.
+                if (quiet) { held = false; Log.i(TAG, "Audio focus refused: heard Turns quiet") }
             } else {
                 audio.abandonAudioFocusRequest(request)
                 quiet = false

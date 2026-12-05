@@ -31,7 +31,7 @@ class TalkToggle(private val maxMs: Long = MAX_TURN_MS) {
     fun ended(): Boolean = down.also { down = false }
 
     companion object {
-        /** The longest Turn (docs/protocol.md), as [Playout.MAX_FRAMES] Frames. */
-        const val MAX_TURN_MS = 60_000L
+        /** The longest Turn (docs/protocol.md): [Playout.MAX_FRAMES] Frames of 20 ms. */
+        const val MAX_TURN_MS = Playout.MAX_FRAMES * FrameHeader.FRAME_MS
     }
 }
