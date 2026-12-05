@@ -28,6 +28,9 @@ public final class Playback {
     private var step = [Float](repeating: 0, count: Playback.stepSamples)
     private var stepUsed = Playback.stepSamples
     private var underrunsAtTurnStart = 0
+    /// A sound of the Radio's own, such as the mode chime, mixed over whatever plays.
+    private var sound: [Float] = []
+    private var soundAt = 0
     // Only the audio thread writes it, and only it reads it without the lock (a test's
     // `underruns` read is a snapshot, not synchronised with a render that missed the lock).
     private var underrunCount = 0
@@ -64,10 +67,20 @@ public final class Playback {
         try output.start { [weak self] buffer in self?.render(buffer) }
     }
 
-    /// Stops the output and forgets any Turn.
+    /// Stops the output and forgets any Turn and sound.
     public func stop() {
         output.stop()
         reset()
+        withLock { sound = []; soundAt = 0 }
+    }
+
+    /// Plays a sound of the Radio's own (16 kHz, -1...1) from the next buffer, over any Turn
+    /// playing, in place of any sound still going.
+    public func play(_ samples: [Float]) {
+        withLock {
+            sound = samples
+            soundAt = 0
+        }
     }
 
     /// Forgets any Turn and the Talker: off the Channel.
@@ -113,6 +126,11 @@ public final class Playback {
             if stepUsed == Self.stepSamples { nextStep() }
             let n = min(out.count - i, Self.stepSamples - stepUsed)
             for k in 0..<n { out[i + k] = step[stepUsed + k] }
+            if soundAt < sound.count {
+                let m = min(n, sound.count - soundAt)
+                for k in 0..<m { out[i + k] += sound[soundAt + k] }
+                soundAt += m
+            }
             i += n
             stepUsed += n
         }

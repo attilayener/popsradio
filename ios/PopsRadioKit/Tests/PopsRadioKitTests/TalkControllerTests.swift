@@ -88,6 +88,28 @@ final class TalkControllerTests: XCTestCase {
         XCTAssertEqual(t.screen, .waiting)
     }
 
+    func testEachPressThatAsksForTheFloorStartsATurn() {
+        let t = linked()
+        var started = 0
+        t.onTurnStarted = { started += 1 }
+        t.press()
+        XCTAssertEqual(started, 1, "at the press, before the grant (#305)")
+        t.heard(.granted)
+        t.release()
+        XCTAssertEqual(started, 1)
+        t.press()
+        XCTAssertEqual(started, 2)
+    }
+
+    func testAPressOffTheChannelStartsNoTurn() {
+        let t = TalkController(capture: capture, sink: sink, now: { 0 })
+        var started = 0
+        t.onTurnStarted = { started += 1 }
+        t.press()
+        XCTAssertEqual(sink.messages, [], "no link: no floor")
+        XCTAssertEqual(started, 0)
+    }
+
     func testAudioBeforeTheGrantIsHeldThenSentFromSeqZeroAndGoesOnLive() {
         let t = linked()
         t.press()
