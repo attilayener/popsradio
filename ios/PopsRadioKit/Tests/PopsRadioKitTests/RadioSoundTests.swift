@@ -137,7 +137,8 @@ final class RadioSoundTests: XCTestCase {
         XCTAssertEqual(RadioSound.forFloor(.noLink, underPushToTalk: true), .noLink)
     }
 
-    /// A WAV of the five sounds as Playback mixes them out to the loudspeaker, 300 ms apart, for
+    /// A WAV of the five sounds as Playback mixes them out to the loudspeaker, 300 ms apart, then a
+    /// heard Turn's kerchunk and roger, for
     /// the PR: set POPSRADIO_SOUNDS_WAV to where it goes. Nothing is played aloud.
     func testWritesTheFiveSoundsAsPlayedWhenAsked() throws {
         guard let path = ProcessInfo.processInfo.environment["POPSRADIO_SOUNDS_WAV"] else {
@@ -153,6 +154,15 @@ final class RadioSoundTests: XCTestCase {
             pcm += played.map { Int16(max(-32768, min(32767, ($0 * 32768).rounded()))) }
             XCTAssertEqual(Array(pcm[(pcm.count - played.count)...].prefix(sound.samples.count)), sound.samples, "\(sound)")
         }
+        // Then a heard Turn of 200 ms of silence, so the kerchunk and roger come the way the app
+        // plays them for a Turn: in line with its speech.
+        for seq: UInt16 in 0..<10 {
+            playback.heard(Frame(header: FrameHeader(codec: .pcm16, sender: 3, spurt: 0, seq: seq),
+                                 payload: Data(count: FrameHeader.pcm16PayloadBytes)))
+        }
+        playback.heard(.end(who: 3, reason: .end))
+        let turn = output.pull(steps: 4 + 2 + 10 + 12 + 15)
+        pcm += turn.map { Int16(max(-32768, min(32767, ($0 * 32768).rounded()))) }
         try OwnTurn(who: 0, spurt: 0, samples: pcm).wav.write(to: URL(fileURLWithPath: path))
         print("SOUNDS-WAV \(path): \(pcm.count) samples, \(RadioSound.allCases.map(\.name).joined(separator: ", "))")
     }

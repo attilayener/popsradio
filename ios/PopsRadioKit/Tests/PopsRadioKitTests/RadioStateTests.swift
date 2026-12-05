@@ -91,6 +91,6 @@ final class RadioStateTests: XCTestCase {
     /// the iPhone doesn't dim or lock mid-Turn, and one that had dimmed brightens for it.
     func testTheScreenStaysOnWhileATurnIsOnOrTheButtonIsDown() {
         XCTAssertEqual(Self.every.filter(\.keepsScreenOn),
-                       [.asking, .talking, .listening(talker: "Nana"), .wait, .notConnected])
+                       [.asking, .talking, .listening(talker: "Nana"), .wait])
     }
 }

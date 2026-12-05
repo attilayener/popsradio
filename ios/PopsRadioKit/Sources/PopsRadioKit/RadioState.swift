@@ -52,12 +52,13 @@ public enum RadioState: Equatable, Sendable {
         return nil
     }
 
-    /// A Turn is on or the button is down: the screen doesn't dim or lock, and brightens if it
-    /// had dimmed, as the R1's IdleDim keeps it bright while busy.
+    /// A Turn is on, or the Floor has the button down: the screen doesn't dim or lock, and
+    /// brightens if it had dimmed, as the R1's IdleDim keeps it bright while busy. Not NOT
+    /// CONNECTED, which may be a refusal that lasts until a person acts.
     public var keepsScreenOn: Bool {
         switch self {
-        case .connecting, .ready: return false
-        case .asking, .talking, .listening, .wait, .notConnected: return true
+        case .connecting, .ready, .notConnected: return false
+        case .asking, .talking, .listening, .wait: return true
         }
     }
 }

@@ -411,7 +411,7 @@ jobs:
           xcrun simctl ui "$SIM_UDID" content_size accessibility-extra-extra-extra-large
           shot listening:Nana listening-largest-text
           xcrun simctl ui "$SIM_UDID" content_size large
-          for s in ready asking talking wait not-connected listening; do
+          for s in connecting ready asking talking wait not-connected listening listening-largest-text; do
             [ -s "build/states/$s.png" ] || { echo "No screenshot of $s"; exit 1; }
           done
           grep -q "^PopsRadio: Screen: WAIT (test)$" build/states/wait.log

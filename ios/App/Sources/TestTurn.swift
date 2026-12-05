@@ -39,7 +39,7 @@ final class TestTurn {
         let presses: [(after: Double, hold: Double)] = (env["POPSRADIO_TEST_PRESSES"] ?? "")
             .split(separator: ",").compactMap { pair in
                 let p = pair.split(separator: ":").compactMap { Double($0) }
-                return p.count == 2 ? (p[0], p[1]) : nil
+                return p.count == 2 ? (after: p[0], hold: p[1]) : nil
             }
         let offline = seconds("POPSRADIO_TEST_PRESS_OFFLINE")
         if turn != nil || tap != nil || !presses.isEmpty || offline != nil {
@@ -51,7 +51,7 @@ final class TestTurn {
     }
 
     /// The screen state to show in place of the real one, for a screenshot of each (#302).
-    static func stateFromEnvironment() -> RadioState? {
+    nonisolated static func stateFromEnvironment() -> RadioState? {
         #if DEBUG
         switch ProcessInfo.processInfo.environment["POPSRADIO_TEST_STATE"] {
         case "connecting": return .connecting

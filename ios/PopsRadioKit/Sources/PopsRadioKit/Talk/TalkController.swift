@@ -60,7 +60,7 @@ public final class TalkController {
     /// What the microphone hears after the chirp starts goes out as silence for this long, so
     /// the chirp isn't sent in the Turn: its 60 ms, and the loudspeaker's latency after (the R1
     /// measured 240 ms, #90). To be measured on an iPhone.
-    public static let chirpMuteSamples = 16_000 * 340 / 1000
+    public static let chirpMuteSamples = RadioSound.rate * 340 / 1000
 
     public private(set) var floor = Floor()
 

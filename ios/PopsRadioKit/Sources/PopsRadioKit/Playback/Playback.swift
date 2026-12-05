@@ -43,6 +43,9 @@ public final class Playback {
     private let turnSounds: Bool
     private let kerchunk = RadioSound.kerchunk.floats
     private let roger = RadioSound.roger.floats
+    /// How much of the roger has gone out; all of it, when none is playing. Apart from `sound`,
+    /// so the audio thread never lets go of an array, and a roger never cuts off a busy tone.
+    private var rogerAt = Int.max
     /// How much of the kerchunk has gone out; all of it, when none is playing.
     private var kerchunkAt = Int.max
     /// A Turn's first step, held back while its kerchunk plays.
@@ -85,10 +88,7 @@ public final class Playback {
         playout.onTurnFinished = { [unowned self] report in
             var r = report
             r.underruns = underrunCount - underrunsAtTurnStart
-            if turnSounds {
-                sound = roger
-                soundAt = 0
-            }
+            if turnSounds { rogerAt = 0 }
             deliver { [weak self] in
                 self?.onTurnFinished?(r)
                 if turnSounds { self?.onSound?(.roger) }
@@ -107,7 +107,7 @@ public final class Playback {
     public func stop() {
         output.stop()
         reset()
-        withLock { sound = []; soundAt = 0 }
+        withLock { sound = []; soundAt = 0; rogerAt = Int.max }
     }
 
     /// Plays one of the Radio's sounds from the next buffer, over any Turn playing, in place of
@@ -187,6 +187,11 @@ public final class Playback {
                 let m = min(n, sound.count - soundAt)
                 for k in 0..<m { out[i + k] += sound[soundAt + k] }
                 soundAt += m
+            }
+            if rogerAt < roger.count {
+                let m = min(n, roger.count - rogerAt)
+                for k in 0..<m { out[i + k] += roger[rogerAt + k] }
+                rogerAt += m
             }
             i += n
             stepUsed += n
