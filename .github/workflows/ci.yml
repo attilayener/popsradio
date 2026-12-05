@@ -190,7 +190,8 @@ jobs:
           echo "TEST_TOKEN=$token" > .dev.vars
           echo "POPSRADIO_LIVE_TOKEN=$token" >> "$GITHUB_ENV"
           # No Workers AI under --local: FAKE_TRANSCRIPT is every Turn's words (#104).
-          nohup npx wrangler dev --local --port 8787 --ip 127.0.0.1 --var "FAKE_TRANSCRIPT:Dinner's at six" --var ADMIN_PLACEHOLDER:on > wrangler-dev.log 2>&1 &
+          # ACCESS_CERTS_URL: android/ci/play-access.mjs plays Access, with Managed OAuth, for the sign-in (#435).
+          nohup npx wrangler dev --local --port 8787 --ip 127.0.0.1 --var "FAKE_TRANSCRIPT:Dinner's at six" --var ADMIN_PLACEHOLDER:on --var ACCESS_CERTS_URL:http://127.0.0.1:8798/certs > wrangler-dev.log 2>&1 &
           for i in $(seq 1 90); do
             if [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/)" = "200" ]; then
               echo "wrangler dev is up after ${i} s"; exit 0
@@ -216,6 +217,11 @@ jobs:
       # service.
       # Screenshots of pairing, READY, LISTENING, TALKING, the Transcripts, the notification,
       # large text, CLOSED and its notification, and the Channel list.
+      # Then android/ci/phone-sign-in.sh (#435): Sign in runs Access's Managed OAuth, played by
+      # android/ci/play-access.mjs, in a Chrome Custom Tab (discovery from the 401, a public client,
+      # PKCE S256), and POST /radio/sign-in with the token as Authorization: Bearer. Signed in with
+      # no Channels it asks for some; given one it joins it, talks, and signs out to the pairing
+      # screen with a new key. Screenshots in sign-in/.
       - name: The phone app on a Channel
         uses: reactivecircus/android-emulator-runner@v2
         env:
@@ -230,7 +236,7 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -camera-back none
-          script: bash android/ci/phone-on-channel.sh
+          script: bash android/ci/phone-on-channel.sh && OUT=build/phone/sign-in bash android/ci/phone-sign-in.sh
 
       - name: wrangler dev log
         if: always()

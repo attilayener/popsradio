@@ -104,9 +104,9 @@ object SignIn {
 
     /**
      * A token held for another try (a choose, or another name), in memory only, and for
-     * [HOLD_MS] at most. [server] and [clientId] revoke it; null for a debug build's test token.
+     * [HOLD_MS] at most. [server] and [clientId] revoke it.
      */
-    class Held(private val token: String, val server: ManagedOAuth.Server?, val clientId: String?, private val at: Long) {
+    class Held(private val token: String, val server: ManagedOAuth.Server, val clientId: String, private val at: Long) {
         fun token(now: Long): String? = token.takeIf { now - at in 0..HOLD_MS }
         /** For revoking it, however old. */
         fun spent() = token

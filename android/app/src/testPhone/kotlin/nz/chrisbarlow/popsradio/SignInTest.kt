@@ -113,7 +113,7 @@ class SignInTest {
     // How long a token is held for another try (a choose, or another name).
 
     @Test fun aTokenIsHeldTenMinutesAtMost() {
-        val h = SignIn.Held("oauth:t", null, null, at = 0)
+        val h = SignIn.Held("oauth:t", ManagedOAuth.Server("r", "a", "t", null, null), "c", at = 0)
         assertEquals("oauth:t", h.token(now = 10 * 60_000L))
         assertNull(h.token(now = 10 * 60_000L + 1))
     }
