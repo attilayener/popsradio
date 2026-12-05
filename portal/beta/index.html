@@ -14,8 +14,8 @@
      the rest. It uses /portal/api/beta, which answers 404 to anyone but a Steward.
      ?v=: bump when the CSS or the scripts change (GitHub Pages caches 10 min). -->
 <link rel="stylesheet" href="/site.css">
-<link rel="stylesheet" href="/portal/portal.css?v=332-review">
-<script type="module" src="/portal/beta-page.js?v=332-review"></script>
+<link rel="stylesheet" href="/portal/portal.css?v=333-invite">
+<script type="module" src="/portal/beta-page.js?v=333-invite"></script>
 </head>
 <body>
 <header class="top">
@@ -27,7 +27,7 @@
 
 <main class="wrap portal">
   <h1>Beta</h1>
-  <p class="muted">Applications to the beta, newest first. Open one to read it in full, add notes, and approve or decline it. Only Stewards see this.</p>
+  <p class="muted">Applications to the beta, newest first. Open one to read it in full, add notes, approve or decline it, and invite an approved applicant to start an Account. Only Stewards see this.</p>
 
   <p id="status" class="status" role="status" aria-live="polite" hidden></p>
 
@@ -39,6 +39,19 @@
     <p id="detail-when" class="small muted"></p>
     <dl id="answers" class="answers"></dl>
     <div id="decide" class="row"></div>
+    <!-- Its Invite (#333): invite an approved applicant to start an Account; resend or revoke it. -->
+    <div id="invite-box" class="invite-box" hidden>
+      <h3>Invite</h3>
+      <p id="invite-state" class="small"></p>
+      <div id="invite-actions" class="row"></div>
+      <div id="invite-made" class="note" hidden>
+        <p id="invite-made-text"></p>
+        <div class="row">
+          <input id="invite-link" readonly aria-label="The Invite's link">
+          <button id="copy-link" class="btn small" type="button">Copy link</button>
+        </div>
+      </div>
+    </div>
     <h3>Notes</h3>
     <p class="small muted">Private to Stewards. The applicant never sees them.</p>
     <ol id="notes" class="changes" aria-label="Notes"></ol>

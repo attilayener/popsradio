@@ -13,7 +13,8 @@
 //               one's Pairing code, and the limits on registering (src/radios.ts)
 //   invites     every Invite (#338): its target Account, the email it is for, the role
 //               and Channels (by ref) it gives, who made it, and when it was made,
-//               expires, and was used or revoked
+//               expires, and was used or revoked. An Invite to start a new Account (#333)
+//               has no target Account, and names the Application it came from
 //   applications
 //               every beta Application (#331, spec #327 "Beta Applications"): its id, when
 //               it was made, its status and when that last changed, its country (to filter
@@ -41,7 +42,11 @@
 //
 // Invites are here, not in the Account's register, because a link is opened with no
 // Account in hand, and because an Invite to start a new Account (#333) has no Account
-// yet: such an Invite's `account` is null, and #333 adds what accepting one does. The
+// yet: such an Invite's `account` is null, and it names its Application (#333); #336 adds
+// what accepting one does. A Steward makes one from an approved Application, which is
+// then invited; resending gives it a new link, so the old one dies; revoking it, or the
+// applicant withdrawing, puts an end to it, and a revoked one's Application is approved
+// again. The
 // link's token is kept only as its SHA-256, so the directory can find an Invite from its
 // link but nothing here can rebuild one. An Invite's entries in the record of changes
 // are its Account's (src/account.ts).
@@ -68,6 +73,8 @@ export type InviteState = "pending" | "used" | "revoked" | "expired";
 /** An Invite, as the Portal sees it: never its token. */
 export interface Invite {
   id: string;
+  /** The Application an Invite to start a new Account came from (#333); null for one into an Account. */
+  application: string | null;
   /** The Account it brings someone into; null for an Invite to start a new Account (#333). */
   account: string | null;
   email: string;
@@ -80,11 +87,12 @@ export interface Invite {
 }
 
 /** A new Invite: everything but its times and state, and its token's SHA-256. */
-export type NewInvite = Pick<Invite, "id" | "account" | "email" | "role" | "channels" | "by"> & { hash: string };
+export type NewInvite = Pick<Invite, "id" | "account" | "email" | "role" | "channels" | "by"> & { hash: string; application?: string };
 
 interface InviteRow {
   id: string;
   account: string | null;
+  application: string | null;
   email: string;
   role: string;
   channels: string;
@@ -98,6 +106,7 @@ interface InviteRow {
 
 const inviteOf = (r: InviteRow, now: number): Invite => ({
   id: r.id,
+  application: r.application,
   account: r.account,
   email: r.email,
   role: r.role as Role,
@@ -186,6 +195,10 @@ export class Directory extends DurableObject<Env> {
       used INTEGER,
       used_by TEXT,
       revoked INTEGER)`);
+    // The Application an Invite to start a new Account came from (#333): added to a directory made before it.
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(invites)").toArray().some((c) => c.name === "application")) {
+      this.sql.exec("ALTER TABLE invites ADD COLUMN application TEXT");
+    }
     // The first Account's Owners from the config already added, each once only.
     this.sql.exec("CREATE TABLE IF NOT EXISTS seeded (who TEXT PRIMARY KEY)");
     this.sql.exec(`CREATE TABLE IF NOT EXISTS applications (
@@ -256,8 +269,12 @@ export class Directory extends DurableObject<Env> {
       .map((r) => summaryOf(applicationOf(r)));
   }
 
-  /** An Application in full, with its Steward notes, oldest first (#332); null if there's none, or it was erased by `now`. */
-  async readApplication(id: string, now: number): Promise<(Application & { notes: Note[] }) | null> {
+  /**
+   * An Application in full, with its Steward notes, oldest first (#332), and its Invite
+   * (#333): the one made since it was last approved, or null. Null if there's none, or it
+   * was erased by `now`.
+   */
+  async readApplication(id: string, now: number): Promise<(Application & { notes: Note[]; invite: Invite | null }) | null> {
     this.sweep(now);
     const a = this.application(id);
     if (!a) return null;
@@ -265,7 +282,7 @@ export class Directory extends DurableObject<Env> {
       .exec<{ by: string; at: number; text: string }>("SELECT by, at, text FROM beta_notes WHERE application = ? ORDER BY rowid", id)
       .toArray()
       .map((n) => ({ by: n.by, at: new Date(n.at).toISOString(), text: n.text }));
-    return { ...a, notes };
+    return { ...a, notes, invite: this.applicantInvite(id, now) };
   }
 
   /** A Steward's private note on an Application (#332), with its `noted` entry; "unknown" for none. */
@@ -280,13 +297,15 @@ export class Directory extends DurableObject<Env> {
   /**
    * A Steward approves or declines an Application (#332), with its entry: a new one either
    * way, an approved one declined, a declined one approved. Refused, writing nothing:
-   * "unknown"; "already" if it has that status; "too late" once it's withdrawn, invited or joined.
+   * "unknown"; "already" if it has that status; "invited" while its Invite is out (#333: a
+   * Steward revokes that first, which approves it again); "too late" once it's withdrawn or joined.
    */
-  async decide(id: string, status: "approved" | "declined", by: string, now: number): Promise<Application | "unknown" | "already" | "too late"> {
+  async decide(id: string, status: "approved" | "declined", by: string, now: number): Promise<Application | "unknown" | "already" | "invited" | "too late"> {
     this.sweep(now);
     const a = this.application(id);
     if (!a) return "unknown";
     if (a.status === status) return "already";
+    if (a.status === "invited") return "invited";
     if (!DECIDABLE.includes(a.status)) return "too late";
     this.sql.exec("UPDATE applications SET status = ?, status_at = ? WHERE id = ?", status, now, id);
     this.record(now, by, status, id);
@@ -307,6 +326,8 @@ export class Directory extends DurableObject<Env> {
     if (row.status === "withdrawn" || row.status === "joined") return row.status;
     const since = row.status === "declined" ? row.status_at : now;
     this.sql.exec("UPDATE applications SET status = 'withdrawn', status_at = ? WHERE id = ?", since, row.id);
+    // Withdrawn, its Invite (#333) is no use: it dies with the one entry.
+    this.sql.exec("UPDATE invites SET revoked = ? WHERE application = ? AND used IS NULL AND revoked IS NULL", now, row.id);
     this.record(now, "applicant", "withdrawn", row.id);
     await this.schedule();
     return "done";
@@ -324,6 +345,8 @@ export class Directory extends DurableObject<Env> {
       .toArray();
     for (const { id } of due) {
       this.sql.exec("DELETE FROM beta_notes WHERE application = ?", id);
+      // Its Invites (#333) hold the applicant's email: they go too. Only a revoked one can be left.
+      this.sql.exec("DELETE FROM invites WHERE application = ?", id);
       this.sql.exec("DELETE FROM applications WHERE id = ?", id);
       this.record(now, "service", "erased", id);
     }
@@ -342,6 +365,73 @@ export class Directory extends DurableObject<Env> {
       .exec<{ at: number | null }>("SELECT MIN(status_at) AS at FROM applications WHERE status IN ('declined', 'withdrawn')")
       .one().at;
     if (next !== null) await this.ctx.storage.setAlarm(next + ERASE_MS);
+  }
+
+  /**
+   * A Steward invites an approved Application's applicant to start a new Account (#333):
+   * an Invite for their email, as an Owner, lasting 7 days, whose link's token has SHA-256
+   * `hash`; the Application is invited, with one `invited` entry. Refused, writing nothing:
+   * "unknown"; "not approved" for any other status; "pending" if the email has a pending
+   * Invite to start a new Account already (from another Application of theirs).
+   */
+  async inviteApplicant(id: string, hash: string, inviteId: string, by: string, now: number): Promise<{ application: Application; invite: Invite } | "unknown" | "not approved" | "pending"> {
+    this.sweep(now);
+    const a = this.application(id);
+    if (!a) return "unknown";
+    if (a.status !== "approved") return "not approved";
+    const made = await this.makeInvite({ id: inviteId, hash, account: null, application: id, email: a.email, role: "owner", channels: [], by }, now);
+    if (made === "pending") return "pending";
+    this.sql.exec("UPDATE applications SET status = 'invited', status_at = ? WHERE id = ?", now, id);
+    this.record(now, by, "invited", id);
+    return { application: this.application(id)!, invite: made };
+  }
+
+  /**
+   * A Steward resends an invited Application's Invite (#333): a new link, whose token has
+   * SHA-256 `hash`, from `by`, lasting 7 days from `now`, so the old link dies; one `resent` entry.
+   * One that expired may be resent. Refused, writing nothing: "unknown"; "no invite" if the
+   * Application isn't invited (never, or its Invite was revoked); "used" once it's used;
+   * "pending" if, while it was expired, the same email got another pending Invite to start
+   * an Account, so resending would make two.
+   */
+  async resendInvite(id: string, hash: string, by: string, now: number): Promise<{ application: Application; invite: Invite } | "unknown" | "no invite" | "used" | "pending"> {
+    this.sweep(now);
+    const a = this.application(id);
+    if (!a) return "unknown";
+    const inv = this.applicantInvite(id, now);
+    if (a.status !== "invited" || !inv) return "no invite";
+    if (inv.state === "used") return "used";
+    const other = this.sql
+      .exec("SELECT 1 FROM invites WHERE account IS NULL AND email = ? AND id != ? AND used IS NULL AND revoked IS NULL AND expires > ?", inv.email, inv.id, now)
+      .toArray();
+    if (other.length > 0) return "pending";
+    this.sql.exec("UPDATE invites SET hash = ?, by = ?, made = ?, expires = ? WHERE id = ?", hash, by, now, now + INVITE_MS, inv.id);
+    this.record(now, by, "resent", id);
+    return { application: a, invite: this.invite(inv.id, now)! };
+  }
+
+  /**
+   * A Steward revokes an invited Application's Invite (#333), pending or expired: its link
+   * stops working, and the Application is approved again, with one `revoked` entry. Refused,
+   * writing nothing: "unknown"; "no invite" if it isn't invited; "used" once it's used.
+   */
+  async revokeApplicantInvite(id: string, by: string, now: number): Promise<Application | "unknown" | "no invite" | "used"> {
+    this.sweep(now);
+    const a = this.application(id);
+    if (!a) return "unknown";
+    const inv = this.applicantInvite(id, now);
+    if (a.status !== "invited" || !inv) return "no invite";
+    if (inv.state === "used") return "used";
+    this.sql.exec("UPDATE invites SET revoked = ? WHERE id = ?", now, inv.id);
+    this.sql.exec("UPDATE applications SET status = 'approved', status_at = ? WHERE id = ?", now, id);
+    this.record(now, by, "revoked", id);
+    return this.application(id)!;
+  }
+
+  /** An Application's Invite (#333): the newest not revoked, or null. */
+  private applicantInvite(id: string, now: number): Invite | null {
+    const row = this.sql.exec<InviteRow>("SELECT * FROM invites WHERE application = ? AND revoked IS NULL ORDER BY rowid DESC LIMIT 1", id).toArray()[0];
+    return row ? inviteOf(row, now) : null;
   }
 
   /** The Steward record, newest first: `limit` entries. */
@@ -503,8 +593,8 @@ export class Directory extends DurableObject<Env> {
       .toArray();
     if (open.length > 0) return "pending";
     this.sql.exec(
-      "INSERT INTO invites (id, hash, account, email, role, channels, by, made, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      i.id, i.hash, i.account, email, i.role, JSON.stringify(i.channels), i.by, now, now + INVITE_MS,
+      "INSERT INTO invites (id, hash, account, application, email, role, channels, by, made, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      i.id, i.hash, i.account, i.application ?? null, email, i.role, JSON.stringify(i.channels), i.by, now, now + INVITE_MS,
     );
     return this.invite(i.id, now)!;
   }

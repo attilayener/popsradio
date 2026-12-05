@@ -699,6 +699,18 @@ const approvedApp = await stewardCall(appPath, "PATCH", { status: "approved" }).
 check(approvedApp.status === "approved", "approves it");
 const byStatus = await stewardCall("/applications?status=approved&country=NZ").then((r) => r.json());
 check(byStatus.list?.some((a) => a.id === betaListed?.id) && byStatus.list.every((a) => a.status === "approved" && a.country === "NZ"), "and finds it filtered by status and country");
+// Inviting the applicant (#333): an Invite to start a new Account; resent, revoked, and made again.
+// TEMPORARY(#329): the outbox sends nothing yet, so the link comes back to copy.
+const invited = await stewardCall(`${appPath}/invite`, "POST");
+const invitedBody = await invited.json();
+check(invited.status === 201 && invitedBody.role === "owner" && invitedBody.emailed === false && /\/portal\/\?invite=[\w-]{43}$/.test(invitedBody.link ?? ""), `a Steward invites it: 201, as an Owner, with the link to copy (${invited.status})`);
+check((await stewardCall(appPath).then((r) => r.json())).status === "invited", "and it's invited");
+check((await stewardCall(appPath, "PATCH", { status: "declined" })).status === 409, "an invited one can't be declined: 409");
+const resent = await stewardCall(`${appPath}/invite/resend`, "POST").then((r) => r.json());
+check(resent.id === invitedBody.id && resent.link !== invitedBody.link, "resending gives the same Invite a new link");
+const revokedApp = await stewardCall(`${appPath}/invite`, "DELETE").then((r) => r.json());
+check(revokedApp.status === "approved" && revokedApp.invite === null, "revoking it approves the Application again");
+check((await stewardCall(`${appPath}/invite`, "POST")).status === 201, "and it can be invited afresh");
 const withdrawBeta = (token) => fetch(`${BASE}/beta/withdraw`, { method: "POST", headers: { "Content-Type": "application/json", Origin: BETA_SITE }, body: JSON.stringify({ token }) });
 check((await withdrawBeta("not-the-token")).status === 404, "a wrong withdraw link is 404");
 const withdrawn = await withdrawBeta(appliedBody.withdraw);
@@ -706,7 +718,8 @@ check(withdrawn.status === 200 && withdrawn.headers.get("access-control-allow-or
 check((await withdrawBeta(appliedBody.withdraw)).status === 410, "the same link again is 410, and changes nothing");
 const afterRecord = await fetch(`${BASE}/admin/beta/record?${tokenQuery}&limit=50`).then((r) => r.json());
 const mine = afterRecord.list.filter((e) => e.application === betaListed?.id).map((e) => `${e.by} ${e.action}`).reverse();
-check(mine.join() === "applicant applied,local noted,local approved,applicant withdrawn", `the Steward record has one entry for each (${mine.join()})`);
+check((await stewardCall(`${appPath}/invite/resend`, "POST")).status === 409, "withdrawn, its Invite is revoked: nothing to resend");
+check(mine.join() === "applicant applied,local noted,local approved,local invited,local resent,local revoked,local invited,applicant withdrawn",`the Steward record has one entry for each (${mine.join()})`);
 
 console.log(`\nA Member that goes silent (no pings, no close; dropped after ${STALE_MS / 1000} s)`);
 check(ghostOpened && ghostJoined?.you === 2, "Ghost joins as 2, after Watcher");

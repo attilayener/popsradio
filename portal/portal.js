@@ -11,6 +11,7 @@ const ACCOUNTS = "/portal/api/accounts"; // the Accounts the Person is in, with 
 const PEOPLE = "/portal/api/people"; // the Account's Persons (#337, #338)
 const INVITES = "/portal/api/invites"; // the Account's pending Invites (#338)
 const ACCEPT = "/portal/api/invites/accept"; // accepting an Invite: names no Account (#338)
+const OPEN = "/portal/api/invites/open"; // what an Invite's link is: names no Account (#333)
 /** The header each call names the chosen Account in (#337). */
 export const ACCOUNT_HEADER = "Pops-Account";
 const RADIOS = "/portal/api/radios"; // the Account's Radios (#206)
@@ -38,7 +39,7 @@ export class PortalError extends Error {
 export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account = () => null) {
   async function call(method, path = "", body, base = API) {
     const headers = body === undefined ? {} : { "Content-Type": "application/json" };
-    const named = base === ACCOUNTS || base === ACCEPT ? null : account();
+    const named = base === ACCOUNTS || base === ACCEPT || base === OPEN ? null : account();
     if (named) headers[ACCOUNT_HEADER] = named;
     let res;
     try {
@@ -81,6 +82,7 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account
     invite: (email, role, channels) => call("POST", "", { email, role, channels }, INVITES),
     revoke: (id) => call("DELETE", `/${id}`, undefined, INVITES),
     accept: (token) => call("POST", "", { token }, ACCEPT),
+    openInvite: (token) => call("POST", "", { token }, OPEN),
     radios: async () => (await call("GET", "", undefined, RADIOS)).list,
     peekCode: (code) => call("GET", `/code/${encodeURIComponent(code)}`, undefined, RADIOS),
     addRadio: (code, name, channels) => call("POST", "", { code, name, channels }, RADIOS),
@@ -226,6 +228,26 @@ export function roleSetText(who, role) {
 /** What a Person is told once they've accepted an Invite. */
 export function acceptedText(label, role) {
   return role === "none" ? `You're in ${label} now, with your Channels.` : `You're in ${label} now, as ${role === "owner" ? "an Owner" : "an Admin"}.`;
+}
+
+/**
+ * An Invite to start a new Account (#333), from the beta, as its link's page says it:
+ * who it's for, what comes next, and until when. `notYet` is TEMPORARY(#336): accepting
+ * one isn't built yet. `timeZone` is for the tests; the page uses the browser's.
+ */
+export function newAccountInvite(inv, locale = "en-NZ", timeZone = undefined) {
+  const until = new Date(inv.expires).toLocaleDateString(locale, { day: "numeric", month: "long", timeZone });
+  return {
+    title: "You're invited to the Pop's Radio beta",
+    lead: `This Invite is for ${inv.email}: to start your own Account on Pop's Radio, as its Owner.`,
+    steps: [
+      `Accept the Invite here, signed in as ${inv.email}. That makes your Account.`,
+      "Add a Channel or two: one for each group who talk together.",
+      "Add your Radios, and invite your people.",
+    ],
+    until: `The link works once, until ${until}.`,
+    notYet: "Accepting isn't ready yet: we're finishing it now. Keep the link and open it again soon. If it runs out first, we'll send you a new one.",
+  };
 }
 
 /** What a Person with no role in the Account sees in place of its Channels. */

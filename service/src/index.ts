@@ -80,6 +80,7 @@ export const ROUTES: Route[] = [
   { path: "/portal/api/radios/:ref/person", methods: ["PUT", "DELETE"], handle: portalApi },
   { path: "/portal/api/invites", methods: ["GET", "POST"], handle: portalApi },
   { path: "/portal/api/invites/accept", methods: ["POST"], handle: portalApi },
+  { path: "/portal/api/invites/open", methods: ["POST"], handle: portalApi },
   { path: "/portal/api/invites/:invite", methods: ["DELETE"], handle: portalApi },
   { path: "/portal/api/quota", methods: ["GET"], handle: portalApi },
   // The beta (#331): applying from the site, and the Steward area, which names no Account.
@@ -90,6 +91,8 @@ export const ROUTES: Route[] = [
     { path: `${base}/applications`, methods: ["GET"], handle: stewardApi },
     { path: `${base}/applications/:application`, methods: ["GET", "PATCH"], handle: stewardApi },
     { path: `${base}/applications/:application/notes`, methods: ["POST"], handle: stewardApi },
+    { path: `${base}/applications/:application/invite`, methods: ["POST", "DELETE"], handle: stewardApi },
+    { path: `${base}/applications/:application/invite/resend`, methods: ["POST"], handle: stewardApi },
     { path: `${base}/record`, methods: ["GET"], handle: stewardApi },
     // A Steward sets an Account's daily quota of transcribed minutes (#342).
     { path: `${base}/accounts/:account/quota`, methods: ["PUT"], handle: stewardApi },

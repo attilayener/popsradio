@@ -4,6 +4,7 @@
 // this origin, behind the same Access sign-in as the rest of the Portal. Anyone but a
 // Steward gets 404 there, as if it weren't.
 import { countryName, RADIOS, WIFI } from "../beta/form.js?v=332-review";
+import { expiresText, inviteMadeText } from "./portal.js?v=333-invite";
 
 const API = "/portal/api/beta";
 
@@ -49,6 +50,10 @@ export function betaApi(fetchImpl = globalThis.fetch.bind(globalThis)) {
     application: (id) => call("GET", `/applications/${id}`),
     note: (id, text) => call("POST", `/applications/${id}/notes`, { text }),
     decide: (id, status) => call("PATCH", `/applications/${id}`, { status }),
+    // Inviting the applicant to start an Account (#333): each answers with the Invite and its link, or (revoke) the Application.
+    invite: (id) => call("POST", `/applications/${id}/invite`),
+    resend: (id) => call("POST", `/applications/${id}/invite/resend`),
+    revokeInvite: (id) => call("DELETE", `/applications/${id}/invite`),
   };
 }
 
@@ -152,7 +157,17 @@ export function idFromHash(hash = "") {
 /** An Application's id, short, as the Steward record shows it. */
 export const shortId = (id) => id.slice(0, 8);
 
-const ACTION_WORDS = { applied: "applied", noted: "noted", approved: "approved", declined: "declined", withdrawn: "withdrew", erased: "erased" };
+const ACTION_WORDS = {
+  applied: "applied",
+  noted: "noted",
+  approved: "approved",
+  declined: "declined",
+  withdrawn: "withdrew",
+  erased: "erased",
+  invited: "sent an Invite",
+  resent: "resent the Invite",
+  revoked: "revoked the Invite",
+};
 
 /** An entry in the Steward record as words: who, what, and to which Application. */
 export function recordText(e, names = new Map()) {
@@ -160,4 +175,49 @@ export function recordText(e, names = new Map()) {
   const which = names.get(e.application) ?? `Application ${shortId(e.application)}`;
   if (e.action === "noted") return `${who} added a note: ${which}`;
   return `${who} ${ACTION_WORDS[e.action] ?? e.action}: ${which}`;
+}
+
+// Inviting the applicant (#333): an Invite to start a new Account, as its Owner, from an
+// approved Application; resending it (a new link) and revoking it while it's invited.
+
+/** What a Steward may do about an Application's Invite: invite an approved one; resend or revoke one not used yet. */
+export function inviteActions(a) {
+  if (a.status === "approved") return ["invite"];
+  if (a.status === "invited" && a.invite && a.invite.state !== "used") return ["resend", "revoke"];
+  return [];
+}
+
+const INVITE_ACTION_WORDS = { invite: "Send an Invite", resend: "Resend", revoke: "Revoke…" };
+
+/** An Invite control's button words. */
+export function inviteActionText(action) {
+  return INVITE_ACTION_WORDS[action];
+}
+
+/** Where an Application's Invite is, in a line. */
+export function inviteStateText(inv, now = new Date()) {
+  if (inv.state === "used") return `${inv.email} has used the Invite.`;
+  if (inv.state === "expired") return `The Invite to ${inv.email} has expired. Resend it for a new link that lasts 7 days, or revoke it.`;
+  return `Invited ${inv.email} to start an Account. ${expiresText(inv.expires, now)}.`;
+}
+
+/** Under an invited Application, as it can't be declined. */
+export const INVITED_NOTE = "To decline it, revoke the Invite first.";
+
+/** What a Steward is told once an Invite is sent (or `resent`): emailed, or the link to copy. */
+export function invitedText(inv, resent = false) {
+  if (!resent) return inviteMadeText(inv);
+  return inv.emailed
+    ? `Emailed a new link to ${inv.email}. The old one no longer works. You can copy it too:`
+    : `Email isn't set up yet, so copy this new link and send it to ${inv.email} yourself. The old one no longer works:`;
+}
+
+/** The words of the revoke confirm. */
+export function revokeInviteWarning(a) {
+  return `Revoke ${a.name}'s Invite? Its link stops working, and the Application goes back to Approved.`;
+}
+
+/** What a Steward is told once it's revoked. */
+export function revokedText(a) {
+  return `Revoked ${a.name}'s Invite. The Application is approved again.`;
 }
