@@ -44,13 +44,19 @@ idf.py menuconfig             # "Pop's Radio": the Channel, this Radio's name, a
 One firmware builds for two boards. "Board" in menuconfig's "Pop's Radio" picks one:
 
 - **puck**, the default. Everything above is the puck, and its build is as it was.
-- **radio**, the radio Pop will hold, built from modules ([#452](https://github.com/cgbarlow/popsradio/issues/452)). For now it's a stub with no screen, audio or inputs, and its log says "radio board".
+- **radio**, the radio Pop will hold, built from modules ([#452](https://github.com/cgbarlow/popsradio/issues/452)). So far it has its screen and no audio or inputs, and its log says "radio board".
 
 Build the radio in its own build folder, with `sdkconfig.radio` on top of the defaults. That picks the board and sets the radio's 16 MB of flash, and leaves the puck's `build/` and `sdkconfig` alone:
 
 ```sh
 idf.py -B build-radio -D SDKCONFIG=build-radio/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.radio" build
 ```
+
+![The radio's screens: CONNECTING, READY, the wait for the Floor, TALKING, LISTENING, WAIT, Private, NOT CONNECTED, a drop, CLOSED, one Channel, and the mode row](render/radio-screens.png)
+
+*The radio's 320 × 240 screen, drawn on a computer by [`render/`](render). Not a photo.*
+
+The radio's screen is black and white: the word says what the puck's colours say, and the four states that want noticing (TALKING, LISTENING, WAIT and NOT CONNECTED) turn the band round the word white. Under it is the Channel list with the current Channel highlighted. The mode row shows only when more than one mode is switched on, so with Talk alone there's none. The screen is a 2.4 inch SPI TFT, an ST7789 or an ILI9341, with its backlight dimmed by LEDC: menuconfig's "Pop's Radio" → "Radio screen" picks the chip and its pins. **The pins there are placeholders until the bench radio's pin map is on [#453](https://github.com/cgbarlow/popsradio/issues/453).**
 
 ## Where things are
 
@@ -62,18 +68,20 @@ idf.py -B build-radio -D SDKCONFIG=build-radio/sdkconfig -D SDKCONFIG_DEFAULTS="
 | `main/board.h` | The board layer: what each board gives the rest. Only a board's own folder knows its pins and parts |
 | `main/board/puck/board.c` | The puck's BOOT button and its audio codec |
 | `main/board/puck/ui.c` | The puck's screen and touch |
-| `main/board/radio/board.c` | The radio: a stub for now |
-| `render/` | Draws every screen on a computer, with no puck |
+| `main/board/radio/board.c` | The radio: its screen so far, and stubs for its audio and inputs |
+| `main/board/radio/ui.c` | The radio's screen: the mode row, the state word and the Channel list |
+| `main/board/radio/lcd.c` | The radio's SPI TFT, its backlight, and LVGL's task |
+| `render/` | Draws every screen on a computer, with no puck or radio |
 
 ## Checking a change without a puck
 
 ```sh
 make -C core test          # the protocol, turn-taking, playout and sounds
-make -C firmware/render    # writes render/puck-screens.png, and checks which touches reach the talk button
+make -C firmware/render    # writes render/puck-screens.png and render/radio-screens.png, and checks touches and the backlight
 make -C firmware/render live   # the screen in a window to press and play with
 ```
 
-`render/` builds the real `main/board/puck/ui.c` against LVGL, so the picture is what the puck would draw. It needs `idf.py build` to have run once, to fetch LVGL, and it uses `sips`, so it runs on macOS. When a change alters a screen, run it and put the new picture in the pull request.
+`render/` builds the real `main/board/puck/ui.c` and `main/board/radio/ui.c` against LVGL, so each picture is what the board would draw. It needs `idf.py build` to have run once, to fetch LVGL (or `make LVGL=<a checkout of LVGL 9.6>`). It turns the pictures into PNGs with `sips` on macOS and ImageMagick's `magick` elsewhere. When a change alters a screen, run it and put the new picture in the pull request.
 
 `make live` opens the same `ui.c` in a window, cut to the round glass. It needs SDL2 (`brew install sdl2`). The mouse is the finger, and the window plays the Channel with keys, which it lists when it starts: space is BOOT (hold it), `c` joins or drops the Channel, `t` starts or ends another Member's Turn, `p` is Private, `w` is Wi-Fi, `u` is USB power, and `s` saves the glass to `render/build/live-N.bmp`. `render/build/live "c s"` plays keys a second apart and quits after the last, for a picture without touching anything. The Channel here is a stand-in for `session.c`, enough to reach every screen, and there's no sound.
 

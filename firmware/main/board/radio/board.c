@@ -1,26 +1,38 @@
 /* The radio (spec #452): an ESP32-S3 N16R8 dev board wired by hand to an I2S microphone, a
  * MAX98357A amp, three EC11 knobs, the orange button, the PUSH / OPEN switch and a 2.4 inch TFT.
- * A stub for now: it builds and runs the shared firmware with no screen, no audio and no inputs,
- * so it joins the Channel and hears nothing. Each part's driver is its own ticket. */
+ * The screen is ui.c and lcd.c. The rest is still a stub: no audio and no inputs, so it joins the
+ * Channel and hears nothing. Each part's driver is its own ticket. */
 #include "board.h"
 
 #include "esp_log.h"
+
+#include "ui.h"
 
 const char BOARD_NAME[] = "radio";
 
 static const char *TAG = "board";
 
+/* Only Talk is switched on, so there's no mode row. The firmware joins the one Channel Kconfig
+ * names, until the Channel list by reference comes (#457). */
+static const char *const MODES[] = {"TALK"};
+static const char *const CHANNELS[] = {CONFIG_PR_CHANNEL};
+
 void board_start(board_talk_cb on_talk) {
-    ESP_LOGI(TAG, "radio board: no screen, audio or inputs yet");
+    ESP_LOGI(TAG, "radio board: a screen, but no audio or inputs yet");
+    ui_start();
+    ui_set_modes(MODES, sizeof MODES / sizeof *MODES, 0);
+    ui_set_channels(CHANNELS, sizeof CHANNELS / sizeof *CHANNELS, 0);
 }
 
 void board_show(const session_view *view) {
+    ui_show(view);
 }
 
 void board_buttons_start(void) {
 }
 
 void board_set_wifi(bool up) {
+    ui_set_wifi(up);
 }
 
 bool board_speaker_open(int volume) {
