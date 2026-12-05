@@ -15,6 +15,7 @@ import { radioPair } from "./radio";
 import { radioSignIn, radioSignOut } from "./sign-in";
 import { betaPublic, stewardApi } from "./beta";
 import { addPaused } from "./quota";
+import { closedJoin } from "./closed";
 
 export { Channel } from "./channel";
 export { Account } from "./account";
@@ -160,6 +161,7 @@ async function join(request: Request, env: Env, url: URL): Promise<Response> {
   if (account === null) return new Response("No such Account\n", { status: 404 });
   const reg = registerOf(env, account);
   const found = await reg.resolve(channel);
+  if (found === "closed") return closedJoin(); // the Account is closed (#447), whatever the name
   if (found === "unknown") return new Response("No such Channel\n", { status: 400 });
   if (found === "archived") return new Response("The Channel is archived\n", { status: 400 });
 

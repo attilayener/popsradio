@@ -1,8 +1,8 @@
 // The Steward's Accounts view (#343, spec #327 "Steward area", ADR 0002): each Account's
 // usage counts only, its quota, and suspending and restoring it. Through the real Worker,
 // directory and registers, with real Channel objects (fake-channel.mjs) and a stand-in clock.
-// While an Account is suspended its Radios see every Channel closed (the protocol's
-// `archived` answers), and its Persons are refused in the Portal; restoring undoes it.
+// While an Account is suspended its Radios are told it is closed (#447: 1000 `closed`, and
+// 423 `Account closed`), and its Persons are refused in the Portal; restoring undoes it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { world as pairedWorld, B, FIRST, TOKEN, WS } from "./paired-world.mjs";
@@ -166,26 +166,26 @@ test("suspending an Account closes its Radios' connections and refuses their joi
   const r = await steward(`${at(FIRST)}/suspend`, { method: "POST" });
   assert.equal(r.status, 200);
   assert.equal(r.suspended, true);
-  // Every connection is closed as for an archived Channel (docs/protocol.md): 1000 `archived`.
-  assert.deepEqual(on.closedWith, [1000, "archived"]);
-  assert.deepEqual(byName.closedWith, [1000, "archived"]);
+  // Every connection is closed with 1000 `closed` (docs/protocol.md, "Closed Accounts").
+  assert.deepEqual(on.closedWith, [1000, "closed"]);
+  assert.deepEqual(byName.closedWith, [1000, "closed"]);
   assert.equal(theirs.closedWith, undefined, "B's Radio is still on");
   assert.equal(w.object("shed", B).sockets.length, 1);
 
-  // Joins are refused with the archived answers: by reference 404, by name 400.
+  // Joins are refused 423 `Account closed`, by reference and by name.
   const again = await joinGarden();
-  assert.equal(`${again.status} ${again.text}`, "404 The Channel is archived");
-  assert.equal(await joinByName(), 400);
-  // So are Transcripts, both ways, and a Turn with no Channel, as from a Radio in no Account.
-  assert.equal((await say(5)).status, 400);
+  assert.equal(`${again.status} ${again.text}`, "423 Account closed");
+  assert.equal(await joinByName(), 423);
+  // So are Transcripts, both ways, and a Turn with no Channel (account-closed.test.mjs has every answer).
+  assert.equal((await say(5)).status, 423);
   const bare = await w.call("/transcribe", { method: "POST", rawBody: wav(5), headers: AUDIO, token: TOKEN });
-  assert.equal(bare.status, 404);
+  assert.equal(bare.status, 423);
   assert.equal(row((await steward("/accounts")).list, FIRST).today.turns, 0, "and nothing is counted");
-  assert.equal((await w.call(`/transcripts?channel=kitchen&before=${MAX}`, { token: TOKEN })).status, 400);
-  assert.equal((await gardenRadio.call(`/transcripts?ref=${garden}&before=${MAX}`)).status, 404);
+  assert.equal((await w.call(`/transcripts?channel=kitchen&before=${MAX}`, { token: TOKEN })).status, 423);
+  assert.equal((await gardenRadio.call(`/transcripts?ref=${garden}&before=${MAX}`)).status, 423);
   // A join that the Worker let through just before is refused by the Channel's object itself.
   const late = await kitchen.connect("Late", WS);
-  assert.equal(`${late.status} ${(await late.text()).trim()}`, "400 The Channel is archived");
+  assert.equal(`${late.status} ${(await late.text()).trim()}`, "423 Account closed");
 
   // One `suspended` entry in each record.
   const [mine] = w.register(FIRST).changes(1);

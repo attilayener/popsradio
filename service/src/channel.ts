@@ -33,6 +33,7 @@ import { readHeader } from "./frame";
 import { agree, NO_VERSION } from "./subprotocol";
 import { pausedMessage } from "./quota";
 import { wake } from "./push";
+import { CLOSE_REASON, closedJoin } from "./closed";
 
 const MAX_MEMBERS = 10;
 /** The most Frames of a Turn kept for a late Radio: 60 s of them, the Turn limit. */
@@ -81,7 +82,7 @@ const TRANSCRIPTS_PAGE = 20;
 const CLOSED_KEY = "closed";
 // The register's number for the last archive change applied (#256).
 const CHANGE_KEY = "archive-change";
-// Set while the Channel's Account is suspended (#343): it refuses joins as if archived.
+// Set while the Channel's Account is closed (#343, #345, #447): it refuses joins 423 `Account closed`.
 const SUSPENDED_KEY = "suspended";
 // What a join hears while it is set: the same answers the Worker gives.
 const CLOSED_ANSWER = { archived: "The Channel is archived\n", deleted: "No such Channel\n" };
@@ -166,7 +167,9 @@ export class Channel extends DurableObject<Env> {
     const replay = params.get("replay") === "1"; // the Worker passes it only by reference
     const agreed = agree(request.headers.get("Sec-WebSocket-Protocol"));
     if (!agreed) return new Response(`${NO_VERSION}\n`, { status: 400 });
-    const closed = (await this.ctx.storage.get<"archived" | "deleted">(CLOSED_KEY)) ?? ((await this.ctx.storage.get(SUSPENDED_KEY)) ? "archived" : undefined);
+    // The Account comes before the Channel (docs/protocol.md, "Closed Accounts").
+    if (await this.ctx.storage.get(SUSPENDED_KEY)) return closedJoin();
+    const closed = await this.ctx.storage.get<"archived" | "deleted">(CLOSED_KEY);
     if (closed) return new Response(CLOSED_ANSWER[closed], { status: radio ? 404 : 400 });
     if (account && ref) await this.setHome({ account, ref });
     await this.dropSilent(); // so joined never lists a Member that's gone
@@ -358,14 +361,14 @@ export class Channel extends DurableObject<Env> {
   /**
    * Its Account is closed, or open again: suspended by a Steward (#343) or being deleted by
    * an Owner (#345); the register says which, and tells it `on` only while either holds.
-   * Closed, it closes every Member as an archived Channel does (the protocol has no answer
-   * of its own for a closed Account) and refuses joins until opened. Its archived or
-   * deleted state is its own, and stays.
+   * Closed, it closes every Member with 1000 `closed` and refuses joins 423 `Account closed`
+   * until opened (#447, docs/protocol.md "Closed Accounts"). Its archived or deleted state is
+   * its own, and stays.
    */
   async suspend(on: boolean): Promise<void> {
     if (!on) return void (await this.ctx.storage.delete(SUSPENDED_KEY));
     await this.ctx.storage.put(SUSPENDED_KEY, true);
-    await this.closeSockets("archived");
+    await this.closeSockets(CLOSE_REASON);
   }
 
   /** Closes every Member's connection with status `code` (1000 unless said) and `reason`, and lets each go. */

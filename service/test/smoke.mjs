@@ -60,7 +60,7 @@ function handshakeAt(at, protocol) {
       let body = "";
       res.setEncoding("utf8");
       res.on("data", (d) => (body += d));
-      res.on("end", () => ok({ status: res.statusCode, body }));
+      res.on("end", () => ok({ status: res.statusCode, body, retryAfter: res.headers["retry-after"] }));
     });
     req.on("error", fail);
     req.end();
@@ -842,18 +842,42 @@ const accountsList = await stewardCall("/accounts").then((r) => r.json());
 const firstUsage = accountsList.list?.[0];
 check(accountsList.list?.length === 1 && firstUsage.suspended === false && firstUsage.channels > 0 && typeof firstUsage.today?.turns === "number", "a Steward lists the first Account's usage counts");
 check(!JSON.stringify(accountsList).includes(quiet), "and no Channel's name");
+// A Radio paired on the lounge, to see what a closed Account's paired Radios get (#447).
+const shut = await keyedRadio({ ip: `10.44.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}` });
+const shutWaiting = await shut.pair("R1");
+const shutClaimed = await fetch(`${BASE}/admin/radios?${tokenQuery}`, {
+  method: "POST",
+  body: JSON.stringify({ code: shutWaiting.body?.code, name: `Shut ${RUN}`, channels: [lounge.ref] }),
+  headers: { "Content-Type": "application/json" },
+});
+check(shutClaimed.status === 201, `a second Radio is paired on the lounge (${shutClaimed.status})`);
 const onQuiet = radio(quiet, "Suspended");
 await onQuiet.opened;
 await onQuiet.waitFor((m) => m.t === "joined");
+let quietClose = null;
+onQuiet.ws.addEventListener("close", (e) => (quietClose = `${e.code} ${e.reason}`));
 const suspended = await stewardCall("/accounts/first/suspend", "POST");
 check(suspended.status === 200 && (await suspended.json()).suspended === true, `it suspends the Account: 200 (${suspended.status})`);
 for (let i = 0; i < 50 && onQuiet.ws.readyState < 2; i++) await sleep(100);
 check(onQuiet.ws.readyState >= 2, "its Radio's connection is closed");
+// The Account is closed (#447, RFC 0008): 423 `Account closed`, Retry-After: 60, and no reason or date.
 const refusedJoin = await handshake(quiet, "Late", "overline.v1");
-check(refusedJoin.status === 400 && refusedJoin.body.trim() === "The Channel is archived", `and a join is refused as archived (${refusedJoin.status} ${refusedJoin.body?.trim()})`);
+check(refusedJoin.status === 423 && refusedJoin.body.trim() === "Account closed" && refusedJoin.retryAfter === "60", `a join by name is 423 Account closed, Retry-After ${refusedJoin.retryAfter} (${refusedJoin.status} ${refusedJoin.body?.trim()})`);
+const shutList = await fetch(await shut.signUrl("GET", `${BASE}/radio/channels`));
+const shutListBody = await shutList.text();
+check(shutList.status === 423 && shutListBody === '{"error":"Account closed"}' && shutList.headers.get("Retry-After") === "60", `a paired Radio's list is 423 in place of the list (${shutList.status} ${shutListBody})`);
+const shutJoin = await handshakeAt(await shut.signUrl("GET", `${BASE}/ref/${lounge.ref}/ws`, "", { query: tokenQuery }), "overline.v1");
+check(shutJoin.status === 423 && shutJoin.body.trim() === "Account closed" && shutJoin.retryAfter === "60", `and its join by reference too (${shutJoin.status} ${shutJoin.body?.trim()})`);
+const removedWhileClosed = await myList();
+check(removedWhileClosed.status === 410, `a removed key still gets 410 (${removedWhileClosed.status})`);
+// The close frame came at once, but under wrangler dev the handshake ends only after workerd's 10 s wait.
+await Promise.race([onQuiet.closed, sleep(15000)]);
+check(quietClose === "1000 closed", `the connection's close was 1000 closed (${quietClose})`);
 check((await stewardCall("/accounts/first/suspend", "POST")).status === 409, "suspending it again is 409");
 check((await stewardCall("/accounts/first/restore", "POST")).status === 200, "a Steward restores it");
 check((await handshake(quiet, "Back", "overline.v1")).status === 101, "and a join works again");
+const reopened = await fetch(await shut.signUrl("GET", `${BASE}/radio/channels`));
+check(reopened.status === 200 && (await reopened.json()).list?.[0]?.ref === lounge.ref, `and the paired Radio's list is 200 again (${reopened.status})`);
 const accountRecord = await stewardCall("/record?limit=5").then((r) => r.json());
 check(accountRecord.list?.slice(0, 2).map((e) => e.action).join() === "restored,suspended", "the Steward record has one entry each");
 
@@ -872,7 +896,7 @@ check(started.status === 200 && Date.parse(startedBody.erases) - Date.parse(star
 for (let i = 0; i < 50 && onDoomed.ws.readyState < 2; i++) await sleep(100);
 check(onDoomed.ws.readyState >= 2, "its Radio's connection is closed");
 const doomedJoin = await handshake(quiet, "Late", "overline.v1");
-check(doomedJoin.status === 400 && doomedJoin.body.trim() === "The Channel is archived", `and a join is refused as archived (${doomedJoin.status} ${doomedJoin.body?.trim()})`);
+check(doomedJoin.status === 423 && doomedJoin.body.trim() === "Account closed", `and a join is 423 Account closed, as for a suspension (${doomedJoin.status} ${doomedJoin.body?.trim()})`);
 const blocked = await changes();
 check(blocked.status === 403 && /being deleted/.test((await blocked.json()).error), "and the rest of the Account is closed, saying when it goes");
 const deletingUsage = (await stewardCall("/accounts").then((r) => r.json())).list?.[0];
