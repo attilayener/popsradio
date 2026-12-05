@@ -38,6 +38,12 @@ final class RadioModel: ObservableObject {
     @Published private(set) var transcripts: [TranscriptRow] = []
     /// "Transcripts paused until 13:00" where the newest Transcript sits, or nil.
     @Published private(set) var pausedLine: String?
+    /// The Channel is Private (#305): the chip is filled.
+    @Published private(set) var isPrivate = false
+    /// The chip's words: "Private: on" or "Private: off".
+    @Published private(set) var privateChip = ""
+    /// "Bob turned Private on" for 5 s after a flip, or nil.
+    @Published private(set) var privateLine: String?
 
     let pairing: PairingModel
     /// Debug builds in CI: open the whole Channel list once there are two, for its screenshot.
@@ -122,6 +128,13 @@ final class RadioModel: ObservableObject {
         talkController?.release()
     }
 
+    /// The Private chip was tapped: ask for the other mode, with no confirm. The chip changes
+    /// when the service's `private` comes back.
+    func togglePrivate() {
+        guard let session, session.state == .onChannel else { return }
+        _ = session.send(transcriptsController.mode.tap)
+    }
+
     /// A swipe across the state area: the next Channel (1) or the one before (-1) in the
     /// Portal's order (#294). Not while the button is held.
     func swipe(by: Int) {
@@ -191,6 +204,7 @@ final class RadioModel: ObservableObject {
             transcriptsController.service = TranscriptsService(service: settings.address.base, channel: channel,
                                                                token: token, http: URLSessionServiceHTTP())
         }
+        t.onTurnStarted = { [weak self] in MainActor.assumeIsolated { self?.transcriptsController.turnStarted() } }
         t.onTurn = { [weak self] turn in MainActor.assumeIsolated { _ = self?.transcriptsController.turnEnded(turn) } }
         // The connector, the clocks and the capture all deliver on the main queue.
         t.onChange = { [weak self] in MainActor.assumeIsolated { self?.refresh() } }
@@ -205,9 +219,11 @@ final class RadioModel: ObservableObject {
                 t?.heard(message)
                 self?.playback.heard(message)
                 self?.transcriptsController.heard(message)
+                self?.channelModeHeard(message)
                 if case .joined = message {
                     self?.joined()
-                    self?.testTurn?.begin(press: { self?.press() }, release: { self?.release() })
+                    self?.testTurn?.begin(press: { self?.press() }, release: { self?.release() },
+                                          togglePrivate: { self?.togglePrivate() })
                 }
             }
         }
@@ -228,6 +244,23 @@ final class RadioModel: ObservableObject {
     /// The list has been scrolled to its end: fetch the Transcripts before the oldest.
     func loadOlderTranscripts() {
         transcriptsController.loadOlder()
+    }
+
+    /// On joining, say the mode for the log; on a flip, chime and show who for 5 s.
+    private func channelModeHeard(_ message: ServiceMessage) {
+        switch message {
+        case .joined(let j):
+            AppLog.line("Private: \(j.isPrivate ? "on" : "off") on joining")
+        case .privateMode(let on, _, _):
+            playback.play(Chime.samples(private: on))
+            if let line = transcriptsController.privateLine() { AppLog.line(line) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + ChannelMode.lineSeconds + 0.05) { [weak self] in
+                MainActor.assumeIsolated { self?.refresh() }
+            }
+        default:
+            return
+        }
+        refresh()
     }
 
     private func makeTranscripts() -> TranscriptsController {
@@ -278,6 +311,9 @@ final class RadioModel: ObservableObject {
         let line = transcriptsController.pausedLine()
         if line != pausedLine, let line { AppLog.line(line) }
         pausedLine = line
+        isPrivate = transcriptsController.isPrivate
+        privateChip = transcriptsController.chip
+        privateLine = transcriptsController.privateLine()
     }
 }
 
