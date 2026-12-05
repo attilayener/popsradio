@@ -7,14 +7,17 @@ import Foundation
 ///   top, and `loadOlder()` fetches the ones before the oldest with `GET /transcripts` until an
 ///   empty list says there are no more.
 /// - **The Talker's side:** `turnEnded(_:)` POSTs this Radio's own Turn to `/transcribe`, once,
-///   kept alive in the background. Not while the Channel is Private, nor while the Account's
-///   Transcripts are paused. Whatever the answer, the Turn is never sent again.
+///   kept alive in the background. Not if the Channel was Private at any moment from the press
+///   (`turnStarted()`) to the end (#305), nor while the Account's Transcripts are paused.
+///   Whatever the answer, the Turn is never sent again.
+/// - **Private:** the Channel's mode, the chip's words and the 5 s line after a flip (`mode`).
 /// - **Paused:** one piece of state, paused until `pausedUntil` or not. `paused` and a 429 set
 ///   it, `paused` off and every `joined` clear it, and it clears by itself at `resumes` by the
 ///   service's clock. Turns themselves never wait for it.
 ///
-/// Feed it every message from the service (`ChannelSession.onMessage`) and every Turn
-/// (`TalkController.onTurn`), on the main actor.
+/// Feed it every message from the service (`ChannelSession.onMessage`), every press that asks
+/// for the Floor (`TalkController.onTurnStarted`) and every Turn (`TalkController.onTurn`), on
+/// the main actor.
 @MainActor
 public final class TranscriptsController {
     /// Newest first.
@@ -23,8 +26,12 @@ public final class TranscriptsController {
     public private(set) var hasOlder = true
     /// The Account's Transcripts are paused until then (ms since 1970, the service's clock), or nil.
     public private(set) var pausedUntil: Int64?
-    /// The Channel's mode, from `joined` and `private`.
-    public private(set) var isPrivate = false
+    /// The Channel's mode, from `joined` and `private`, and whether our Turn saw Private.
+    public private(set) var mode = ChannelMode()
+    /// The Channel is Private.
+    public var isPrivate: Bool { mode.isPrivate }
+    /// The Private chip's words: "Private: on" or "Private: off".
+    public var chip: String { mode.chip }
 
     /// Where Turns go and older Transcripts come from: the Channel this Radio is on, by name or
     /// by reference. Nil while it's on none.
@@ -59,7 +66,7 @@ public final class TranscriptsController {
     public func heard(_ message: ServiceMessage) {
         switch message {
         case .joined(let j):
-            isPrivate = j.isPrivate
+            mode.joined(isPrivate: j.isPrivate)
             setPaused(nil)
         case .transcripts(let oldestFirst):
             generation += 1
@@ -71,8 +78,8 @@ public final class TranscriptsController {
             list.insert(t, at: 0)
         case .paused(let resumes):
             setPaused(resumes)
-        case .privateMode(let on, _, _):
-            isPrivate = on
+        case .privateMode(let on, let who, let name):
+            mode.flipped(ChannelMode.Flip(on: on, who: who, name: name), at: now())
         default:
             return
         }
@@ -87,14 +94,21 @@ public final class TranscriptsController {
         onChange?()
     }
 
-    /// This Radio's own Turn has ended: send it for its Transcript, unless the Channel is
-    /// Private or Transcripts are paused. Gives the sending, or nil if it isn't sent.
+    /// This Radio's press asked for the Floor: a Turn of ours has begun.
+    public func turnStarted() {
+        mode.turnStarted()
+    }
+
+    /// This Radio's own Turn has ended: send it for its Transcript, unless the Channel was
+    /// Private at any moment since its press, or Transcripts are paused. Gives the sending, or
+    /// nil if it isn't sent.
     @discardableResult
     public func turnEnded(_ turn: OwnTurn) -> Task<Void, Never>? {
+        let mayTranscribe = mode.turnEnded()
         guard let service else { return nil }
-        // #305 adds the rest of the rule: Private at any moment from the press to the end.
-        if isPrivate {
-            onLog?("Transcript: not sent for spurt \(turn.spurt), the Channel is Private")
+        if !mayTranscribe {
+            let why = isPrivate ? "is Private" : "was Private during it"
+            onLog?("Transcript: not sent for spurt \(turn.spurt), the Channel \(why)")
             return nil
         }
         if isPaused {
@@ -147,6 +161,11 @@ public final class TranscriptsController {
             }
             self.onChange?()
         }
+    }
+
+    /// "Bob turned Private on" for 5 s after a flip, else nil.
+    public func privateLine() -> String? {
+        mode.banner(now: now())
     }
 
     /// True while the Account's Transcripts are paused; past `resumes` it has cleared.
