@@ -215,8 +215,11 @@ static void rec_task(void *arg) {
         int status = sent && esp_http_client_fetch_headers(http) >= 0 ? esp_http_client_get_status_code(http) : -1;
         if (status == 200) {
             ESP_LOGI(TAG, "Transcript of Turn %u: sent %u bytes, answered in %d ms", spurt, (unsigned)total, (int)(now_ms() - began));
+        } else if (status == 409) {
+            /* The service judges Private when the upload arrives, not when the Turn ended. Not a fault: no retry. */
+            ESP_LOGI(TAG, "Transcript of Turn %u not kept: the Channel went Private before it arrived", spurt);
         } else {
-            ESP_LOGW(TAG, "Transcript of Turn %u failed: %s %d (409 Private, 413 too long, 502 transcription failed)", spurt,
+            ESP_LOGW(TAG, "Transcript of Turn %u failed: %s %d (413 too long, 502 transcription failed)", spurt,
                      sent ? "HTTP" : "could not send, status", status);
         }
         esp_http_client_cleanup(http);
