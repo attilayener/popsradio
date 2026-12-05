@@ -148,6 +148,27 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(changes, 2)
     }
 
+    func testAFramePlayoutDropsShowsNoTalker() throws {
+        try playback.start()
+        var opus = frame(sender: 3, seq: 0, sample: 1)
+        opus.header.codec = .opus
+        playback.heard(opus)
+        XCTAssertNil(playback.talker)
+        playback.heard(frame(sender: 3, seq: 0, sample: 1))
+        playback.heard(.end(who: 3, reason: .end))
+        _ = output.pull(steps: 6) // played out
+        playback.heard(frame(sender: 3, seq: 1, sample: 1)) // after its Turn has finished
+        XCTAssertNil(playback.talker)
+    }
+
+    func testComingOnTheChannelAgainForgetsTheTurnAndTheTalker() throws {
+        try playback.start()
+        playback.heard(frame(sender: 3, seq: 0, sample: 1000))
+        playback.heard(.joined(Joined(v: 1, you: 2, members: [], talking: nil, isPrivate: false)))
+        XCTAssertNil(playback.talker)
+        XCTAssertTrue(output.pull(steps: 6).allSatisfy { $0 == 0 }, "the Turn from before the drop played")
+    }
+
     func testANewTalkersFirstFrameShowsThem() {
         playback.heard(frame(sender: 3, seq: 0, sample: 1))
         playback.heard(frame(sender: 5, seq: 0, sample: 1))

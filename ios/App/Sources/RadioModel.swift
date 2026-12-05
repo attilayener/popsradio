@@ -50,7 +50,7 @@ final class RadioModel: ObservableObject {
             // The connector and clock deliver on the main queue.
             s.onChange = { [weak self] in MainActor.assumeIsolated { self?.refresh() } }
             s.onFrame = { [weak self] frame in MainActor.assumeIsolated { self?.playback.heard(frame) } }
-            s.onMessage = { [weak self] message in MainActor.assumeIsolated { self?.heard(message) } }
+            s.onMessage = { [weak self] message in MainActor.assumeIsolated { self?.playback.heard(message) } }
             session = s
         }
         session?.start()
@@ -62,25 +62,19 @@ final class RadioModel: ObservableObject {
         refresh()
     }
 
-    private func heard(_ message: ServiceMessage) {
-        // Coming on the Channel again: a Turn heard before the drop won't get its `end`.
-        if case .joined = message { playback.reset() }
-        playback.heard(message)
-    }
-
     private func makePlayback() -> Playback {
         let p = Playback(output: SpeakerOutput(), deliver: { work in DispatchQueue.main.async(execute: work) })
         p.onChange = { [weak self] in MainActor.assumeIsolated { self?.refresh() } }
-        p.onTurnStarted = { [weak self] sender in
-            MainActor.assumeIsolated { AppLog.line("Turn playing: \(self?.name(of: sender) ?? "Someone")") }
+        p.onTurnStarted = { [weak self] talker in
+            MainActor.assumeIsolated { AppLog.line("Turn playing: \(self?.name(of: talker) ?? "Someone")") }
         }
         p.onTurnFinished = { report in AppLog.line(report.logLine) }
         return p
     }
 
-    /// The last name this Radio saw for `sender`, "Someone" only if it never saw one.
-    private func name(of sender: UInt16) -> String {
-        session?.name(of: sender) ?? "Someone"
+    /// The last name this Radio saw for the Talker with this sender id, "Someone" only if it never saw one.
+    private func name(of talker: UInt16) -> String {
+        session?.name(of: talker) ?? "Someone"
     }
 
     private func refresh() {

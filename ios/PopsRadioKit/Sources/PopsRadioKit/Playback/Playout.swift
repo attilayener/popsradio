@@ -95,7 +95,7 @@ public final class Playout {
     private var lastFinished: (sender: UInt16, spurt: UInt16)?
 
     public private(set) var totals = Totals()
-    /// Called from `step()` when a Turn starts playing, with its sender.
+    /// Called from `step()` when a Turn starts playing, with its Talker's sender id.
     public var onTurnStarted: ((UInt16) -> Void)?
     /// Called from `step()` when an ended Turn has played out. The roger beep goes here.
     public var onTurnFinished: ((TurnReport) -> Void)?
@@ -105,10 +105,11 @@ public final class Playout {
     /// True while a Turn is playing or waiting to play.
     public var busy: Bool { !turns.isEmpty }
 
-    /// Takes one heard Frame, in the order it arrived.
-    public func push(_ frame: Frame) {
+    /// Takes one heard Frame, in the order it arrived. False if it was dropped.
+    @discardableResult
+    public func push(_ frame: Frame) -> Bool {
         let h = frame.header
-        guard h.codec == .pcm16, frame.payload.count == FrameHeader.pcm16PayloadBytes else { return }
+        guard h.codec == .pcm16, frame.payload.count == FrameHeader.pcm16PayloadBytes else { return false }
         let seq = Int(h.seq)
         let turn: Turn
         if let last = turns.last, last.sender == h.sender, last.spurt == h.spurt {
@@ -116,7 +117,7 @@ public final class Playout {
         } else {
             if let f = lastFinished, f.sender == h.sender, f.spurt == h.spurt {
                 totals.dropped += 1 // a Frame of a Turn that has played out
-                return
+                return false
             }
             turns.last?.ended = true // a new Turn means the last one is over, `end` or not
             turn = Turn(sender: h.sender, spurt: h.spurt, seq: seq, at: steps)
@@ -124,10 +125,11 @@ public final class Playout {
         }
         guard seq >= turn.next, turn.frames[seq] == nil, turn.frames.count < Self.maxFrames else {
             totals.dropped += 1
-            return
+            return false
         }
         turn.frames[seq] = frame.payload
         turn.newest = max(turn.newest, seq)
+        return true
     }
 
     /// `end` for `sender`'s Turn: play out what's here, then finish.

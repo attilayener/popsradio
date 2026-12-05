@@ -28,14 +28,16 @@ public final class Playback {
     private var step = [Float](repeating: 0, count: Playback.stepSamples)
     private var stepUsed = Playback.stepSamples
     private var underrunsAtTurnStart = 0
-    private var underrunCount = 0 // only the audio thread writes it
+    // Only the audio thread writes it, and only it reads it without the lock (a test's
+    // `underruns` read is a snapshot, not synchronised with a render that missed the lock).
+    private var underrunCount = 0
 
-    /// The sender whose Turn the screen shows as LISTENING: from the first Frame of their
-    /// Turn until their `end` (docs/client-behaviour.md). On the session's queue.
+    /// The sender id of the Talker the screen shows as LISTENING: from the first Frame of
+    /// their Turn until their `end` (docs/client-behaviour.md). On the session's queue.
     public private(set) var talker: UInt16?
     /// After `talker` changes, on the session's queue.
     public var onChange: (() -> Void)?
-    /// A Turn started playing, with its sender, through `deliver`.
+    /// A Turn started playing, with its Talker's sender id, through `deliver`.
     public var onTurnStarted: ((UInt16) -> Void)?
     /// A Turn played out to its end, through `deliver`. The roger beep goes here.
     public var onTurnFinished: ((TurnReport) -> Void)?
@@ -77,17 +79,25 @@ public final class Playback {
         setTalker(nil)
     }
 
-    /// A heard Frame, as `ChannelSession.onFrame` gives it.
+    /// A heard Frame, as `ChannelSession.onFrame` gives it. Only a Frame the playout keeps
+    /// shows its Talker.
     public func heard(_ frame: Frame) {
-        withLock { playout.push(frame) }
-        if talker != frame.header.sender { setTalker(frame.header.sender) }
+        if withLock({ playout.push(frame) }) { setTalker(frame.header.sender) }
     }
 
-    /// A message from the service, as `ChannelSession.onMessage` gives it. Only `end` matters here.
+    /// A message from the service, as `ChannelSession.onMessage` gives it. `end` ends its
+    /// Talker's Turn; `joined` means the Radio is on the Channel again, and a Turn heard
+    /// before the drop won't get its `end`.
     public func heard(_ message: ServiceMessage) {
-        guard case .end(let who, _) = message else { return }
-        withLock { playout.end(sender: who) }
-        if talker == who { setTalker(nil) }
+        switch message {
+        case .joined:
+            reset()
+        case .end(let who, _):
+            withLock { playout.end(sender: who) }
+            if talker == who { setTalker(nil) }
+        default:
+            break
+        }
     }
 
     /// Fills `out` from the playout, one 20 ms step at a time. On the audio thread.
