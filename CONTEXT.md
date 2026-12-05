@@ -13,7 +13,7 @@ The Rabbit R1 hardware, flashed with LineageOS and running our app. One kind of 
 _Avoid_: rabbit, handset
 
 **Channel**:
-A group of Radios that hear each other. Each Channel has its own opaque reference; its **Channel name**, such as `kitchen`, is only a label, so two people's Channels may share a name and still be different Channels. Its Account tells the Channel service which Channel a name means. An Owner or Admin archives a Channel before it can be deleted; an archived Channel leaves every Radio but keeps its Transcripts.
+A group of Radios that hear each other. Each Channel has its own opaque reference; its **Channel name**, such as `kitchen`, is only a label, so two people's Channels may share a name and still be different Channels. Its Account tells the Channel service which Channel a name means. An Owner or Admin archives a Channel before it can be deleted; an archived Channel leaves every Radio but keeps its Transcripts. Each Channel has a region, where the Channel service made it: its Account's when it was made, unless an Owner or Admin picked another. An Owner or Admin can move it to another region later; it keeps its reference, name, Transcripts and Private.
 _Avoid_: room, group, chat
 
 **Channel name**:
@@ -59,7 +59,7 @@ _Avoid_: incognito, off the record, mute
 ## People
 
 **Account**:
-A group of people, such as a family, a team or friends. It owns Channels and Radios, has a region its new Channels are made in, and every Radio acts for exactly one Account.
+A group of people, such as a family, a team or friends. It owns Channels and Radios, has a region its new Channels are made in by default, and every Radio acts for exactly one Account.
 _Avoid_: tenant, organisation, household, workspace
 
 **Person**:
@@ -79,7 +79,7 @@ Someone who runs the service for every Account: approves Applications, sees each
 _Avoid_: superuser, moderator, admin, operator
 
 **Invite**:
-A one-use link, lasting 7 days, that brings a Person into an Account with a role and, for a Person with no role, their Channels.
+A one-use link, lasting 7 days, that brings a Person into an Account with a role and, for a Person with no role, their Channels; or, from an approved Application, has them start a new Account as its Owner.
 _Avoid_: invitation code, Pairing code, invite code
 
 **Application**:

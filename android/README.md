@@ -42,7 +42,15 @@ The app for the flashed Rabbit R1s. It talks to the [channel service](../service
   - a roger beep and squelch tail after it
 
   The kerchunk and roger beep go through playback, which only ever plays other people's Turns, so the Talker never hears their own roger beep. `adb logcat -s PopsSounds PopsPlayback` shows each one. The screen shows amber **NOT CONNECTED** (with "Connecting…" below) until it has joined.
-- **The wheel changes Channel** (`Wheel`, #57). It moves through `family` and `test` (`CHANNELS` in `MainActivity`), leaving the old Channel and joining the new one, whose name shows under the state word. The wheel turns smoothly, with no clicks to feel, and sends DPAD up and down about 100 ms apart; a short deliberate turn is 5 or 6 events (measured on R1 B). So the app counts events: the first move comes after 4, then one per 6 more, a leftover part-turn is forgotten after 600 ms, and each move plays a short tick so it's heard. Down moves forward through the list, up moves back. It does nothing while the talk button is down. To turn it from the laptop: `tools/r1/turn-wheel.sh <adb serial> <up|down> [events]`.
+- **The wheel changes Channel** (`Wheel`, #57). It moves through the Radio's Channel list in the Portal's order (#208, below), leaving the old Channel and joining the new one, whose name shows under the state word. The wheel turns smoothly, with no clicks to feel, and sends DPAD up and down about 100 ms apart; a short deliberate turn is 5 or 6 events (measured on R1 B). So the app counts events: the first move comes after 4, then one per 6 more, a leftover part-turn is forgotten after 600 ms, and each move plays a short tick so it's heard. Down moves forward through the list, up moves back. It does nothing while the talk button is down. To turn it from the laptop: `tools/r1/turn-wheel.sh <adb serial> <up|down> [events]`.
+- **Pairing and Channels from the Portal** (#208, RFC 0003 and 0004). The R1 is a paired Radio, with no hard-coded Channels.
+  - **The Radio key** (`RadioKeys`) is Ed25519, made the first time it's needed. On the R1 the Android Keystore makes it, non-exportable, but at the Keystore's **software** security level: the R1's hardware is Keymaster 4.1, which has no Ed25519. Where the Keystore can't make one, the seed is kept in the app's storage, encrypted with an AES key in the Keystore, and Bouncy Castle signs. `adb logcat -s PopsKey` says which.
+  - **Signing** (`SignedUrl`, checked against the spec's test vector) and the requests (`RadioLink`): `POST /radio/pair`, `GET /radio/channels` with `If-None-Match`, the join by reference (`/ref/<ref>/ws`, no name: the service takes the Admin's name for the Radio) and `/transcribe` with `ref`, all signed. Every answer's `Date` sets the clock; on 401 Clock it retries once; on 410 it makes a new key; 403 or an empty list is the pairing screen; 429 waits for `Retry-After`. What it does with each answer is `ChannelPlan`. All plain Kotlin with JVM tests.
+  - **The pairing screen** (`PairingScreen`): the Pairing code as `K7P 2XM`, its QR code (the service's `qr`, made on the R1), and "Ask an Admin to add this Radio". It asks `POST /radio/pair` every 5 s while the screen is on, and once an Admin has added it, fetches the list and joins the first Channel.
+  - **The Channel list** is fetched at start, after a `channels` message, after a join refused with 404, after the service closes the Channel as `archived` or `deleted`, and every hour. It stays on its Channel while that's listed (showing a new name), else joins the first; an empty list is the pairing screen. A join refused with 410 (the Radio was removed) makes a new key and goes back to the pairing screen.
+  - **To test against `wrangler dev` on the laptop** (debug builds only, remembered; `default` goes back): `adb -s <ip>:5555 reverse tcp:8803 tcp:8803`, then `--es service ws://127.0.0.1:8803`. The reverse tunnel goes through adb, so the laptop's firewall needn't open the port. Add the R1 through the local admin API: `POST /admin/radios {"code","name","channels"}` with the token.
+  - `adb logcat -s PopsRadio PopsKey PopsChannel` shows the key, the Pairing code, "Added as R1 A", the list and each join.
+- **Transcripts paused** (`TranscriptsPaused`, #371, RFC 0007). When the Account's daily quota of transcribed minutes is used up, the top of the Transcripts says "Transcripts paused until 13:00" (with "tomorrow" if it's the next day here), in the R1's own time. It comes from a `paused` message or from /transcribe's 429, which the R1 reads `resumes` from; the line goes at `resumes` by the service's clock, on `paused` with `on: false`, and on every `joined`. While it shows, the R1 doesn't POST its Turns to /transcribe, and a refused Turn is never sent again. Turns, sounds and the Private chip are as before, and the line makes no sound and doesn't brighten a dimmed screen. `adb logcat -s PopsChannel` shows `The Account's Transcripts are paused until …`.
 - **Wi-Fi** is kept out of power save with a low-latency Wi-Fi lock while the radio screen is in front.
 
 To press the side button from the laptop, at the kernel so it goes through the Magisk remap: `tools/r1/hold-talk.sh <adb serial> <seconds>`.
@@ -63,7 +71,9 @@ The toolchain needs no Android Studio and no sudo:
 | Android SDK | Platform 37.0, Build-Tools 37.0.0 | Google's command-line tools in `~/Android/Sdk` |
 | Gradle | 9.9.3 | the wrapper, `./gradlew` |
 | Android Gradle Plugin | 9.5.3 | `build.gradle.kts`. Kotlin is built in, so no Kotlin plugin is applied |
-| OkHttp | 5.5.1 | the only library, for the WebSocket |
+| OkHttp | 5.5.1 | the WebSocket, and the pairing and Channel list requests |
+| Bouncy Castle | `bcprov-jdk18on` 1.80 | Ed25519, for a Radio key kept outside the Keystore (#208) |
+| ZXing | `core` 3.5.3 | the pairing screen's QR code (#208) |
 
 `compileSdk` and `targetSdk` are 37. `minSdk` is 29, so the same app can become the family app on phones later. The R1 runs Android 14 (API 34).
 
@@ -94,21 +104,17 @@ Then build:
 JAVA_HOME=$(mise where java) ANDROID_HOME=~/Android/Sdk ./gradlew assembleDebug
 ```
 
-That gives `app/build/outputs/apk/debug/app-debug.apk`, about 4 MB. The first build downloads Gradle and the plugin. After that it takes about 30 s.
+That gives `app/build/outputs/apk/debug/app-debug.apk`, about 11 MB (4 MB before Bouncy Castle and ZXing). The first build downloads Gradle and the plugin. After that it takes about 30 s.
 
 ## Install on an R1
 
 ```
-tools/r1/install-app.sh <adb serial> "R1 B"      # channel defaults to family
+tools/r1/install-app.sh <adb serial>
 ```
 
-This installs the APK, makes the two-button screen the home app, turns off the lock screen and LineageOS's "Discover Trust" hint, and stops the R1 waking itself after screen-off (Trust warnings and dozing off). It sets the display size and text size to small, as on R1 A and B, so more of a Transcript fits a line and the R1's small dialogs fit on screen, and turns on adb over Wi-Fi (below). It then names the R1 and opens the radio screen to check it joins. Restart the R1 afterwards to clear any Trust alert already showing.
+This installs the APK, makes the two-button screen the home app, turns off the lock screen and LineageOS's "Discover Trust" hint, and stops the R1 waking itself after screen-off (Trust warnings and dozing off). It sets the display size and text size to small, as on R1 A and B, so more of a Transcript fits a line and the R1's small dialogs fit on screen, and turns on adb over Wi-Fi (below). It then opens the radio screen, which shows the pairing screen until an Admin adds the R1 in the Portal (#208), who names it then. The script takes no name or Channel. Restart the R1 afterwards to clear any Trust alert already showing.
 
-**While the radio screen is open, the R1 stays awake on purpose,** because the skeleton disconnects when its screen turns off. To save battery it dims to its lowest brightness after 30 s with nothing happening, and brightens at once when someone talks, a Member comes or goes, or the button, wheel or screen is touched (#96). Letting it sleep properly is #97. On the home buttons it sleeps after the normal 60 seconds. To change the name or channel later:
-
-```
-adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es name "'R1 A'" --es channel family
-```
+**While the radio screen is open, the R1 stays awake on purpose,** because the skeleton disconnects when its screen turns off. To save battery it dims to its lowest brightness after 30 s with nothing happening, and brightens at once when someone talks, a Member comes or goes, or the button, wheel or screen is touched (#96). Letting it sleep properly is #97. On the home buttons it sleeps after the normal 60 seconds. Its name and Channels are an Admin's, in the Portal (#208).
 
 The R1 needs Wi-Fi first. To add a network without the password passing through adb, open the Wi-Fi settings on its screen with `adb shell am start -a android.settings.WIFI_SETTINGS`, then type the password on the R1.
 

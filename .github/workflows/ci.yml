@@ -74,9 +74,10 @@ jobs:
           fi
 
       # talk.html's tests (#137) use the same local service, and read the token from service/.dev.vars.
-      - name: Web tests (talk.html and the Portal)
+      # The Portal on a phone (#420) drives the runner's Google Chrome, headless, over the DevTools protocol.
+      - name: Web tests (talk.html, the Portal and the beta page)
         working-directory: .
-        run: node --test talk/*.test.mjs portal/*.test.mjs
+        run: node --test talk/*.test.mjs portal/*.test.mjs beta/*.test.mjs
 
       - name: wrangler dev log
         if: always()

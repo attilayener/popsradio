@@ -17,6 +17,9 @@
 //   404 No such Channel                no Channel in the Radio's Account has this reference
 //   404 The Channel is archived        it is archived
 //   409 Channel full                   from the Channel's object, as today
+//   400                                `replay` other than 1 (RFC 0005)
+//
+// With `replay=1` (RFC 0005, #314) the Channel's object sends the kept Turn after `joined`.
 //
 // TEMPORARY(hack day): the seam takes a good signature on its own, so the test token
 // beside it isn't checked, as on /transcribe.
@@ -25,11 +28,9 @@ import { byKey, identify } from "./identity.ts";
 import { REF_RE } from "./params.ts";
 import { agree, NO_VERSION } from "./subprotocol.ts";
 import { accountOf, registerOf } from "./which-account.ts";
+import { addPaused } from "./quota.ts";
 
 const text = (body: string, status: number) => new Response(`${body}\n`, { status });
-
-/** A refusal's words in sentence case, as the protocol writes every error body: `Not paired`, `Bad signature`. */
-const sentence = (error: string) => error.charAt(0).toUpperCase() + error.slice(1);
 
 /** GET /ref/<ref>/ws: a paired Radio joins one of its Account's Channels by reference. */
 export async function joinByReference(request: Request, env: Env, url: URL): Promise<Response> {
@@ -39,21 +40,33 @@ export async function joinByReference(request: Request, env: Env, url: URL): Pro
   if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return text("Expected a WebSocket", 426);
   const agreed = agree(request.headers.get("Sec-WebSocket-Protocol"));
   if (!agreed) return text(NO_VERSION, 400);
+  // RFC 0005: `replay=1` asks for the Channel's kept Turn from its start; any other value,
+  // or more than one, is 400 with no body, as the protocol's table has it.
+  const replays = url.searchParams.getAll("replay");
+  if (replays.length > 1 || (replays.length === 1 && replays[0] !== "1")) return new Response(null, { status: 400 });
+  const replay = replays.length === 1;
 
   const signed = byKey(await identify(request, env));
-  if ("error" in signed) return text(sentence(signed.error), signed.status);
+  if ("error" in signed) return text(signed.error, signed.status);
   const { radio } = signed;
   if (!agreed.protocol) console.log(`no subprotocol: name=${JSON.stringify(radio.name)} ref=${ref}`);
 
   const account = await accountOf(signed.who, env);
   if (account === null) return text("Not paired", 403); // the key left its Account since the check
-  const found = await registerOf(env, account).resolveRef(ref);
+  const reg = registerOf(env, account);
+  const found = await reg.resolveRef(ref);
   if (found === "unknown") return text("No such Channel", 404);
   if (found === "archived") return text("The Channel is archived", 404);
 
-  // The Channel's object reads the Member name and the Radio from the query it is given.
+  // The Channel's object reads the Member name and the Radio from the query it is given,
+  // and, while the Account's Transcripts are paused, when they resume (RFC 0007).
   const inner = new URL("https://channel/ws");
   inner.searchParams.set("name", radio.name);
   inner.searchParams.set("radio", radio.ref);
+  // Where the Channel is, so a Turn on it can wake its Radios (#312).
+  inner.searchParams.set("account", account);
+  inner.searchParams.set("ref", found.ref);
+  if (replay) inner.searchParams.set("replay", "1");
+  await addPaused(inner, reg, env);
   return env.CHANNEL.get(env.CHANNEL.idFromName(found.object)).fetch(new Request(inner, request));
 }

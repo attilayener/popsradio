@@ -1,5 +1,6 @@
 # Pictures of the puck's screens, drawn on this computer by the real main/ui.c and LVGL.
 #   make        writes puck-screens.png (macOS: it uses sips to turn the BMP into a PNG)
+#   make live   opens the screen in a window to press and play with (needs SDL2: brew install sdl2)
 # LVGL comes from ../managed_components, which `idf.py build` fetches.
 LVGL := ../managed_components/lvgl__lvgl
 OUT := build
@@ -18,5 +19,20 @@ $(OUT)/lvgl/%.o: $(LVGL)/%.c lv_conf.h
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+# The window builds its own LVGL, with the SDL driver turned on.
+SDL_FLAGS := $(shell pkg-config --cflags sdl2) -DLV_USE_SDL=1 -DLV_USE_SNAPSHOT=1
+LIVE_OBJS := $(patsubst $(OUT)/lvgl/%,$(OUT)/live-lvgl/%,$(LVGL_OBJS))
+
+live: $(OUT)/live
+	$(OUT)/live
+
+$(OUT)/live: live.c ../main/ui.c lv_conf.h $(shell find stubs -name "*.h") $(LIVE_OBJS)
+	$(CC) $(CFLAGS) $(SDL_FLAGS) live.c ../main/ui.c $(LIVE_OBJS) $(shell pkg-config --libs sdl2) -lm -o $@
+
+$(OUT)/live-lvgl/%.o: $(LVGL)/%.c lv_conf.h
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(SDL_FLAGS) -c $< -o $@
+
+.PHONY: live clean
 clean:
 	rm -rf $(OUT)

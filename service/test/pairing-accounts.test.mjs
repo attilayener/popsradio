@@ -50,7 +50,7 @@ test("a key waits in no Account: not paired (403), and no Account lists it, unti
   assert.equal(waiting.body.state, "waiting");
   const { code } = waiting.body;
 
-  assert.deepEqual((await who(w, radio)).id, { kind: "nobody", refused: { status: 403, error: "not paired" } });
+  assert.deepEqual((await who(w, radio)).id, { kind: "nobody", refused: { status: 403, error: "Not paired" } });
   assert.equal((await signed(w, radio, "GET", "/channel/kitchen/ws?name=Pop")).status, 401);
   for (const id of [FIRST, B]) assert.deepEqual(w.register(id).listRadios(), []);
   // Any Admin may look the code up: the code is what proves the Radio is in front of them.
@@ -92,7 +92,7 @@ test("a key waits in no Account: not paired (403), and no Account lists it, unti
   // Bea can't remove A's Radio; Chris can, and then its key is refused for good.
   assert.equal((await w.call(`/portal/api/radios/${radioRef}`, { method: "DELETE", as: "bea@example.com" })).status, 404);
   assert.equal((await w.call(`/portal/api/radios/${radioRef}`, { method: "DELETE", as: "chris@example.com" })).status, 204);
-  assert.deepEqual((await who(w, radio)).id, { kind: "nobody", refused: { status: 410, error: "removed" } });
+  assert.deepEqual((await who(w, radio)).id, { kind: "nobody", refused: { status: 410, error: "Removed" } });
   assert.equal((await pair(w, radio)).status, 410);
 });
 

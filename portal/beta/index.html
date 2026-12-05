@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en-NZ">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pop's Radio: Portal: Beta</title>
+<meta name="description" content="The Portal's Beta area: where a Steward reviews Applications to the beta.">
+<meta name="robots" content="noindex">
+<link rel="icon" type="image/svg+xml" href="/images/favicon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Fraunces:ital,opsz,wght@0,9..144,600;0,9..144,800;1,9..144,600&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
+<!-- The Portal's Beta area (#331, #332), for Stewards, behind Cloudflare Access on /portal like
+     the rest. It uses /portal/api/beta, which answers 404 to anyone but a Steward.
+     ?v=: bump when the CSS or the scripts change (GitHub Pages caches 10 min). -->
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/portal/portal.css?v=415-move">
+<script type="module" src="/portal/beta-page.js?v=415-move"></script>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="mark" href="/"><svg viewBox="0 0 64 64" aria-hidden="true"><g class="cap"><path d="M13 44V20a4 4 0 0 1 4-4h30a4 4 0 0 1 4 4v24z" fill="#ea6a1f"/><path d="M13 36h38v8H13z" fill="#b84d10"/></g><rect x="4" y="42" width="56" height="14" rx="2" fill="#1d1d1d"/></svg>Pop's Radio</a>
+    <nav class="portal-nav" aria-label="Portal"><a href="/portal/">Portal</a> <span class="tag">Beta</span></nav>
+  </div>
+</header>
+
+<main class="wrap portal">
+  <h1>Beta</h1>
+  <p class="muted">Applications to the beta, newest first: open one to read it in full, add notes, approve or decline it, and invite an approved applicant to start an Account. Then every Account's usage, its quota, and suspending it. Only Stewards see this.</p>
+
+  <p id="status" class="status" role="status" aria-live="polite" hidden></p>
+
+  <div id="steward" hidden>
+  <!-- An Application in full (#332): opened by its id in the hash, #<id>. -->
+  <section id="detail" class="detail" hidden aria-labelledby="detail-title" tabindex="-1">
+    <p><a href="#" id="back">Back to the list</a></p>
+    <div class="head"><h2 id="detail-title"></h2> <span id="detail-status" class="role"></span></div>
+    <p id="detail-when" class="small muted"></p>
+    <dl id="answers" class="answers"></dl>
+    <div id="decide" class="row"></div>
+    <!-- Its Invite (#333): invite an approved applicant to start an Account; resend or revoke it. -->
+    <div id="invite-box" class="invite-box" hidden>
+      <h3>Invite</h3>
+      <p id="invite-state" class="small"></p>
+      <div id="invite-actions" class="row"></div>
+      <div id="invite-made" class="note" hidden>
+        <p id="invite-made-text"></p>
+        <div class="row">
+          <input id="invite-link" readonly aria-label="The Invite's link">
+          <button id="copy-link" class="btn small" type="button">Copy link</button>
+        </div>
+      </div>
+    </div>
+    <h3>Notes</h3>
+    <p class="small muted">Private to Stewards. The applicant never sees them.</p>
+    <ol id="notes" class="changes" aria-label="Notes"></ol>
+    <p id="no-notes" class="muted" hidden>No notes yet.</p>
+    <form id="note" class="add" novalidate>
+      <label for="note-text">Add a note</label>
+      <textarea id="note-text" rows="3" maxlength="2000" aria-describedby="note-problem"></textarea>
+      <p id="note-problem" class="problem" hidden></p>
+      <div class="row"><button class="btn primary" type="submit">Add note</button></div>
+    </form>
+  </section>
+
+  <div id="list-view">
+    <h2>Applications</h2>
+    <div class="filters row">
+      <label for="filter-status">Status</label>
+      <select id="filter-status"></select>
+      <label for="filter-country">Country</label>
+      <select id="filter-country"></select>
+    </div>
+    <ol id="applications" class="channels applications" aria-label="Applications"></ol>
+    <p id="none" class="muted" hidden></p>
+
+    <!-- The Accounts view (#343): usage counts only, the daily quota, suspend and restore. -->
+    <h2>Accounts</h2>
+    <p class="small muted">Each Account's counts, oldest first: never its Channels, Transcripts, Radios' names or Persons. Today is the UTC day, when quotas start again. Turns are the ones transcribed.</p>
+    <ol id="accounts" class="channels accounts" aria-label="Accounts"></ol>
+    <p id="accounts-note" class="muted" hidden></p>
+    <!-- Accounts their Owners deleted, erased 30 days on (#345): all the directory keeps of them. -->
+    <div id="erased-part" hidden>
+      <h3>Erased</h3>
+      <p class="small muted">Accounts their Owners deleted, erased 30 days later. Nothing of them is kept but these dates.</p>
+      <ul id="erased" class="people erased" aria-label="Erased Accounts"></ul>
+    </div>
+
+    <h2>Steward record</h2>
+    <p class="small muted">What Stewards did, and Applications made, newest first. It names Applications by id, so it keeps nothing of an applicant's once theirs is erased.</p>
+    <ol id="record" class="changes" aria-label="Steward record"></ol>
+    <p id="record-note" class="muted" hidden></p>
+  </div>
+  </div>
+</main>
+</body>
+</html>

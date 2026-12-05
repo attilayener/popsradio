@@ -90,7 +90,9 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 #transcripts li.you .who { color: #f0a46e; }
 #transcripts .at { opacity: 0.6; white-space: nowrap; }
 #transcripts .said { font-size: 1rem; overflow-wrap: anywhere; }
-#transcripts li:first-child .said { font-size: 1.25rem; }
+#transcripts li:first-child .said, #transcripts li.paused + li .said { font-size: 1.25rem; }
+/* Transcripts paused (#370): a steady, quiet line, no colour of its own. */
+#transcripts li.paused { background: none; padding: 0.25rem 0.75rem; opacity: 0.7; font-size: 0.9rem; }
 /* The end of the list while older ones may remain: scrolling to it loads them. */
 #transcripts #older { background: none; min-height: 1.5rem; padding: 0; font-size: 0.85rem; opacity: 0.6; text-align: center; }
 
