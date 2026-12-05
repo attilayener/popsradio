@@ -58,9 +58,12 @@ async function until(expr, ms = 15000) {
 }
 const keyPub = () => evaluate(`new Promise((ok) => { const q = indexedDB.open("popsradio-talk", 1); q.onsuccess = () => { const g = q.result.transaction("keys").objectStore("keys").get("radio"); g.onsuccess = () => ok(g.result?.pub ?? null); }; })`);
 
+const shot = (file) => cdp("Page.captureScreenshot", { format: "png" }).then((r) => writeFileSync(join(SHOTS, file), Buffer.from(r.result.data, "base64")));
+
 await cdp("Runtime.enable");
 await cdp("Page.enable");
 await cdp("Emulation.setFocusEmulationEnabled", { enabled: true });
+await cdp("Emulation.setDeviceMetricsOverride", { width: 400, height: 820, deviceScaleFactor: 2, mobile: false });
 await cdp("Page.navigate", { url: PAGE });
 
 // 1. Unpaired: the pairing screen, with a code and a QR code.
@@ -69,7 +72,7 @@ const qr = await evaluate(`document.querySelector("#qr svg") ? document.querySel
 const note = await evaluate(`document.getElementById("pair-note").textContent`);
 const firstKey = await keyPub();
 log("1. pairing screen shows code", code, "| QR svg bytes", qr, "|", note, "| key", firstKey.slice(0, 8) + "…");
-await cdp("Page.captureScreenshot", { format: "png" }).then((r) => writeFileSync(join(SHOTS, "talk-e2e-pairing.png"), Buffer.from(r.result.data, "base64")));
+await shot("talk-e2e-pairing.png");
 
 // 2. The Admin adds it (the admin API's claim, as the Portal does).
 const claim = await admin("radios", { method: "POST", body: JSON.stringify({ code: code.replace(" ", "").toLowerCase(), name: `E2E browser ${name.slice(4)}`, channels: [ref] }) });
@@ -80,6 +83,7 @@ log("2. Admin claims the code:", claim.status, added.name, added.ref);
 const options = await until(`!document.getElementById("setup").hidden && [...document.getElementById("pick").options].map((o) => o.text + "=" + o.value).join(",")`, 12000);
 const intro = await evaluate(`document.getElementById("intro").textContent`);
 log("3. list offered:", options, "|", intro);
+await shot("talk-e2e-list.png");
 
 // 4. Join by reference (the Join tap).
 await evaluate(`document.getElementById("token").value = ${JSON.stringify(TOKEN)}; document.getElementById("setup").requestSubmit(); true`);
@@ -106,6 +110,7 @@ const tr = await other.waitFor((m) => m.t === "transcript", 10000);
 log("5. browser's Turn: second Member heard", browserFrames, "Frames from", heardTalking && joined.members.find((m) => m.id === heardTalking.who)?.name, "| transcript:", tr && JSON.stringify(tr.text));
 const pageTranscript = await until(`document.querySelector("#transcripts li .said")?.textContent`, 8000);
 log("   the page shows its own Transcript:", JSON.stringify(pageTranscript));
+await shot("talk-e2e-joined.png");
 
 // 6. The other Member talks: the browser plays it.
 other.send({ t: "floor" });
@@ -149,7 +154,13 @@ const del = await admin(`radios/${added.ref}`, { method: "DELETE" });
 const code2 = await until(`!document.getElementById("pairing").hidden && /^[2-9A-Z]{3} [2-9A-Z]{3}$/.test(document.getElementById("code").textContent) && document.getElementById("code").textContent`, 15000);
 const secondKey = await keyPub();
 log("8. removed:", del.status, "→ pairing screen, code", code2, "| new key:", secondKey !== firstKey, secondKey.slice(0, 8) + "…");
-await cdp("Page.captureScreenshot", { format: "png" }).then((r) => writeFileSync(join(SHOTS, "talk-e2e-repairing.png"), Buffer.from(r.result.data, "base64")));
+await shot("talk-e2e-repairing.png");
+
+// 9. Unpaired again, a ?channel= link still joins by name, and says pairing is the way in.
+await cdp("Page.navigate", { url: `${PAGE}&channel=${name}` });
+await until(`!document.getElementById("setup").hidden`, 10000);
+log("9. unpaired, ?channel=:", await evaluate(`document.getElementById("intro").textContent`));
+await shot("talk-e2e-by-name.png");
 
 console.log("--- page console ---\n" + consoleLines.join("\n"));
 await other.close();

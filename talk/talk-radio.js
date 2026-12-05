@@ -170,8 +170,9 @@ export class Radio {
 
   /** The Account's Transcripts are paused until `resumes` (ms since 1970): from `paused` or a 429. */
   pause(resumes) {
-    // ponytail: this browser's clock, not the service's: talk.html signs nothing, so it has no Date to
-    // correct by. A clock that's early clears the line early, and the next Turn's 429 sets it again.
+    // ponytail: this browser's clock, not the service's. A paired browser knows the service's offset
+    // (talk-pairing.js), but the Radio doesn't take it yet. A clock that's early clears the line early,
+    // and the next Turn's 429 sets it again.
     const left = resumes - Date.now();
     if (left <= 0) return this.#resume();
     this.paused = resumes;
