@@ -3,10 +3,9 @@ import Foundation
 /// Every Member sees each Turn's words (#304; docs/protocol.md "Transcripts", "Transcripts
 /// Paused"; docs/client-behaviour.md "Transcripts", "Transcripts paused"):
 ///
-/// - **The list**, oldest first, as every Radio shows it (#408): `transcripts` on joining
-///   replaces it, each `transcript` goes at the bottom, and `loadOlder()` fetches the ones before
-///   the oldest with `GET /transcripts` into the top, until an empty list says there are no more.
-///   `lines(timeZone:)` is the list with the paused line below the newest.
+/// - **The list**, newest first: `transcripts` on joining replaces it, each `transcript` goes on
+///   top, and `loadOlder()` fetches the ones before the oldest with `GET /transcripts` until an
+///   empty list says there are no more.
 /// - **The Talker's side:** `turnEnded(_:)` POSTs this Radio's own Turn to `/transcribe`, once,
 ///   kept alive in the background. Not if the Channel was Private at any moment from the press
 ///   (`turnStarted()`) to the end (#305), nor while the Account's Transcripts are paused.
@@ -21,7 +20,7 @@ import Foundation
 /// the main actor.
 @MainActor
 public final class TranscriptsController {
-    /// Oldest first.
+    /// Newest first.
     public private(set) var list: [Transcript] = []
     /// While there may be older Transcripts to fetch.
     public private(set) var hasOlder = true
@@ -71,12 +70,12 @@ public final class TranscriptsController {
             setPaused(nil)
         case .transcripts(let oldestFirst):
             generation += 1
-            list = oldestFirst
+            list = oldestFirst.reversed()
             hasOlder = true
         case .transcript(let t):
             guard !list.contains(where: { Self.same($0, t) }) else { return }
             onLog?("Transcript heard: \(t.name ?? "Someone"), spurt \(t.spurt): \(t.text)")
-            list.append(t)
+            list.insert(t, at: 0)
         case .paused(let resumes):
             setPaused(resumes)
         case .privateMode(let on, let who, let name):
@@ -136,12 +135,12 @@ public final class TranscriptsController {
         }
     }
 
-    /// The list has been scrolled to its top: fetch the Transcripts before the oldest. Gives
+    /// The list has been scrolled to its end: fetch the Transcripts before the oldest. Gives
     /// the fetching, or nil if there's nothing to fetch or one is already on its way.
     @discardableResult
     public func loadOlder() -> Task<Void, Never>? {
         guard hasOlder, !fetching, let service else { return nil }
-        guard let before = list.first?.at else {
+        guard let before = list.last?.at else {
             if !list.isEmpty { hasOlder = false } // nothing to ask before
             return nil
         }
@@ -156,7 +155,7 @@ public final class TranscriptsController {
             case .success(let older) where older.isEmpty:
                 self.hasOlder = false
             case .success(let older):
-                self.list.insert(contentsOf: older.filter { t in !self.list.contains { Self.same($0, t) } }, at: 0)
+                self.list += older.reversed().filter { t in !self.list.contains { Self.same($0, t) } }
             case .failure(let f):
                 self.onLog?("Older Transcripts failed: \(f.words)")
             }
@@ -179,12 +178,6 @@ public final class TranscriptsController {
     public func pausedLine(timeZone: TimeZone = .current) -> String? {
         guard let until = pausedUntil, isPaused else { return nil }
         return SaidAt.pausedLine(resumes: until, now: serviceNow(), timeZone: timeZone)
-    }
-
-    /// The list as the screen shows it, top to bottom: the Transcripts oldest first, then the
-    /// paused line below the newest while the Account's Transcripts are paused (#408).
-    public func lines(timeZone: TimeZone = .current) -> [TranscriptsLine] {
-        list.map(TranscriptsLine.transcript) + (pausedLine(timeZone: timeZone).map { [.paused($0)] } ?? [])
     }
 
     /// When a Transcript's Turn ended, as the screen shows it, or nil if it came without a time.
