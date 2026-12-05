@@ -41,6 +41,22 @@ export function regionLine(region) {
   return withNote(`Region: ${regionText(region)}. New Channels are made here.`, region);
 }
 
+/** A Channel's region (#414), where its object was made, in the Channels list; null for none. */
+export function channelRegionLine(region) {
+  return region ? withNote(`Region: ${regionText(region)}.`, region) : null;
+}
+
+/** Making a Channel (#414): every region, the Account's chosen and marked as its region. */
+export function newChannelChoices(accountRegion) {
+  return regionChoices(accountRegion).map((r) => (r.selected ? { ...r, text: `${r.text} (the Account's region)` } : r));
+}
+
+/** What picking `chosen` when making a Channel says (#414); null when there's nothing to add. */
+export function newChannelRegionNote(accountRegion, chosen) {
+  if (chosen === accountRegion) return regionNote(chosen);
+  return withNote(`This Channel will be made in ${regionText(chosen)}, not the Account's region, ${regionText(accountRegion)}. It stays there.`, chosen);
+}
+
 /** What changing the region from `from` to `to` does (#344): new Channels only. */
 export function regionChangeNote(from, to) {
   if (from === to) return "This is the Account's region now.";

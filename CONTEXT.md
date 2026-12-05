@@ -13,7 +13,7 @@ The Rabbit R1 hardware, flashed with LineageOS and running our app. One kind of 
 _Avoid_: rabbit, handset
 
 **Channel**:
-A group of Radios that hear each other. Each Channel has its own opaque reference; its **Channel name**, such as `kitchen`, is only a label, so two people's Channels may share a name and still be different Channels. Its Account tells the Channel service which Channel a name means. An Owner or Admin archives a Channel before it can be deleted; an archived Channel leaves every Radio but keeps its Transcripts.
+A group of Radios that hear each other. Each Channel has its own opaque reference; its **Channel name**, such as `kitchen`, is only a label, so two people's Channels may share a name and still be different Channels. Its Account tells the Channel service which Channel a name means. An Owner or Admin archives a Channel before it can be deleted; an archived Channel leaves every Radio but keeps its Transcripts. Each Channel has a region, where the Channel service made it: its Account's when it was made, unless an Owner or Admin picked another.
 _Avoid_: room, group, chat
 
 **Channel name**:
@@ -59,7 +59,7 @@ _Avoid_: incognito, off the record, mute
 ## People
 
 **Account**:
-A group of people, such as a family, a team or friends. It owns Channels and Radios, has a region its new Channels are made in, and every Radio acts for exactly one Account.
+A group of people, such as a family, a team or friends. It owns Channels and Radios, has a region its new Channels are made in by default, and every Radio acts for exactly one Account.
 _Avoid_: tenant, organisation, household, workspace
 
 **Person**:

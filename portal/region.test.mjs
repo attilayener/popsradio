@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { portalApi, changeText } from "./portal.js";
 import * as start from "./start.js";
-import { REGIONS, regionText, regionNote, regionChoices, regionLine, regionChangeNote, regionChangedText } from "./region.js";
+import { REGIONS, regionText, regionNote, regionChoices, regionLine, regionChangeNote, regionChangedText, channelRegionLine, newChannelChoices, newChannelRegionNote } from "./region.js";
 
 test("one list of regions: start.js's is region.js's, and it is the service's nine hints", async () => {
   // start.js re-exports region.js's (with its ?v=, so a copy of the same module under Node).
@@ -69,4 +69,53 @@ test("Recent changes: the region changed, from and to, for new Channels", () => 
   // An Account that had no region before says only where it is now.
   const { from, ...first } = e;
   assert.equal(changeText(first), "set the Account's region to Western Europe, for new Channels");
+});
+
+// Each Channel's region (#414): where its object was made, and choosing one when making a Channel.
+
+test("each Channel's region in words, with the note when Cloudflare serves it from elsewhere", () => {
+  assert.equal(channelRegionLine("oc"), "Region: Oceania.");
+  assert.equal(channelRegionLine("weur"), "Region: Western Europe.");
+  assert.equal(channelRegionLine("sam"), `Region: South America. ${regionNote("sam")}`);
+  assert.equal(channelRegionLine("afr"), `Region: Africa. ${regionNote("afr")}`);
+  assert.equal(channelRegionLine(null), null, "a Channel with no region shows no line");
+  assert.equal(channelRegionLine(undefined), null);
+});
+
+test("Making a Channel: the Account's region is the default, and marked so", () => {
+  const choices = newChannelChoices("weur");
+  assert.deepEqual(choices.map((c) => c.value), REGIONS.map((r) => r.value), "every region, in the Portal's order");
+  assert.deepEqual(choices.filter((c) => c.selected).map((c) => c.value), ["weur"]);
+  assert.equal(choices.find((c) => c.value === "weur").text, "Western Europe (the Account's region)");
+  assert.equal(choices.find((c) => c.value === "oc").text, "Oceania");
+  assert.deepEqual(newChannelChoices("oc").filter((c) => c.selected).map((c) => c.text), ["Oceania (the Account's region)"]);
+});
+
+test("Making a Channel: what picking a region says", () => {
+  assert.equal(newChannelRegionNote("oc", "oc"), null, "the default says nothing more");
+  assert.equal(newChannelRegionNote("sam", "sam"), regionNote("sam"), "the default served from elsewhere says so");
+  assert.equal(newChannelRegionNote("oc", "weur"), "This Channel will be made in Western Europe, not the Account's region, Oceania. It stays there.");
+  assert.equal(newChannelRegionNote("oc", "me"), `This Channel will be made in Middle East, not the Account's region, Oceania. It stays there. ${regionNote("me")}`);
+});
+
+test("making a Channel sends its region when one is chosen, and none otherwise", async () => {
+  const calls = [];
+  const f = async (url, init = {}) => {
+    calls.push({ url, method: init.method, body: init.body && JSON.parse(init.body) });
+    return { status: 201, ok: true, headers: { get: () => "application/json" }, json: async () => ({}) };
+  };
+  const api = portalApi(f, () => "acct-1");
+  await api.create("kitchen", "weur");
+  await api.create("garden");
+  assert.deepEqual(calls, [
+    { url: "/portal/api/channels", method: "POST", body: { name: "kitchen", region: "weur" } },
+    { url: "/portal/api/channels", method: "POST", body: { name: "garden" } },
+  ]);
+});
+
+test("Recent changes: a Channel created names its region", () => {
+  const e = { at: "2026-12-05T01:02:03.000Z", admin: "chris@example.com", action: "created", ref: "a".repeat(32), name: "kitchen", region: "weur" };
+  assert.equal(changeText(e), "created kitchen in Western Europe");
+  const { region, ...older } = e;
+  assert.equal(changeText(older), "created kitchen", "an entry from before #414 names none");
 });

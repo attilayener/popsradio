@@ -235,10 +235,14 @@ dialog .row { justify-content: flex-end; }
 .region-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 4px 0 0; }
 .region-bar p { margin: 0; }
 .region-form h3 { margin: 0 0 4px; }
-#region-select { display: block; font: 700 1rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel); border: 1.5px solid var(--line); border-radius: 12px; padding: 8px 12px; min-height: 48px; }
-#region-select:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+#region-select, #new-region { display: block; font: 700 1rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel); border: 1.5px solid var(--line); border-radius: 12px; padding: 8px 12px; min-height: 48px; }
+#region-select:focus-visible, #new-region:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 .region-form p.small { margin: 6px 0 0; }
 .region-form .row { margin-top: 12px; }
 .invite-box { margin: 20px 0 8px; }
 .invite-box h3 { margin: 0 0 6px; }
 .invite-box .note { margin-top: 12px; }
+/* A new Channel's region (#414): the Account's by default. */
+#new-region-field { margin-top: 10px; }
+#new-region-field p.small { margin: 6px 0 0; }
+.channels .channel-region { margin: 2px 0 6px; }

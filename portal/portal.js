@@ -5,7 +5,7 @@
 // The API is at the same origin, behind the same Cloudflare Access sign-in as the page,
 // so there's no token and no CORS. Every answer is JSON; an error is {"error": "..."}.
 
-import { regionText } from "./region.js?v=345-delete";
+import { regionText } from "./region.js?v=414-region";
 
 const API = "/portal/api/channels";
 const CHANGES = "/portal/api/changes"; // the record of Admins' changes (#252)
@@ -69,7 +69,7 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account
   }
   return {
     list: async () => (await call("GET")).list,
-    create: (name) => call("POST", "", { name }),
+    create: (name, region) => call("POST", "", { name, ...(region && { region }) }), // in the Account's region unless one is chosen (#414)
     rename: (ref, name) => call("PATCH", `/${ref}`, { name }),
     archive: (ref, archived) => call("PATCH", `/${ref}`, { archived }),
     reorder: async (refs) => (await call("PUT", "/order", { refs })).list,
@@ -463,6 +463,8 @@ export function changeParts(e) {
         : [`set the Account's region to ${regionText(e.region)}, for new Channels`];
     case "quota changed": // by a Steward (#342)
       return [`set the daily Transcripts quota from ${e.from} to ${minutesText(e.minutes)}`];
+    case "created": // in its region (#414); older entries name none
+      return ["created ", name, ...(e.region ? [` in ${regionText(e.region)}`] : [])];
     case "renamed":
       return ["renamed ", { name: e.from }, " to ", name];
     case "reordered": {

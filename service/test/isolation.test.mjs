@@ -188,7 +188,8 @@ const preflight = { owner: 204, admin: 204, person: 204, "service token": 204, "
 
 const channelRoutes = (base, refused) => ({
   [`GET ${base}/channels`]: { implicit: () => [{ path: `${base}/channels` }] },
-  [`POST ${base}/channels`]: { implicit: () => [{ path: `${base}/channels`, method: "POST", body: { name: "fresh" } }] },
+  // With a region of its own (#414) too: still A's alone.
+  [`POST ${base}/channels`]: { implicit: () => [{ path: `${base}/channels`, method: "POST", body: { name: "fresh" } }, { path: `${base}/channels`, method: "POST", body: { name: "fresh-west", region: "weur" } }] },
   [`PUT ${base}/channels/order`]: {
     aimed: (t, { a }) => [
       { path: `${base}/channels/order`, method: "PUT", body: { refs: [...a.refs, t.ref] } },

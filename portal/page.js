@@ -1,18 +1,19 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=345-delete";
-import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=345-delete";
-import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=345-delete";
-import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=345-delete";
-import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=345-delete";
-import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=345-delete";
-import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=345-delete";
-import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=345-delete";
-import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=345-delete";
-import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=345-delete";
-import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=345-delete";
-import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=345-delete";
-import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=345-delete";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=414-region";
+import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=414-region";
+import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=414-region";
+import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=414-region";
+import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=414-region";
+import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=414-region";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=414-region";
+import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=414-region";
+import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=414-region";
+import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=414-region";
+import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=414-region";
+import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=414-region";
+import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=414-region";
+import { regionText, channelRegionLine, newChannelChoices, newChannelRegionNote } from "./region.js?v=414-region";
 
 let accounts = []; // the Person's Accounts, with their role in each (#337)
 let current = null; // the chosen Account's id, which every call names
@@ -34,6 +35,7 @@ let people = []; // the Account's Persons (#338)
 let invitedToStart = false; // the page was opened by an Invite to start a new Account (#333)
 let invites = []; // its pending Invites
 let who = ""; // the signed-in Person's email
+let accountRegion = null; // the open Account's region (#344): new Channels' default (#414)
 
 function say(text, error = false) {
   const s = $("status");
@@ -141,8 +143,10 @@ function liveItem(c, i, count) {
     el("span", { className: "pos", textContent: `${i + 1}.` }),
     el("span", { className: "name", textContent: c.name }));
   const link = talkLink(c.name);
+  const where = channelRegionLine(c.region); // where its Channel object was made (#414)
   const li = el("li", {},
     head,
+    ...(where ? [el("p", { className: "small muted channel-region", textContent: where })] : []),
     el("a", { className: "link", href: link, textContent: link }),
     el("div", { className: "actions" },
       Object.assign(button("↑", () => act(() => api.reorder(moved(channels, c.ref, -1)), `Moved ${c.name} up.`), "btn small icon-only", `Move ${c.name} up`), { disabled: busy || i === 0 }),
@@ -640,11 +644,29 @@ $("add").onsubmit = (e) => {
   const problem = nameProblem(name);
   fieldProblem(input, $("new-name-problem"), problem);
   if (problem) return input.focus();
+  // Its region (#414): the one the form shows, so a change of the Account's meanwhile doesn't move it.
+  const chosen = accountRegion ? $("new-region").value : undefined;
   act(async () => {
-    await api.create(name);
+    await api.create(name, chosen);
     input.value = "";
-  }, `Added ${name}.`);
+    drawNewRegion();
+  }, chosen && chosen !== accountRegion ? `Added ${name}, in ${regionText(chosen)}.` : `Added ${name}.`);
 };
+
+/** Making a Channel (#414): its region menu, the Account's chosen, and what the choice means. */
+function drawNewRegion() {
+  $("new-region-field").hidden = !accountRegion;
+  if (!accountRegion) return;
+  const select = $("new-region");
+  select.replaceChildren(...optionsOf(newChannelChoices(accountRegion)));
+  const note = () => {
+    const text = newChannelRegionNote(accountRegion, select.value);
+    $("new-region-note").textContent = text ?? "";
+    $("new-region-note").hidden = !text;
+  };
+  select.onchange = note;
+  note();
+}
 
 /** Shows one tab's part (#253) and keeps it in the hash, so a reload or a link opens it. */
 function showTab(tab, focus = false) {
@@ -753,6 +775,8 @@ function openAccount() {
   $("quota").hidden = true;
   $("region-bar").hidden = true;
   $("region-form").hidden = true;
+  accountRegion = null;
+  drawNewRegion();
   $("mine").hidden = true;
   $("deleting").hidden = true;
   $("delete-account").hidden = true;
@@ -863,9 +887,15 @@ async function loadRegion(role) {
 }
 
 /** The region menu's options, `chosen` selected: starting an Account (#336) and changing its region (#344). */
-const regionOptions = (chosen) => regionChoices(chosen).map((r) => el("option", { value: r.value, textContent: r.text, selected: r.selected }));
+const regionOptions = (chosen) => optionsOf(regionChoices(chosen));
+/** A menu's options from region choices ({value, text, selected}): these and making a Channel's (#414). */
+function optionsOf(choices) {
+  return choices.map((r) => el("option", { value: r.value, textContent: r.text, selected: r.selected }));
+}
 
 function showRegion(region, owner) {
+  accountRegion = region;
+  drawNewRegion(); // the Make a Channel form's default follows it (#414)
   $("region-line").textContent = regionLine(region);
   $("region-bar").hidden = false;
   $("region-change").hidden = !owner;

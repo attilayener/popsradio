@@ -47,7 +47,9 @@
 // Removed Keys"), and they show their pairing screen.
 //
 //   GET    /channels                {"list": [Channel, …]} in order, archived ones included     Owner, Admin
-//   POST   /channels                {"name"} → 201 Channel, last in the order; 409 if taken      Owner, Admin
+//   POST   /channels                {"name", "region"?} → 201 Channel, last in the order, made   Owner, Admin
+//                                   in "region" (#414), or with none the Account's region. 400
+//                                   for a region not one of src/region.ts's; 409 if taken
 //   PATCH  /channels/<ref>          {"name"} renames; {"archived": true|false}                  Owner, Admin
 //   PUT    /channels/order          {"refs": [every Channel's ref, each once]} → {"list"}       Owner, Admin
 //   DELETE /channels/<ref>          204; 409 unless archived. Removes its Transcripts           Owner, Admin
@@ -105,9 +107,10 @@
 //                                   today's use (the UTC day), and the next 00:00 UTC. Only a
 //                                   Steward sets the quota
 //
-// A Channel is {"ref", "name", "position", "archived"}. Names follow the join URL's
-// rule: 1 to 32 of a-z, 0-9 and '-'. 400 for a bad body, 404 for an unknown ref or
-// Person, 405 for a method a path doesn't have. <who> is the Person's email (or
+// A Channel is {"ref", "name", "position", "archived", "region"}: "region" is where its
+// object was made (#414), which never changes; Channels made before #414 have the
+// Account's region then. Names follow the join URL's rule: 1 to 32 of a-z, 0-9 and '-'.
+// 400 for a bad body, 404 for an unknown ref or Person, 405 for a method a path doesn't have. <who> is the Person's email (or
 // `service:<client id>`), URL-encoded. An Account always has an Owner: making the last
 // Owner anything else, or the last Owner leaving, is 409.
 //
@@ -186,7 +189,7 @@
 // answers 404, as if there were no admin API. (Under `wrangler dev` the request's host is
 // the deployed domain, so the host can't tell this laptop from production.)
 
-import type { Account, AddRefusal, Change, Deleting, PersonRefusal, Role } from "./account.ts";
+import type { Account, AddRefusal, Change, ChannelEntry, Deleting, PersonRefusal, Role } from "./account.ts";
 import type { Refused } from "./radios.ts";
 import { CHANNEL_RE } from "./params.ts";
 import { hasTestToken, identify } from "./identity.ts";
@@ -624,21 +627,23 @@ async function setRegion(c: Ctx): Promise<Response> {
 async function create(c: Ctx): Promise<Response> {
   const b = await body(c.request);
   if (!goodName(b?.name)) return json({ error: "Give a name: 1 to 32 of a-z, 0-9 and -" }, 400);
-  const made = await c.reg.create(b.name, c.by);
+  const region = b?.region;
+  if (region !== undefined && !isRegion(region)) return badRegion();
+  const made = await c.reg.create(b.name, c.by, region);
   if (typeof made === "string") return answer(made);
-  await place(c, made.ref);
+  await place(c, made);
   return json(made, 201);
 }
 
 /**
- * Makes a new Channel's object in its Account's region (#336, spec #327 "Regions"): the
- * location hint counts only on an object's first get(), so it is got here, at once, and
- * keeps the region, so it exists where the hint put it. Existing Channels never move. If
- * this fails, the Channel is made anyway, and its object where its first join is.
+ * Makes a new Channel's object in its region (#336, #414, spec #327 "Regions"): the
+ * Account's, or the one chosen for it. The location hint counts only on an object's first
+ * get(), so it is got here, at once, and keeps the region, so it exists where the hint put
+ * it. Existing Channels never move. If this fails, the Channel is made anyway, and its
+ * object where its first join is.
  */
-async function place(c: Ctx, ref: string): Promise<void> {
+async function place(c: Ctx, { ref, region }: ChannelEntry): Promise<void> {
   try {
-    const region = await c.reg.region();
     if (!isRegion(region)) return;
     const found = await c.reg.resolveRef(ref);
     if (typeof found === "string") return;
