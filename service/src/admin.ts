@@ -97,6 +97,14 @@
 // ChangeEntry in src/account.ts. That's the email from Access's token, `service:<client
 // id>` for an Access service token, or `local` for /admin.
 //
+// The Account's region (#344, spec #327 "Regions"): one of Cloudflare's location hints
+// (src/region.ts), where its new Channels are made. Existing Channels stay where they are.
+//
+//   GET    /region                  {"region"}                                                  Owner, Admin
+//   PUT    /region                  {"region"} → {"region"}: new Channels are made there from   Owner
+//                                   now on. 400 for a region not one of src/region.ts's; 409
+//                                   if it is that region already
+//
 // And the Account's Radios (#206, RFC 0003, "The Admin's claim"):
 //
 //   GET    /radios                 {"list": [Radio, …]} the paired Radios, by name                Owner, Admin
@@ -285,6 +293,9 @@ export const ROUTES: readonly Route[] = [
   { method: "DELETE", path: new RegExp(`^/channels/${REF}/members/${REF}$`), roles: ADMINS, run: (c, m) => setMember(c, m, false) },
   // Today's use of the daily quota of transcribed minutes (#342, src/quota.ts).
   { method: "GET", path: /^\/quota$/, roles: ADMINS, run: async (c) => json(await c.reg.quota(now(c.env))) },
+  // The Account's region (#344): where its new Channels are made.
+  { method: "GET", path: /^\/region$/, roles: ADMINS, run: async (c) => json({ region: await c.reg.region() }) },
+  { method: "PUT", path: /^\/region$/, roles: OWNERS, run: setRegion },
 ];
 
 /** /admin/channels, /admin/changes and /admin/radios: the local-only way in, behind ADMIN_PLACEHOLDER and the test token. */
@@ -545,6 +556,14 @@ async function changes(c: Ctx): Promise<Response> {
   if (given !== null && !/^[1-9]\d{0,8}$/.test(given)) return json({ error: "limit is a whole number from 1" }, 400);
   const limit = given === null ? 50 : Math.min(Number(given), 500);
   return json({ list: await c.reg.changes(limit) });
+}
+
+/** An Owner changes the Account's region (#344): new Channels only; existing ones stay where they are. */
+async function setRegion(c: Ctx): Promise<Response> {
+  const b = await body(c.request);
+  if (!isRegion(b?.region)) return json({ error: `Give a region: one of ${REGIONS.join(", ")}` }, 400);
+  const done = await c.reg.setRegion(b.region, c.by);
+  return done === "same" ? json({ error: "The Account is in that region already" }, 409) : json(done);
 }
 
 async function create(c: Ctx): Promise<Response> {
