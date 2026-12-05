@@ -88,7 +88,7 @@ test("the list is the Radio's own Account's: another Account's Channels of the s
   assert.ok(!mine.list.some((c) => c.ref === bea.list[0].ref), "B's kitchen isn't on A's Radio's list");
 });
 
-test("a key in no Account is 403 not paired; a removed one 410 removed; a malformed one 400", async () => {
+test("a key in no Account is 403 Not paired; a removed one 410 Removed; a malformed one 400", async () => {
   time = clock();
   const w = await world();
   const radio = await w.pair("Kitchen R1", [w.register(FIRST).resolve("family").ref]);

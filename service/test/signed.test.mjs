@@ -45,7 +45,7 @@ test("a changed byte anywhere is a bad signature", async () => {
   assert.deepEqual(post, { status: 401, error: "Bad signature" }, "a method and body it didn't sign");
 });
 
-test("a ts more than 5 minutes off is 401 clock, either way", async () => {
+test("a ts more than 5 minutes off is 401 Clock, either way", async () => {
   for (const off of [-6, 6]) assert.deepEqual(await checkSigned(new Request(VECTOR_URL), null, VECTOR.ts + off * 60_000), { status: 401, error: "Clock" });
   assert.equal((await checkSigned(new Request(VECTOR_URL), null, VECTOR.ts + 4 * 60_000)).key, VECTOR.key);
 });

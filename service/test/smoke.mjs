@@ -498,7 +498,7 @@ const tokenQuery = `token=${encodeURIComponent(TOKEN ?? "")}`;
 const signedGet = (path, query = "") => me.signUrl("GET", `${BASE}${path}`, "", { query });
 const myList = async (etag) => fetch(await signedGet("/radio/channels"), etag ? { headers: { "If-None-Match": etag } } : {});
 const unpaired = await myList();
-check(unpaired.status === 403 && (await unpaired.json()).error === "Not paired", "before it is paired, GET /radio/channels is 403 not paired");
+check(unpaired.status === 403 && (await unpaired.json()).error === "Not paired", "before it is paired, GET /radio/channels is 403 Not paired");
 const [lounge, porch] = await Promise.all([`la-${RUN}`, `lb-${RUN}`].map((n) => adminApi("", "POST", { name: n }).then((r) => r.json())));
 const waiting = await me.pair("R1");
 const claimed = await fetch(`${BASE}/admin/radios?${tokenQuery}`, {
@@ -647,7 +647,7 @@ check(removedBy.status === 204 && kitchenR1.ws.readyState >= 2, `removed by the 
 check(!byName.got.some((m) => m.t === "channels") && byName.ws.readyState === 1, "a join by name on the same Channel stays, and hears no channels");
 await sleep(1000);
 const removed = await myList();
-check(removed.status === 410 && (await removed.json()).error === "Removed", "and its list is 410 removed");
+check(removed.status === 410 && (await removed.json()).error === "Removed", "and its list is 410 Removed");
 const removedJoin = await handshakeAt(await byRef(lounge.ref), "overline.v1");
 check(removedJoin.status === 410, `joining again by reference: 410 (${removedJoin.status})`);
 check((await changes("&limit=1").then((r) => r.json())).list[0]?.action === "removed Radio", "and one removed Radio entry");

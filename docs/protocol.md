@@ -1218,11 +1218,11 @@ nothing.
 {: title="/transcribe answers"}
 
 The service checks a request in this order, and answers the first that fails:
-the token or the signature and the key (401, 403, 410); the parameters and the
-Channel (400, 404); the Channel's mode (409); the Account's quota (429); the
-body (413, 400); then transcription (200, 502). A `Content-Length` over the
-limit is 413 before any other check, so a body that large is never read. The
-service reads the body only to check a signature before the quota check.
+a body over the limit (413), by its `Content-Length` before anything is read,
+or for a signed Turn once read; the token or the signature and the key (401,
+403, 410); the parameters and the Channel (400, 404); the Channel's mode (409);
+the Account's quota (429); the body (413, 400); then transcription (200, 502). The service reads the body only to check a signature
+before the quota check.
 
 A Radio MUST treat an answer from `/transcribe` that it does not know as a
 failure for that Turn: the Turn has no Transcript, and the Radio does not send

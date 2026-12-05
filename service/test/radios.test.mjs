@@ -46,7 +46,7 @@ test("asking again gives the same code while it's live, and a new one once it ha
   assert.ok(later.expires > first.expires);
 });
 
-test("the same nonce twice is 401 replayed; polling inside 2 s is 429 with Retry-After", () => {
+test("the same nonce twice is 401 Replayed; polling inside 2 s is 429 with Retry-After", () => {
   const { poll } = setUp();
   poll("key-a", { nonce: "same" });
   assert.deepEqual(poll("key-a", { nonce: "same" }), { status: 401, body: { error: "Replayed" } });
