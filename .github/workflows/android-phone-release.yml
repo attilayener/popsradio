@@ -13,21 +13,24 @@ name: Android phone release
 on:
   workflow_dispatch:
 
+# Read-only by default: only the last job, which runs no build code, can write.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: android-phone-release
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Signed phone APK on a Release
+  build:
+    name: Signed phone APK
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@v4
         with:
@@ -54,9 +57,30 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          # The run number goes up with every run of this workflow file, so each APK installs
+          # over the last. Renaming or re-making the file starts it again at 1: then add an offset.
           VERSION_CODE: ${{ github.run_number }}
           OUT: build/release
         run: bash android/ci/phone-release.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phone-release
+          path: build/release
+          retention-days: 7
+
+  release:
+    name: The Release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: phone-release
+          path: build/release
 
       - name: Make the Release
         env:
@@ -70,7 +94,7 @@ jobs:
 
           SHA-256: \`$(cut -d' ' -f1 build/release/pops-radio-phone.apk.sha256)\`
           EOF
-          gh release create "$TAG" --target "$GITHUB_SHA" --title "Android phone v${{ github.run_number }}" \
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Android phone v${{ github.run_number }}" \
             --notes-file build/release/notes.md --latest \
             build/release/pops-radio-phone.apk build/release/pops-radio-phone.apk.sha256
           echo "Released: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,6 +1,7 @@
 // The install page's choice of Release (#431).   node --test android-page/release.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { newestPhoneRelease, versionText, ASSET, LATEST_URL } from "./release.js";
 
 const release = (tag, { draft = false, prerelease = false, asset = ASSET, published = "2026-12-06T01:00:00Z" } = {}) => ({
@@ -37,8 +38,10 @@ test("no phone release, or not a list, is null: the page keeps its plain link", 
   assert.equal(newestPhoneRelease(null), null);
 });
 
-test("the plain link is the latest Release's APK", () => {
+test("the page's plain link, for no script, is the latest Release's APK", () => {
   assert.equal(LATEST_URL, "https://github.com/cgbarlow/popsradio/releases/latest/download/pops-radio-phone.apk");
+  const page = readFileSync(new URL("../android.html", import.meta.url), "utf8");
+  assert.ok(page.includes(`id="download" class="btn primary" href="${LATEST_URL}"`), "android.html's button has the plain link");
 });
 
 test("the version line names the version and its day", () => {

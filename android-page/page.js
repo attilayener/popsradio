@@ -1,7 +1,7 @@
 // The install page (android.html, #431): the site's look controls, and the download button
 // pointed at the newest phone Release, with its version. With no script, or if GitHub's API
 // doesn't answer, the button keeps its plain link to the latest Release's APK.
-import { RELEASES_API, newestPhoneRelease, versionText } from "./release.js?v=431";
+import { RELEASES_API, newestPhoneRelease, versionText } from "./release.js?v=431-review";
 
 const $ = (id) => document.getElementById(id);
 
@@ -32,6 +32,9 @@ try {
     $("download").href = newest.url;
     $("version").textContent = versionText(newest, navigator.language || "en-NZ");
   } else if (res.ok) {
+    // GitHub answered, and there's no phone Release yet: the plain link would be a 404.
+    $("download").removeAttribute("href");
+    $("download").setAttribute("aria-disabled", "true");
     $("version").textContent = "The first version isn't out yet. Please check back soon.";
   }
 } catch {

@@ -41,10 +41,13 @@ echo "--- apksigner verify"
 # TEMPORARY(hack day): the shared test token is baked into debug builds only.
 token=$(sed -n 's/^popsradio\.token=//p' "$here/android/secrets.properties" 2>/dev/null || true)
 if [[ -n $token ]]; then
-  if unzip -p "$apk" 'classes*.dex' | grep -a -q -F "$token"; then
-    echo "FAILED: the release APK carries the test token"; exit 1
-  fi
+  # A count, not grep -q: -q stops at the first match, and unzip's SIGPIPE would then fail the
+  # pipe and pass the check.
+  found=$(unzip -p "$apk" 'classes*.dex' | grep -a -c -F -- "$token" || true)
+  [[ $found == 0 ]] || { echo "FAILED: the release APK carries the test token"; exit 1; }
   echo "The test token isn't in the APK"
+else
+  echo "No test token in android/secrets.properties, so none to look for"
 fi
 
 mkdir -p "$OUT"

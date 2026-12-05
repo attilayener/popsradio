@@ -1,6 +1,6 @@
 // The Android install page on a phone (#431): at 320, 360 and 412 px, at every text size,
 // nothing is wider than the screen; the download button points at the newest phone Release
-// and names its version; the warning about the R1 is there; the computer-only hint isn't.
+// and names its version (before the first one, it's no link at all); the warning about the R1 is there; the computer-only hint isn't.
 //   node --test android-page/phone.test.mjs
 // It serves the repo, answers GitHub's Releases API with test data (no network needed), and
 // drives headless Chrome over the DevTools protocol: $CHROME, or one on the PATH. Without
@@ -24,6 +24,8 @@ const RELEASES = [
   { tag_name: "android-phone-v6", draft: false, prerelease: false, published_at: "2026-12-05T01:00:00Z",
     assets: [{ name: "pops-radio-phone.apk", browser_download_url: "https://example.test/v6.apk" }] },
 ];
+/** What the fake GitHub API answers: RELEASES, or no phone Release for the page before the first. */
+let answer = RELEASES;
 
 const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".mjs": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png" };
 
@@ -53,7 +55,7 @@ function findChrome() {
   return null;
 }
 
-/** A headless Chrome, one page, and the DevTools protocol to it. GitHub's API is answered from RELEASES. */
+/** A headless Chrome, one page, and the DevTools protocol to it. GitHub's API is answered with `answer`. */
 async function launch(bin) {
   const profile = await mkdtemp(join(tmpdir(), "android-page-"));
   const proc = spawn(bin, [
@@ -106,7 +108,7 @@ async function launch(bin) {
       if (m.sessionId !== sessionId) return;
       if (m.method === "Page.loadEventFired") loaded?.();
       if (m.method === "Fetch.requestPaused") {
-        const body = Buffer.from(JSON.stringify(RELEASES)).toString("base64");
+        const body = Buffer.from(JSON.stringify(answer)).toString("base64");
         page("Fetch.fulfillRequest", { requestId: m.params.requestId, responseCode: 200, body,
           responseHeaders: [{ name: "Content-Type", value: "application/json" }, { name: "Access-Control-Allow-Origin", value: "*" }] }).catch(() => {});
       }
@@ -187,4 +189,12 @@ test("android.html fits a phone, and offers the newest phone APK", { skip: !chro
       }
     }
   }
+
+  // Before the first phone Release: the button isn't a dead link.
+  answer = [RELEASES[0]];
+  t.after(() => (answer = RELEASES));
+  await browser.open(url);
+  await browser.eval(until(`document.getElementById("version").textContent.includes("isn't out yet")`));
+  assert.equal(await browser.eval(`document.getElementById("download").hasAttribute("href")`), false);
+  assert.equal(await browser.eval(`document.getElementById("download").getAttribute("aria-disabled")`), "true");
 });

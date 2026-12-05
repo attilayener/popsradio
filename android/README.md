@@ -154,12 +154,12 @@ Family install the phone app from [android.html](https://popsradio.chrisbarlow.n
 - **Over a debug build:** the debug key isn't the release key, so Android refuses to install a release over a debug build (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). Uninstall the debug build first; the phone then needs adding again.
 - **CI checks the same steps** on every pull request, with a throwaway key made on the runner (`ci.yml`, the android job).
 
-To build one here with the real key, without printing it:
+To build one here with the real key, without printing it. The brackets are a subshell, so the key leaves your shell with it, and no later `./gradlew` (with its daemon and configuration cache) sees it:
 
 ```
-set -a; . ~/.popsradio-keys/android-release.txt; set +a
-ANDROID_KEYSTORE_B64=$(base64 -w0 ~/.popsradio-keys/android-release.jks) VERSION_CODE=2 OUT=build/release \
-  bash android/ci/phone-release.sh          # from the repo root, with ANDROID_HOME set
+( set -a; . ~/.popsradio-keys/android-release.txt
+  ANDROID_KEYSTORE_B64=$(base64 -w0 ~/.popsradio-keys/android-release.jks)
+  VERSION_CODE=2 OUT=build/release bash android/ci/phone-release.sh )   # from the repo root, with ANDROID_HOME set
 ```
 
 ## Install on an R1

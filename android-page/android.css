@@ -13,6 +13,7 @@
 .install .get { margin: 28px 0; padding: 22px 20px; background: var(--panel); border: 1.5px solid var(--line); border-radius: var(--radius); }
 .install .get .btn { font-size: 1.15rem; padding: 16px 26px; max-width: 100%; }
 .install .get p { margin: 12px 0 0; }
+.install .get .btn[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
 
 /* On a computer: the page is for the phone. A phone never sees this. */
 .on-computer { display: none; }
