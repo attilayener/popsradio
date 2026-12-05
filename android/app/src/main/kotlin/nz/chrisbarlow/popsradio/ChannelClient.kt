@@ -52,6 +52,8 @@ class ChannelClient(
         fun onTranscripts(list: List<Transcript>)
         /** Someone flipped the Channel's Transcribe / Private switch (#124); [mode] has the new mode. */
         fun onPrivate(f: ChannelMode.Flip)
+        /** The Account's Transcripts were paused, or resumed early (#371); [paused] has it now. */
+        fun onPaused()
         /**
          * The Radio's Channel list needs fetching again (#208): a `channels` message, or the
          * service closed this Channel because an Admin archived or deleted it.
@@ -63,6 +65,12 @@ class ChannelClient(
 
     /** The Channel's Transcribe / Private mode, from `joined` and `private` (#124). Main thread only. */
     val mode = ChannelMode()
+
+    /** Whether the Account's Transcripts are paused, from `paused` and /transcribe's 429 (#371). Main thread only. */
+    val paused = TranscriptsPaused()
+
+    /** Now by the service's clock, which `paused`'s `resumes` is in: ours plus the offset from the last `Date` (RFC 0003). */
+    fun serviceNow() = System.currentTimeMillis() + link.offset
 
     private val main = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build()
@@ -87,12 +95,18 @@ class ChannelClient(
 
     /**
      * Our Turn ended: POST it to /transcribe on its own thread, unless the Channel was
-     * Private at any moment while it was held (#124, docs/protocol.md "Private"). The
-     * service sends its words back to everyone as `transcript` ("Transcripts").
+     * Private at any moment while it was held (#124, docs/protocol.md "Private"), or the
+     * Account's Transcripts are paused (#371). The service sends its words back to
+     * everyone as `transcript` ("Transcripts"). A Turn refused because they're paused is
+     * never sent again.
      */
     private fun transcribe(t: OwnTurnCollector.Turn) {
         if (!mode.mayTranscribe()) {
             Log.i(TAG, "Not transcribing our Turn ${t.spurt}: the Channel is Private")
+            return
+        }
+        if (paused.paused(serviceNow())) {
+            Log.i(TAG, "Not transcribing our Turn ${t.spurt}: the Account's Transcripts are paused")
             return
         }
         Thread {
@@ -110,8 +124,12 @@ class ChannelClient(
                 Log.i(TAG, "Transcribed our Turn ${t.spurt} (${"%.1f".format(t.seconds)} s): $words")
             } catch (e: Transcriber.Refused) {
                 Log.w(TAG, "Transcribing our Turn ${t.spurt} was refused: ${e.message}")
+                val resumes = e.resumes
                 val r = ChannelPlan.refused(e.status)
-                if (r != ChannelPlan.Refused.RECONNECT) main.post { if (running) events.onRefused(r, "Transcript refused (${e.message})") }
+                if (resumes != null) {
+                    // 429 Transcripts paused (#371): this Turn has no Transcript, and isn't sent again.
+                    main.post { if (running) { paused.update(TranscriptsPaused.Update(resumes)); events.onPaused() } }
+                } else if (r != ChannelPlan.Refused.RECONNECT) main.post { if (running) events.onRefused(r, "Transcript refused (${e.message})") }
             } catch (e: Exception) {
                 Log.w(TAG, "Transcribing our Turn ${t.spurt} failed: ${e.message}")
             }
@@ -308,6 +326,7 @@ class ChannelClient(
                 val arr = m.optJSONArray("members")
                 for (i in 0 until (arr?.length() ?: 0)) arr!!.getJSONObject(i).let { members[it.getInt("id")] = it.getString("name") }
                 mode.joined(ChannelMode.fromJoined(m))
+                paused.joined() // if the Account is still paused, a `paused` follows `transcripts`
                 events.onJoined(you, members, if (m.isNull("talking")) null else m.optInt("talking"))
             }
             "member" -> events.onMember(m.optInt("id"), m.optString("name"), m.optBoolean("present"))
@@ -328,6 +347,11 @@ class ChannelClient(
                 mode.flipped(it, SystemClock.elapsedRealtime())
                 Log.i(TAG, it.line)
                 events.onPrivate(it)
+            }
+            "paused" -> TranscriptsPaused.message(m)?.let {
+                paused.update(it)
+                Log.i(TAG, if (it.resumes != null) "The Account's Transcripts are paused until ${it.resumes}" else "The Account's Transcripts resumed")
+                events.onPaused()
             }
             "channels" -> events.onListChanged("the Channel list changed") // RFC 0004: fetch it again
             "end" -> {

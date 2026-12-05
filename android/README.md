@@ -50,6 +50,7 @@ The app for the flashed Rabbit R1s. It talks to the [channel service](../service
   - **The Channel list** is fetched at start, after a `channels` message, after a join refused with 404, after the service closes the Channel as `archived` or `deleted`, and every hour. It stays on its Channel while that's listed (showing a new name), else joins the first; an empty list is the pairing screen. A join refused with 410 (the Radio was removed) makes a new key and goes back to the pairing screen.
   - **To test against `wrangler dev` on the laptop** (debug builds only, remembered; `default` goes back): `adb -s <ip>:5555 reverse tcp:8803 tcp:8803`, then `--es service ws://127.0.0.1:8803`. The reverse tunnel goes through adb, so the laptop's firewall needn't open the port. Add the R1 through the local admin API: `POST /admin/radios {"code","name","channels"}` with the token.
   - `adb logcat -s PopsRadio PopsKey PopsChannel` shows the key, the Pairing code, "Added as R1 A", the list and each join.
+- **Transcripts paused** (`TranscriptsPaused`, #371, RFC 0007). When the Account's daily quota of transcribed minutes is used up, the top of the Transcripts says "Transcripts paused until 13:00" (with "tomorrow" if it's the next day here), in the R1's own time. It comes from a `paused` message or from /transcribe's 429, which the R1 reads `resumes` from; the line goes at `resumes` by the service's clock, on `paused` with `on: false`, and on every `joined`. While it shows, the R1 doesn't POST its Turns to /transcribe, and a refused Turn is never sent again. Turns, sounds and the Private chip are as before, and the line makes no sound and doesn't brighten a dimmed screen. `adb logcat -s PopsChannel` shows `The Account's Transcripts are paused until …`.
 - **Wi-Fi** is kept out of power save with a low-latency Wi-Fi lock while the radio screen is in front.
 
 To press the side button from the laptop, at the kernel so it goes through the Magisk remap: `tools/r1/hold-talk.sh <adb serial> <seconds>`.
@@ -108,10 +109,10 @@ That gives `app/build/outputs/apk/debug/app-debug.apk`, about 11 MB (4 MB before
 ## Install on an R1
 
 ```
-tools/r1/install-app.sh <adb serial> "R1 B"      # channel defaults to family
+tools/r1/install-app.sh <adb serial>
 ```
 
-This installs the APK, makes the two-button screen the home app, turns off the lock screen and LineageOS's "Discover Trust" hint, and stops the R1 waking itself after screen-off (Trust warnings and dozing off). It sets the display size and text size to small, as on R1 A and B, so more of a Transcript fits a line and the R1's small dialogs fit on screen, and turns on adb over Wi-Fi (below). It then opens the radio screen, which shows the pairing screen until an Admin adds the R1 in the Portal (#208); the name and Channel it passes are no longer used. Restart the R1 afterwards to clear any Trust alert already showing.
+This installs the APK, makes the two-button screen the home app, turns off the lock screen and LineageOS's "Discover Trust" hint, and stops the R1 waking itself after screen-off (Trust warnings and dozing off). It sets the display size and text size to small, as on R1 A and B, so more of a Transcript fits a line and the R1's small dialogs fit on screen, and turns on adb over Wi-Fi (below). It then opens the radio screen, which shows the pairing screen until an Admin adds the R1 in the Portal (#208), who names it then. The script takes no name or Channel. Restart the R1 afterwards to clear any Trust alert already showing.
 
 **While the radio screen is open, the R1 stays awake on purpose,** because the skeleton disconnects when its screen turns off. To save battery it dims to its lowest brightness after 30 s with nothing happening, and brightens at once when someone talks, a Member comes or goes, or the button, wheel or screen is touched (#96). Letting it sleep properly is #97. On the home buttons it sleeps after the normal 60 seconds. Its name and Channels are an Admin's, in the Portal (#208).
 

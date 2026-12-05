@@ -570,6 +570,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     private var drawnOn: LocalDate? = null // the day the times were drawn for: "7:51" turns into "Yesterday 7:51"
     private lateinit var modeChip: TextView
     private var chipShows: Boolean? = null // the mode the chip was last drawn for
+    private var pausedShows: String? = null // the paused line last drawn (#371)
     private lateinit var modeLine: TextView
 
     override fun onTranscript(t: Transcript) {
@@ -605,6 +606,15 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     private val endBanner = Runnable { showMode() }
 
+    // Transcripts paused (#371, docs/client-behaviour.md "Transcripts paused"): the Account's
+    // quota is used up. A steady line where the newest Transcript sits, with no sound, and a
+    // dimmed screen isn't brightened for it. The Private chip is separate and shows as before.
+    // The tick takes the line away at `resumes`.
+    override fun onPaused() = showTranscripts()
+
+    /** "Transcripts paused until 13:00", or null. */
+    private fun pausedLine() = client?.let { it.paused.line(it.serviceNow()) }
+
     /** The chip and the banner, as the Channel's mode says. */
     private fun showMode() {
         val c = client
@@ -633,12 +643,23 @@ class MainActivity : Activity(), ChannelClient.Events {
         }
     }
 
-    /** Draws the list again: at most 20 short rows, so it's cheap. GONE when there's nothing to show. */
+    /** Draws the list again, the paused line on top: at most 21 short rows, so it's cheap. GONE when there's nothing to show. */
     private fun showTranscripts() {
         transcriptRows.removeAllViews()
         drawnOn = LocalDate.now()
+        pausedShows = pausedLine()
+        pausedShows?.let { transcriptRows.addView(pausedRow(it)) }
         transcripts.items.forEachIndexed { i, t -> transcriptRows.addView(transcriptRow(t, newest = i == 0)) }
-        transcriptScroll.visibility = if (transcripts.items.isEmpty()) View.GONE else View.VISIBLE
+        transcriptScroll.visibility = if (transcripts.items.isEmpty() && pausedShows == null) View.GONE else View.VISIBLE
+    }
+
+    /** The paused line: plain, in the older Transcripts' ink, with no colour of its own. */
+    private fun pausedRow(line: String) = TextView(this).apply {
+        text = line
+        textSize = 18f
+        setTypeface(typeface, Typeface.ITALIC)
+        setTextColor(ink(0xCC))
+        setPadding(0, 8, 8, 0)
     }
 
     /**
@@ -685,7 +706,8 @@ class MainActivity : Activity(), ChannelClient.Events {
     private val tick = object : Runnable {
         override fun run() {
             applyDim(); showPanel(); showMode()
-            if (drawnOn != LocalDate.now()) showTranscripts() // past midnight: "Yesterday 7:51"
+            // Past midnight ("Yesterday 7:51"), or the paused line came or went (at `resumes`, #371).
+            if (drawnOn != LocalDate.now() || pausedLine() != pausedShows) showTranscripts()
             ticker.postDelayed(this, 1_000)
         }
     }
