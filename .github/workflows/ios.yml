@@ -162,19 +162,28 @@ jobs:
 
       # A heard Turn (#301): the tone talker sends 3 s of 440 Hz, 150 codec 0 Frames, and the
       # app's log says how its playout played them. Nothing is listened to; the line is the check.
+      # A screenshot starves the runner for seconds, long enough for the tone talker to miss the
+      # silence rule, so it's taken during a second Turn whose outcome isn't checked.
       - name: Play a Turn from the tone talker
         run: |
-          BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN \
-            node ../service/test/tone-talker.mjs --channel "$POPSRADIO_LIVE_CHANNEL" --name Tone --seconds 3 > build/tone-talker.log 2>&1 &
-          talker=$!
-          sleep 2
-          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-listening.png
-          status=0; wait $talker || status=$?
+          tone() {
+            BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN \
+              node ../service/test/tone-talker.mjs --channel "$POPSRADIO_LIVE_CHANNEL" --name Tone --seconds "$1"
+          }
+          status=0; tone 3 > build/tone-talker.log 2>&1 || status=$?
           sleep 2
           cat build/tone-talker.log
           cat build/app.log
           if [ "$status" != 0 ]; then echo "The tone talker's Turn failed ($status)"; exit 1; fi
-          grep -E '^PopsRadio: Turn played: 150 Frames, 0 gaps, [0-9]+ stalls, [0-9]+ skipped, 0 underruns$' build/app.log
+          grep -m1 '^PopsRadio: Turn played:' build/app.log \
+            | grep -E '^PopsRadio: Turn played: 150 Frames, 0 gaps, [0-9]+ stalls, [0-9]+ skipped, 0 underruns$'
+
+          # LISTENING, for the PR.
+          tone 10 > build/tone-talker-2.log 2>&1 &
+          talker=$!
+          sleep 3
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-listening.png
+          wait $talker || true
 
       - name: wrangler dev log
         if: always()
@@ -189,6 +198,7 @@ jobs:
             ios/build/pops-radio-listening.png
             ios/build/app.log
             ios/build/tone-talker.log
+            ios/build/tone-talker-2.log
             ios/build/xcodebuild-test.log
             ios/build/second-member.log
             ios/swift-test-macos.log
