@@ -27,8 +27,13 @@
 // when adding them, by email or by Invite. Owners and Admins have every Channel. The
 // Invites themselves are in the directory, which a link reaches with no Account in hand;
 // the register writes their entries in the record of changes.
+//
+// It also keeps the Account's daily quota of transcribed minutes and today's use (#342,
+// RFC 0007; see src/quota.ts): the quota in `settings` once a Steward sets one, and the
+// ms of audio transcribed on the current UTC day in `usage`, one row, replaced each day.
 
 import { DurableObject } from "cloudflare:workers";
+import { dayOf, DEFAULT_MINUTES, nextMidnight, type Quota } from "./quota.ts";
 import { Radios, type CodeEntry, type MemberEntry, type PairAnswer, type PairedRadio, type RadioAction, type RadioEdit, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
 
 export interface ChannelEntry {
@@ -64,6 +69,7 @@ export type Action =
   | "left"
   | "removed"
   | "changed Person Channels"
+  | "quota changed"
   | RadioAction
   | InviteAction;
 
@@ -111,6 +117,9 @@ export interface PersonEntry {
  * Channels the Person was given with it (empty for none); `unlinked Radio` names the
  * Person it followed. `changed Person Channels` has `ref` null, `name` the Person, and
  * `order` the names of their Channels now, in the Account's order.
+ *
+ * `quota changed` (#342), by the Steward who set it, has `ref` and `name` null, the daily
+ * quota before in `from` (its minutes, as text, as `from` always is) and after in `minutes`.
  */
 export interface ChangeEntry {
   at: string; // ISO time
@@ -122,6 +131,7 @@ export interface ChangeEntry {
   order?: string[];
   role?: Role;
   person?: string;
+  minutes?: number;
 }
 
 /** Why an Admin's change was refused, or the Channel it made or changed. */
@@ -178,6 +188,7 @@ interface ChangeRow {
   order_names: string | null;
   role: string | null;
   person: string | null;
+  minutes: number | null;
   [key: string]: SqlStorageValue;
 }
 
@@ -191,6 +202,7 @@ const changeEntry = (r: ChangeRow): ChangeEntry => ({
   ...(r.order_names !== null && { order: JSON.parse(r.order_names) as string[] }),
   ...(r.role !== null && { role: r.role as Role }),
   ...(r.person !== null && { person: r.person }),
+  ...(r.minutes !== null && { minutes: r.minutes }),
 });
 
 interface Row {
@@ -241,6 +253,12 @@ export class Account extends DurableObject<Env> {
     if (!this.sql.exec<{ name: string }>("PRAGMA table_info(audit)").toArray().some((c) => c.name === "person")) {
       this.sql.exec("ALTER TABLE audit ADD COLUMN person TEXT");
     }
+    // A quota's minutes after a `quota changed` entry (#342).
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(audit)").toArray().some((c) => c.name === "minutes")) {
+      this.sql.exec("ALTER TABLE audit ADD COLUMN minutes INTEGER");
+    }
+    // Today's use of the quota (#342): the UTC day, by its first ms, and the ms of audio transcribed on it.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS usage (day INTEGER PRIMARY KEY, ms INTEGER NOT NULL)");
     // Each name once only, so a deleted `family` stays deleted.
     this.sql.exec("CREATE TABLE IF NOT EXISTS moves (name TEXT PRIMARY KEY)");
     // The Account's own settings (its region) and its Persons with their roles (#334).
@@ -683,15 +701,67 @@ export class Account extends DurableObject<Env> {
     return true;
   }
 
+  /** The daily quota of transcribed minutes (#342): a Steward's, or the default. */
+  private quotaMinutes(): number {
+    const set = this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'quota'").toArray()[0];
+    return set ? Number(set.value) : DEFAULT_MINUTES;
+  }
+
+  /** The ms of audio transcribed on the UTC day `now` falls on. */
+  private usedMs(now: number): number {
+    return this.sql.exec<{ ms: number }>("SELECT ms FROM usage WHERE day = ?", dayOf(now)).toArray()[0]?.ms ?? 0;
+  }
+
+  /** The quota and today's use at `now` (#342), as the Portal and the Steward see them. */
+  quota(now: number): Quota {
+    const minutes = this.quotaMinutes();
+    const used = this.usedMs(now);
+    return { minutes, usedSeconds: Math.round(used / 1000), paused: used >= minutes * 60_000, resumes: nextMidnight(now) };
+  }
+
+  /** When the Account's Transcripts resume, if they are paused at `now` (RFC 0007); otherwise null. */
+  pausedUntil(now: number): number | null {
+    const q = this.quota(now);
+    return q.paused ? q.resumes : null;
+  }
+
+  /**
+   * Counts `ms` of transcribed audio against the UTC day `now` falls on (#342). Returns when
+   * Transcripts resume if this Turn took the Account to its quota, so its Radios must be
+   * told; otherwise null. Earlier days' use is forgotten.
+   */
+  useTranscribed(ms: number, now: number): number | null {
+    const wasPaused = this.quota(now).paused;
+    this.sql.exec("DELETE FROM usage WHERE day <> ?", dayOf(now));
+    this.sql.exec("INSERT INTO usage (day, ms) VALUES (?, ?) ON CONFLICT (day) DO UPDATE SET ms = ms + excluded.ms", dayOf(now), ms);
+    const q = this.quota(now);
+    return q.paused && !wasPaused ? q.resumes : null;
+  }
+
+  /**
+   * A Steward sets the daily quota (#342), with one `quota changed` entry, unless it is the
+   * same. Returns the quota now, what it was, and what the Account's Radios must be told:
+   * paused until `resumes`, resumed (null), or nothing (undefined).
+   */
+  setQuota(minutes: number, by: string, now: number): { quota: Quota; from: number; tell?: number | null } {
+    const before = this.quota(now);
+    if (minutes === before.minutes) return { quota: before, from: before.minutes };
+    this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('quota', ?)", String(minutes));
+    this.record(by, "quota changed", { from: String(before.minutes), minutes });
+    const quota = this.quota(now);
+    const tell = quota.paused === before.paused ? undefined : quota.paused ? quota.resumes : null;
+    return { quota, from: before.minutes, ...(tell !== undefined && { tell }) };
+  }
+
   /** The newest `limit` entries in the record of changes, newest first. */
   changes(limit: number): ChangeEntry[] {
     return this.sql.exec<ChangeRow>("SELECT * FROM audit ORDER BY id DESC LIMIT ?", limit).toArray().map(changeEntry);
   }
 
   /** Writes one entry in the record of changes, and a line in the Worker's logs. */
-  private record(admin: string, action: Action, c: { ref?: string; name?: string; from?: string; order?: string[]; role?: Role; person?: string }): void {
+  private record(admin: string, action: Action, c: { ref?: string; name?: string; from?: string; order?: string[]; role?: Role; person?: string; minutes?: number }): void {
     this.sql.exec(
-      "INSERT INTO audit (at, admin, action, ref, name, from_name, order_names, role, person) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO audit (at, admin, action, ref, name, from_name, order_names, role, person, minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       Date.now(),
       admin,
       action,
@@ -701,8 +771,11 @@ export class Account extends DurableObject<Env> {
       c.order ? JSON.stringify(c.order) : null,
       c.role ?? null,
       c.person ?? null,
+      c.minutes ?? null,
     );
-    const what = c.order
+    const what = c.minutes !== undefined
+      ? `${c.from} -> ${c.minutes} minutes`
+      : c.order
       ? `${c.ref ? `${c.ref} ${c.name}: ` : ""}${c.order.join(", ")}`
       : c.role !== undefined
         ? c.from !== undefined ? `${c.name} ${c.from} -> ${c.role}` : `${c.name} as ${c.role}`

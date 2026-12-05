@@ -278,6 +278,20 @@ Anyone applies to the beta from the site's beta page, `beta.html`, and Stewards 
 
 `test/beta.test.mjs` covers applying, the refusals, the rate limit and who may list, `test/beta-review.test.mjs` reviewing, withdrawing and erasing, and `test/beta-invite.test.mjs` inviting, resending, revoking and opening the link, through the Worker with Turnstile's and the outbox's stand-ins and a stand-in clock. The smoke checks apply against `wrangler dev` with the real test keys, then list, note, approve and filter as a Steward, invite, resend, revoke and invite again, and withdraw.
 
+## The daily quota of transcribed minutes (#342, RFC 0007)
+
+Each Account has a daily quota of transcribed minutes: **15** unless a Steward sets another. `src/quota.ts` has the rules and shapes; the Account's register keeps the quota and today's use. The day is the **UTC** day, 00:00 to 00:00 UTC.
+
+**What counts.** The seconds of audio in every Turn `POST /transcribe` answers 200 for, with a Channel or without, by the WAV's length, against the Account the request resolves to. Refused Turns (Private, past the quota, not a WAV, a failed transcription) count nothing.
+
+**Past it.** The Turn that takes the Account to its quota is transcribed and sent in full, and then every connection on every Channel in use of the Account hears `{"t":"paused","on":true,"resumes":<ms>}`. From then `/transcribe` answers **429** `{"error":"Transcripts paused","resumes":<ms>}` with `Retry-After`, the whole seconds to `resumes` (the next 00:00 UTC), and transcribes, sends, keeps and counts nothing. RFC 0007's order: the credential, the parameters and the Channel, Private's 409, then the 429, then the body's 413 and `Not a WAV`; an unsigned request's audio isn't read before the 429. A Radio that joins while paused hears `paused` straight after `joined` and `transcripts`. Nothing is sent at 00:00 UTC: Radios clear the pause at `resumes`. `/transcripts` and the Turns themselves never change.
+
+**A Steward sets it:** `PUT /portal/api/beta/accounts/<account id>/quota` `{"minutes": 0 to 1440}` → `{"minutes", "usedSeconds", "paused", "resumes"}`. It writes a `set quota` entry in the Steward record and a `quota changed` entry, by the Steward, in the Account's record of changes; the same quota again, or a refused request, writes none. Lowering it to today's use or below sends `paused` on; raising it above today's use while paused sends `{"t":"paused","on":false}`. 404 to anyone but a Steward, and for an Account that doesn't exist. `TEMPORARY(hack day):` `/admin/beta/accounts/<id>/quota`, as the local Steward, reaches the first Account only, by its id or as `first`.
+
+**Owners and Admins see today's use:** `GET /portal/api/quota` → the same shape; the Portal shows it as one small line under the Account.
+
+`test/quota.test.mjs` covers all of this through the Worker, with real Channel objects, a stand-in clock (`CLOCK`) and `FAKE_TRANSCRIPT`; `test/isolation.test.mjs` has both routes.
+
 ## The Account's Channels (#203)
 
 The service keeps a register of each Account's Channels, as spec #200 and [ADR 0001](../docs/adr/0001-channel-identity-is-a-reference.md) set out. Each Channel has:

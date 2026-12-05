@@ -56,7 +56,11 @@
 //   DELETE /beta/applications/<id>/invite        → Application: its Invite revoked, pending or
 //                                     expired, and it's approved again. 409 unless it's invited
 //   GET  /beta/record?limit=N         {"list": [{"at", "by", "action", "application"}, …]}: the
-//                                     Steward record, newest first; N 1 to 500, default 50
+//                                     Steward record, newest first; N 1 to 500, default 50. A
+//                                     `set quota` entry has "account", "minutes" and "from" in
+//                                     place of "application"
+//   PUT  /beta/accounts/<id>/quota    {"minutes"}: sets an Account's daily quota of transcribed
+//                                     minutes (#342; see src/quota.ts)
 //
 // An Invite here (#333, spec #327 "Invites") is {"id", "email", "role", "by", "made",
 // "expires", "state"}: one use, 7 days, to start a new Account as its Owner; "state" is
@@ -71,11 +75,13 @@
 //
 // TEMPORARY(hack day): /admin/beta/…, the same Steward routes without Access, for local
 // checks only, as /admin/channels: behind ADMIN_PLACEHOLDER and the test token, acting as
-// the Steward `local`.
+// the Steward `local`. Like the test token everywhere (#334), it reaches the first Account
+// only, by its id or as `first`: any other Account is 404 to it, as one that doesn't exist.
 
 import { identify, hasTestToken } from "./identity.ts";
 import { allowedOrigin } from "./transcribe.ts";
-import { directory } from "./which-account.ts";
+import { directory, registerOf } from "./which-account.ts";
+import { goodMinutes, MAX_MINUTES, tellPaused } from "./quota.ts";
 import { INVITE_DAYS, now } from "./clock.ts";
 import { hashOf, newId, newToken } from "./random.ts";
 import { humanCheckOf, siteKey } from "./turnstile.ts";
@@ -118,13 +124,17 @@ export interface Application extends Answers {
 /** An Application as the Beta list shows it. */
 export type Summary = Pick<Application, "id" | "made" | "status" | "changed" | "name" | "email" | "country" | "city" | "group" | "size">;
 
-/** An entry in the Steward record: by a Steward's email, `applicant`, or `service`. */
-export interface RecordEntry {
-  at: string;
-  by: string;
-  action: "applied" | "noted" | "approved" | "declined" | "withdrawn" | "erased" | "invited" | "resent" | "revoked";
-  application: string;
-}
+/** What a Steward record entry about an Application says was done to it: its Invite's too (#333). */
+export type ApplicationAction = "applied" | "noted" | "approved" | "declined" | "withdrawn" | "erased" | "invited" | "resent" | "revoked";
+
+/**
+ * An entry in the Steward record: by a Steward's email, `applicant`, or `service`. About an
+ * Application, by its id; or (#342) a Steward setting an Account's daily quota, by the
+ * Account's id, with the minutes before in `from` and after in `minutes`.
+ */
+export type RecordEntry =
+  | { at: string; by: string; action: ApplicationAction; application: string }
+  | { at: string; by: string; action: "set quota"; account: string; minutes: number; from: number };
 
 /** A Steward's private note on an Application: who wrote it, when, and what. */
 export interface Note {
@@ -282,6 +292,8 @@ export interface StewardCtx {
   env: Env;
   url: URL;
   by: string;
+  /** TEMPORARY(hack day): the local Steward of /admin/beta, which reaches the first Account only. */
+  local: boolean;
 }
 
 /** One Steward route: its method and path (after /portal/api/beta or /admin/beta). */
@@ -303,6 +315,7 @@ export const STEWARD_ROUTES: readonly StewardRoute[] = [
   { method: "DELETE", path: new RegExp(`^/applications/${ID}/invite$`), run: revokeInvite },
   { method: "POST", path: new RegExp(`^/applications/${ID}/invite/resend$`), run: resend },
   { method: "GET", path: /^\/record$/, run: record },
+  { method: "PUT", path: /^\/accounts\/([^/]+)\/quota$/, run: setQuota },
 ];
 
 const NO_APPLICATION = () => json({ error: "No such Application" }, 404);
@@ -364,7 +377,34 @@ export async function stewardApi(request: Request, env: Env, url: URL): Promise<
   if (here.length === 0) return notFound();
   const route = here.find((r) => r.method === request.method);
   if (!route) return json({ error: `Only ${here.map((r) => r.method).join(" or ")}` }, 405);
-  return route.run({ request, env, url, by }, route.path.exec(path)!);
+  return route.run({ request, env, url, by, local: by === "local" }, route.path.exec(path)!);
+}
+
+/**
+ * A Steward sets an Account's daily quota of transcribed minutes (#342): checked, set, then
+ * an entry in the Steward record (the register writes the Account's), then the Account's
+ * Radios are told if that paused or resumed its Transcripts. The same quota writes nothing.
+ */
+async function setQuota(c: StewardCtx, [, encoded]: RegExpExecArray): Promise<Response> {
+  let account: string;
+  try {
+    account = decodeURIComponent(encoded);
+  } catch {
+    return json({ error: "No such Account" }, 404);
+  }
+  const dir = directory(c.env);
+  // TEMPORARY(hack day): the local Steward reaches the first Account only, by its id or as `first`.
+  if (c.local && account === "first") account = await dir.firstAccount();
+  const reaches = c.local ? account === (await dir.firstAccount()) : await dir.hasAccount(account);
+  if (!reaches) return json({ error: "No such Account" }, 404);
+  const b = await body(c.request);
+  if (!goodMinutes(b?.minutes)) return json({ error: `Give minutes: a whole number from 0 to ${MAX_MINUTES}` }, 400);
+  const reg = registerOf(c.env, account);
+  const t = now(c.env);
+  const set = await reg.setQuota(b.minutes, c.by, t);
+  if (set.from !== set.quota.minutes) await dir.noteQuota(t, c.by, account, set.quota.minutes, set.from);
+  if (set.tell !== undefined) await tellPaused(c.env, reg, set.tell);
+  return json(set.quota);
 }
 
 /** The Steward record, newest first: `limit` entries, 50 unless it says, 500 at most. */

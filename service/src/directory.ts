@@ -22,7 +22,8 @@
 //   steward_record
 //               the Steward record (#331, ADR 0002): who did what to which Application, and
 //               when. By an Application's id only, so it keeps nothing of an applicant's
-//               once their Application is erased. Separate from every Account's record
+//               once their Application is erased. Separate from every Account's record.
+//               Also a Steward setting an Account's quota (#342), by the Account's id
 //   beta_notes  each Steward's private notes on an Application (#332), erased with it
 //   beta_tries, beta_salt
 //               when each sender tried to apply, for the rate limit, by their IP address's
@@ -64,7 +65,7 @@ import type { Role } from "./account.ts";
 import { Radios, newRef, type CodeEntry, type PairAnswer, type Waiting } from "./radios.ts";
 import { INVITE_MS, ERASE_MS, now } from "./clock.ts";
 import { hashOf, newToken } from "./random.ts";
-import type { Answers, Application, Note, RecordEntry, Status, Summary } from "./beta.ts";
+import type { Answers, Application, ApplicationAction, Note, RecordEntry, Status, Summary } from "./beta.ts";
 
 /** Where an Invite is: waiting to be used, or used, revoked or expired. */
 export type InviteState = "pending" | "used" | "revoked" | "expired";
@@ -209,6 +210,12 @@ export class Directory extends DurableObject<Env> {
       hash TEXT NOT NULL UNIQUE,
       answers TEXT NOT NULL)`);
     this.sql.exec("CREATE TABLE IF NOT EXISTS steward_record (at INTEGER NOT NULL, by TEXT NOT NULL, action TEXT NOT NULL, application TEXT NOT NULL)");
+    // A `set quota` entry's Account and minutes (#342). Its `application` is "".
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(steward_record)").toArray().some((c) => c.name === "account")) {
+      this.sql.exec("ALTER TABLE steward_record ADD COLUMN account TEXT");
+      this.sql.exec("ALTER TABLE steward_record ADD COLUMN minutes INTEGER");
+      this.sql.exec("ALTER TABLE steward_record ADD COLUMN from_minutes INTEGER");
+    }
     this.sql.exec("CREATE TABLE IF NOT EXISTS beta_tries (sender TEXT NOT NULL, at INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS beta_notes (application TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS beta_salt (salt TEXT NOT NULL, made INTEGER NOT NULL)");
@@ -429,13 +436,32 @@ export class Directory extends DurableObject<Env> {
 
   /** The Steward record, newest first: `limit` entries. */
   async stewardRecord(limit: number): Promise<RecordEntry[]> {
+    type Row = { at: number; by: string; action: string; application: string; account: string | null; minutes: number | null; from_minutes: number | null };
     return this.sql
-      .exec<{ at: number; by: string; action: string; application: string }>("SELECT * FROM steward_record ORDER BY rowid DESC LIMIT ?", limit)
+      .exec<Row>("SELECT * FROM steward_record ORDER BY rowid DESC LIMIT ?", limit)
       .toArray()
-      .map((r) => ({ at: new Date(r.at).toISOString(), by: r.by, action: r.action as RecordEntry["action"], application: r.application }));
+      .map((r): RecordEntry => {
+        const at = new Date(r.at).toISOString();
+        if (r.action === "set quota") return { at, by: r.by, action: "set quota", account: r.account!, minutes: r.minutes!, from: r.from_minutes! };
+        return { at, by: r.by, action: r.action as ApplicationAction, application: r.application };
+      });
   }
 
-  private record(now: number, by: string, action: RecordEntry["action"], application: string): void {
+  /** A Steward set Account `account`'s daily quota from `from` minutes to `minutes` (#342): its entry in the Steward record. */
+  async noteQuota(now: number, by: string, account: string, minutes: number, from: number): Promise<void> {
+    this.sql.exec(
+      "INSERT INTO steward_record (at, by, action, application, account, minutes, from_minutes) VALUES (?, ?, 'set quota', '', ?, ?, ?)",
+      now, by, account, minutes, from,
+    );
+  }
+
+  /** Whether `id` is an Account's (#342: a Steward names one by its id). */
+  async hasAccount(id: string): Promise<boolean> {
+    await this.settle();
+    return this.sql.exec("SELECT 1 FROM accounts WHERE id = ?", id).toArray().length > 0;
+  }
+
+  private record(now: number, by: string, action: ApplicationAction, application: string): void {
     this.sql.exec("INSERT INTO steward_record (at, by, action, application) VALUES (?, ?, ?, ?)", now, by, action, application);
   }
 

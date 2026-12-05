@@ -66,6 +66,12 @@
 //   DELETE /me/radios/<ref>         204: signs one of their own Radios out. It is removed as       Anyone
 //                                   DELETE /radios/<ref> does. 404 for any Radio not theirs
 //
+// The Account's daily quota of transcribed minutes (#342; see src/quota.ts):
+//
+//   GET    /quota                   {"minutes", "usedSeconds", "paused", "resumes"}: the quota,  Owner, Admin
+//                                   today's use (the UTC day), and the next 00:00 UTC. Only a
+//                                   Steward sets the quota
+//
 // A Channel is {"ref", "name", "position", "archived"}. Names follow the join URL's
 // rule: 1 to 32 of a-z, 0-9 and '-'. 400 for a bad body, 404 for an unknown ref or
 // Person, 405 for a method a path doesn't have. <who> is the Person's email (or
@@ -265,6 +271,8 @@ export const ROUTES: readonly Route[] = [
   { method: "GET", path: new RegExp(`^/channels/${REF}/members$`), roles: ADMINS, run: members },
   { method: "PUT", path: new RegExp(`^/channels/${REF}/members/${REF}$`), roles: ADMINS, run: (c, m) => setMember(c, m, true) },
   { method: "DELETE", path: new RegExp(`^/channels/${REF}/members/${REF}$`), roles: ADMINS, run: (c, m) => setMember(c, m, false) },
+  // Today's use of the daily quota of transcribed minutes (#342, src/quota.ts).
+  { method: "GET", path: /^\/quota$/, roles: ADMINS, run: async (c) => json(await c.reg.quota(now(c.env))) },
 ];
 
 /** /admin/channels, /admin/changes and /admin/radios: the local-only way in, behind ADMIN_PLACEHOLDER and the test token. */

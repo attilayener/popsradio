@@ -38,6 +38,19 @@ Playback starts 80 ms after the first Frame of a Turn arrives, to absorb uneven 
 - **Each shows its time:** "7:51" today, "Yesterday 7:51", then "Tue 3 Dec 7:51", in the Radio's own time zone.
 - **Coming on the Channel,** the `transcripts` list replaces whatever the Radio was showing.
 
+## Transcripts paused
+
+When the Account's Transcripts are paused ([Overline](protocol.md#transcripts-paused)):
+
+- **A steady line where the newest Transcript sits:** "Transcripts paused until 1:00 pm". The time is `resumes` in the Radio's own time zone, in the format it shows Transcript times in, with "tomorrow" when it falls on the next day there. 00:00 UTC is 1:00 pm in New Zealand in summer and 4:00 pm the day before in California, so the Radio never says "until midnight" or "until tomorrow" on its own. Older Transcripts stay listed above it.
+- **No sound, no colour, nothing on the talk button.** Nobody on the Channel did anything, so there is no chime as there is for Private. The screen states and sounds of every Turn are as before.
+- **The Talker whose Turn was refused** sees the same line, not an error.
+- **When it clears,** at `resumes` or on `paused` with `on: false`, the line goes quietly, and the next Turn's Transcript appears as usual.
+- **A dimmed screen is not brightened** for it, and a sleeping R1 is not woken.
+- **The Private chip is separate.** A Private Channel shows its chip as before, and the paused line shows as well, since it is about the Account and matters as soon as Private is turned off.
+
+From [RFC 0007](rfcs/0007-transcripts-paused.md), #341.
+
 ## Private
 
 - **The Private control** is a small chip that reads "Private: off" (an open padlock, quiet) or "Private: on" (a closed padlock, filled), the same width both ways. One tap flips it, with no confirm.
@@ -51,6 +64,17 @@ A paired Radio fetches a new Channel list at the times [Overline lists](protocol
 
 - **Its Channel is still listed:** it stays on it and leaves the connection alone. A renamed Channel is still listed, because its reference is the same and only its Channel name changed. The Radio shows the new name.
 - **Its Channel is gone from the list:** it leaves that Channel and joins the first Channel on the list.
-- **The list is empty:** it shows its pairing screen.
+- **The list is empty:** a Radio paired by code shows its pairing screen. A signed-in Radio shows "Signed in as pat@example.com. Ask an Admin to give you Channels" instead, and never a Pairing code.
 
 Decided on #291.
+
+## Signing in
+
+Only a Radio that a person can sign in on (talk.html, the phone apps) does these. The R1 and the puck never sign in, and show only the Pairing code. From [RFC 0006](rfcs/0006-signed-in-radio.md), #317.
+
+- **The pairing screen gains a second way in.** The Pairing code stays first; beneath it, "Or sign in, if an Admin has added you".
+- **Choosing an Account** shows the `choose` answer's names as a plain list.
+- **While signed in,** the Radio's settings show "Signed in as pat@example.com, in The Barlows" and a **Sign out** button. Sign out asks once ("This Radio will leave all your Channels"), then signs out.
+- **The refusals** show their words in the site's voice: `Not in an Account` as "Ask an Admin to add you", with the email; `Already paired` as "This Radio is already set up. Ask an Admin to link it to you"; `Name taken` and `Bad name` by asking for another name.
+- **A Radio never suggests a name from the Person's email,** since every Member hears it.
+- **After a 410, it never signs in again by itself.** It forgets its key, makes a new one and shows its pairing screen with the sign-in beneath. A person has to choose to sign in again, so a lost phone an Admin removed doesn't come straight back.

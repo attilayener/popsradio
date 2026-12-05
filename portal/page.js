@@ -10,6 +10,7 @@ import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inv
 import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=333-invite";
 import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=333-invite";
 import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=333-invite";
+import { quotaText } from "./portal.js?v=333-invite";
 
 let accounts = []; // the Person's Accounts, with their role in each (#337)
 let current = null; // the chosen Account's id, which every call names
@@ -745,6 +746,7 @@ function openAccount() {
   $("account-bar").hidden = !a;
   $("manage").hidden = true;
   $("no-role").hidden = true;
+  $("quota").hidden = true;
   $("mine").hidden = true;
   mine = null;
   channels = [];
@@ -777,7 +779,21 @@ function openAccount() {
   }
   $("manage").hidden = false;
   loadPeople();
+  loadQuota();
   return act(() => api.list());
+}
+
+/** Today's use of the quota (#342): one small line, or none if it couldn't be had. */
+async function loadQuota() {
+  const shown = current;
+  try {
+    const q = await api.quota();
+    if (current !== shown) return;
+    $("quota").textContent = quotaText(q);
+    $("quota").hidden = false;
+  } catch {
+    // Only a line: the rest of the page says what's wrong, if anything.
+  }
 }
 
 $("account").onchange = (e) => {

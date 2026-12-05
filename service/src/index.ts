@@ -12,6 +12,7 @@ import { accountOf, registerOf } from "./which-account";
 import { transcribe, transcripts } from "./transcribe";
 import { radioPair } from "./radio";
 import { betaPublic, stewardApi } from "./beta";
+import { addPaused } from "./quota";
 
 export { Channel } from "./channel";
 export { Account } from "./account";
@@ -22,7 +23,8 @@ export interface Route {
   /**
    * The path, with `:ref` for a Channel's or a Radio's reference, `:radio` for a Radio's after a Channel's, `:reference` for one as a
    * Radio sends it (any segment: the route answers 400 for one that breaks RFC 0004's rule),
-   * `:channel` for a Channel's name, `:application` for a beta Application's id, `:who` for a Person's URL-encoded email, and `:code` for a Pairing code as typed.
+   * `:channel` for a Channel's name, `:application` for a beta Application's id, `:who` for a Person's URL-encoded email,
+   * `:code` for a Pairing code as typed, and `:account` for an Account's id.
    */
   path: string;
   methods: string[];
@@ -80,6 +82,7 @@ export const ROUTES: Route[] = [
   { path: "/portal/api/invites/accept", methods: ["POST"], handle: portalApi },
   { path: "/portal/api/invites/open", methods: ["POST"], handle: portalApi },
   { path: "/portal/api/invites/:invite", methods: ["DELETE"], handle: portalApi },
+  { path: "/portal/api/quota", methods: ["GET"], handle: portalApi },
   // The beta (#331): applying from the site, and the Steward area, which names no Account.
   { path: "/beta/turnstile", methods: ["GET", "OPTIONS"], handle: betaPublic },
   { path: "/beta/apply", methods: ["POST", "OPTIONS"], handle: betaPublic },
@@ -91,11 +94,13 @@ export const ROUTES: Route[] = [
     { path: `${base}/applications/:application/invite`, methods: ["POST", "DELETE"], handle: stewardApi },
     { path: `${base}/applications/:application/invite/resend`, methods: ["POST"], handle: stewardApi },
     { path: `${base}/record`, methods: ["GET"], handle: stewardApi },
+    // A Steward sets an Account's daily quota of transcribed minutes (#342).
+    { path: `${base}/accounts/:account/quota`, methods: ["PUT"], handle: stewardApi },
   ]),
 ];
 
 /** What each `:part` of a route's path matches. */
-const PART: Record<string, string> = { ":ref": "[0-9a-f]{32}", ":radio": "[0-9a-f]{32}", ":invite": "[0-9a-f]{32}", ":application": "[0-9a-f]{32}", ":reference": "[^/]+", ":channel": "[^/]+", ":who": "[^/]+", ":code": "[^/]{1,32}" };
+const PART: Record<string, string> = { ":ref": "[0-9a-f]{32}", ":radio": "[0-9a-f]{32}", ":invite": "[0-9a-f]{32}", ":application": "[0-9a-f]{32}", ":reference": "[^/]+", ":channel": "[^/]+", ":who": "[^/]+", ":code": "[^/]{1,32}", ":account": "[^/]+" };
 /** Each route, with the pattern its path matches. */
 const MATCHES = ROUTES.map((r) => ({ route: r, re: new RegExp(`^${r.path.split("/").map((p) => PART[p] ?? p).join("/")}$`) }));
 
@@ -135,15 +140,18 @@ async function join(request: Request, env: Env, url: URL): Promise<Response> {
   // answer for a bad channel; a Radio in no Account is 404.
   const account = await accountOf(who, env);
   if (account === null) return new Response("No such Account\n", { status: 404 });
-  const found = await registerOf(env, account).resolve(channel);
+  const reg = registerOf(env, account);
+  const found = await reg.resolve(channel);
   if (found === "unknown") return new Response("No such Channel\n", { status: 400 });
   if (found === "archived") return new Response("The Channel is archived\n", { status: 400 });
 
   // RFC 0004: who still joins by name, until every Radio joins by reference.
   console.log(`joined by name: name=${JSON.stringify(name)} channel=${channel}`);
-  // Only the name goes on to the Channel's object, so a join by name can't pass as a Radio.
+  // Only the name goes on to the Channel's object, so a join by name can't pass as a Radio;
+  // and, while the Account's Transcripts are paused, when they resume (RFC 0007).
   const inner = new URL("https://channel/ws");
   inner.searchParams.set("name", name);
+  await addPaused(inner, reg, env);
   const stub = env.CHANNEL.get(env.CHANNEL.idFromName(found.object));
   return stub.fetch(new Request(inner, request));
 }
