@@ -244,11 +244,12 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         dropHeld()
         showSignIn(SignInShows.Working)
         val url = signInUrl
+        val name = heldName // read here: the work below is on the network thread
         Log.i(TAG, "Sign in: to the provider for $url")
         net.execute {
             val went = runCatching {
                 val s = oauth.discover(url)
-                val p = ManagedOAuth.Pending(s, clientFor(s), Pkce.verifier(), Pkce.state(), heldName, System.currentTimeMillis())
+                val p = ManagedOAuth.Pending(s, clientFor(s), Pkce.verifier(), Pkce.state(), name, System.currentTimeMillis())
                 p to oauth.authorizeUrl(s, p.clientId, Pkce.challenge(p.verifier), p.state)
             }
             main.post {
@@ -275,6 +276,8 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     fun oauthCallback(uri: String) {
         val p = ManagedOAuth.Pending.fromJson(prefs.getString(PENDING, null))?.takeIf { it.fresh(System.currentTimeMillis()) }
         val back = ManagedOAuth.callback(uri, p?.state) ?: return
+        // Not this sign-in's state: ignored, so a stray link can't cancel the sign-in waiting.
+        if (back == ManagedOAuth.Callback.Refused("state")) { Log.w(TAG, "Sign in: a callback that isn't this sign-in's, ignored"); return }
         prefs.edit().remove(PENDING).apply() // used once
         when (back) {
             is ManagedOAuth.Callback.Refused -> {
@@ -516,19 +519,27 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     /** Off the Channel, onto the pairing screen, asking every 5 s whether an Admin has added this Radio. */
     private fun showPairing() {
         if (client != null) Log.i(TAG, "No Channels: the pairing screen")
+        if (!offToPairing(null)) return
+        poll()
+    }
+
+    /**
+     * Off the Channel and onto the pairing screen, with [empty] in place of the code, or the
+     * code for null. False with the screen away: nobody is there to pair it, so it's off until
+     * the screen comes back and fetches the Channel list, and never joins in the background.
+     */
+    private fun offToPairing(empty: String?): Boolean {
         channels = emptyList(); ref = null
         RadioService.clearClosed(app) // after erasure: a closed Account's notification goes
-        // With the screen away, nobody is there to pair it: off, until the screen comes back
-        // and fetches the Channel list. So a pairing never joins a Channel in the background.
-        if (screen == null) { offChannel(); refresh(); return }
+        if (screen == null) { offChannel(); refresh(); return false }
         client?.stop(); client = null
         RadioService.stop(app) // nothing to stay on
-        main.removeCallbacks(listTick)
+        main.removeCallbacks(pollTick); main.removeCallbacks(listTick)
         letGo()
         refresh() // and the audio focus goes
         if (!pairing) { pairing = true; screen?.pairing(true) }
-        if (emptyLine != null) { emptyLine = null; screen?.signIn() }
-        poll()
+        if (emptyLine != empty) { emptyLine = empty; screen?.signIn() }
+        return true
     }
 
     /**
@@ -538,17 +549,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
      */
     private fun showEmpty(line: String) {
         if (emptyLine == null) Log.i(TAG, "No Channels yet: $line")
-        channels = emptyList(); ref = null
-        RadioService.clearClosed(app)
-        if (screen == null) { offChannel(); refresh(); return }
-        client?.stop(); client = null
-        RadioService.stop(app)
-        main.removeCallbacks(pollTick); main.removeCallbacks(listTick)
-        letGo()
-        refresh()
-        if (!pairing) { pairing = true; screen?.pairing(true) }
-        emptyLine = line
-        screen?.signIn()
+        if (!offToPairing(line)) return
         main.postDelayed(listTick, SignIn.EMPTY_EVERY_MS)
     }
 

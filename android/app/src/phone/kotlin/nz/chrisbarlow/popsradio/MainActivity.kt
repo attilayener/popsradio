@@ -191,6 +191,7 @@ class MainActivity : Activity(), PhoneRadio.Screen {
             PhoneRadio.SignInShows.Working -> {
                 signInButton.isEnabled = false
                 setSignInNote("Signing in…")
+                chooseShown = null // a choose that comes again is put up again
             }
             is PhoneRadio.SignInShows.Choose -> {
                 signInButton.isEnabled = false
