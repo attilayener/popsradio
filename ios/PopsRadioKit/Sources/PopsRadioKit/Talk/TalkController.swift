@@ -77,6 +77,9 @@ public final class TalkController {
     /// service's `end` for it, whichever comes first (#304, for its Transcript). Not after a
     /// drop or a denial.
     public var onTurn: ((OwnTurn) -> Void)?
+    /// A Turn of ours began: a press sent `floor` (#305, for the Private rule, which counts
+    /// from the press). Before `floor` goes out.
+    public var onTurnStarted: (() -> Void)?
 
     private let capture: AudioCapture
     private let sink: TalkSink
@@ -163,6 +166,7 @@ public final class TalkController {
                 preRollPCM = []
                 forgetTurn()
                 startEncoder()
+                onTurnStarted?()
                 sink.send(.floor)
             case .startCapture: startCapture()
             case .stopCapture: stopCapture()
