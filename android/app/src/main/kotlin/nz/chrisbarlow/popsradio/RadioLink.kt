@@ -19,6 +19,7 @@ data class Channel(val ref: String, val name: String)
  * - **410 Removed:** the key is refused for good, so it makes a new one ([Keys.renew]).
  * - **403 Not paired**, or an empty list: the pairing screen.
  * - **429:** wait for `Retry-After`.
+ * - **423 Account closed:** keep the key and the list, and wait for `Retry-After` (RFC 0008).
  * - **304:** the list sent with the last `ETag` still holds.
  *
  * Plain Kotlin, for the JVM tests: the HTTP is [Http], blocking, so call it off the main thread.
@@ -61,6 +62,8 @@ class RadioLink(
         data object Pairing : Listed
         data object Removed : Listed
         data class Busy(val ms: Long) : Listed
+        /** 423 Account closed (RFC 0008): CLOSED, and ask again in [ms]. The key and the list are kept. */
+        data class Closed(val ms: Long) : Listed
         data class Problem(val why: String) : Listed
     }
 
@@ -121,6 +124,7 @@ class RadioLink(
             403 -> { forget(); Listed.Pairing }
             410 -> { forget(); Listed.Removed }
             429 -> Listed.Busy(retryMs(a, 1_000))
+            423 -> Listed.Closed(ChannelPlan.closedWait(a.headers["retry-after"]))
             else -> Listed.Problem(problem(a))
         }
     }

@@ -90,4 +90,27 @@ class OnChannelTest {
         assertEquals(1_500L, on.graceLeft(now = 10_500))
         assertEquals(null, on.graceLeft(now = 12_000))
     }
+
+    // RFC 0008: CLOSED, not CONNECTING, until it's back on its Channel.
+    @Test fun aClosedAccountShowsClosedAtOnce() {
+        on.joined()
+        on.accountClosed()
+        assertFalse(on.isOn)
+        assertEquals("no grace: it isn't coming back by itself", OnChannel.Shows.CLOSED, on.shows(now = 0))
+    }
+
+    @Test fun aPressWhileClosedBuzzesAndStillShowsClosed() {
+        on.accountClosed()
+        assertTrue(on.pressed())
+        assertEquals(OnChannel.Shows.CLOSED, on.shows(now = 0))
+    }
+
+    @Test fun backOnItsChannelClosedGoes() {
+        on.accountClosed()
+        on.restarted()
+        assertEquals(OnChannel.Shows.CONNECTING, on.shows(now = 0))
+        on.accountClosed()
+        on.joined()
+        assertEquals(OnChannel.Shows.CHANNEL, on.shows(now = 0))
+    }
 }

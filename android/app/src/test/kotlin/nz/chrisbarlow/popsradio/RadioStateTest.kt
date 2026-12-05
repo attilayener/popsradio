@@ -25,6 +25,7 @@ class RadioStateTest {
                 "TALKING" to Triple("TALKING", "C62828", false),
                 "WAIT" to Triple("WAIT", "C77C02", true),
                 "LISTENING" to Triple("LISTENING", "2E7D32", false),
+                "CLOSED" to Triple("CLOSED", "555555", false),
             ),
             looks,
         )
@@ -57,6 +58,15 @@ class RadioStateTest {
         assertTrue(button, button.contains("`#${rgb(RadioState.TALK_BUTTON)}`") && button.contains("HOLD TO TALK"))
     }
 
+    /** "Account closed" (RFC 0008): its grey, its word, and its one line, as the doc has them. */
+    @Test fun closedIsClientBehavioursClosed() {
+        val doc = File("../../docs/client-behaviour.md").readText()
+        val section = doc.substringAfter("## Account closed").substringBefore("\n## ")
+        val grey = section.lineSequence().first { it.startsWith("- **The screen is grey**") }
+        assertTrue(grey, grey.contains("`#${rgb(RadioState.CLOSED.colour)}`") && grey.contains(RadioState.CLOSED.word))
+        assertTrue(section.contains("\"${AccountClosed.LINE}\""))
+    }
+
     // Which state shows: off the Channel first, then the Floor's.
 
     private fun of(
@@ -71,6 +81,7 @@ class RadioStateTest {
         assertEquals(RadioState.CONNECTING, of(OnChannel.Shows.CONNECTING))
         assertEquals(RadioState.NOT_CONNECTED, of(OnChannel.Shows.NOT_CONNECTED, asking = true))
         assertNull("a short drop keeps the screen", of(OnChannel.Shows.KEEP, talker = 2))
+        assertEquals(RadioState.CLOSED, of(OnChannel.Shows.CLOSED, asking = true))
     }
 
     @Test fun onTheChannel() {
