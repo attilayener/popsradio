@@ -99,6 +99,14 @@ Turns go out as codec 1 (#303, RFC 0002, docs/protocol.md "Codec 1"), and the iP
 
 CI sends a codec 1 Turn with `service/test/opus-talker.mjs --drop 10,11` and checks the app played it with `0 gaps` and `2 concealed`.
 
+### Transcripts
+
+Each Turn's words (#304) are `TranscriptsController` in PopsRadioKit. `TalkController.onTurn` hands over this Radio's own Turn as it was sent, Pre-roll included, when it ends, as the 16 kHz PCM it captured whichever codec the Frames went in (#303); `OwnTurn.wav` makes it a 16 kHz mono 16-bit WAV, cut at 62 s; and `turnEnded(_:)` POSTs it to `/transcribe` once, inside a `beginBackgroundTask` (`App/Sources/BackgroundWork.swift`). It isn't sent while the Channel is Private or the Account's Transcripts are paused, and a refused Turn is never sent again. `TranscriptsService` makes the requests: by Channel name with the token for now, or by reference and signed through `ServiceSigner`, which is the same call with the other initialiser (#308).
+
+The controller keeps the list newest first. A `transcripts` message on joining replaces it, each `transcript` goes on top, and `loadOlder()` fetches older ones with `GET /transcripts?before=` until it gets an empty list. It also keeps the paused state: `paused` and a 429 `Transcripts paused` set it; `paused` off, every `joined`, and reaching `resumes` by the service's clock clear it. `SaidAt` formats the times ("7:51", "Yesterday 7:51", "Tue 3 Dec 7:51") and the "Transcripts paused until 13:00" line in the phone's time zone, as the R1 and talk.html do.
+
+`LiveTranscriptsTests` sends a tone Turn through a local `wrangler dev` started with `--var "FAKE_TRANSCRIPT:Dinner's at six"`, and checks that both Members get its `transcript`. Set `POPSRADIO_LIVE_TRANSCRIPT` to those words to check the text too. CI does both. CI then checks that the app's own test Turn comes back with those words and shows on screen. It also sets the Account's quota to 0 to screenshot the paused line.
+
 ## What needs a person
 
 - **A Mac**, to run the app in Xcode or a simulator by hand.

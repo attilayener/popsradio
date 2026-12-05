@@ -73,6 +73,10 @@ public final class TalkController {
     public var onChange: (() -> Void)?
     /// A line for the log: the microphone's start-up time, each Turn sent.
     public var onLog: ((String) -> Void)?
+    /// This Radio's own Turn as sent, Pre-roll included, once it ends: at our `end`, or at the
+    /// service's `end` for it, whichever comes first (#304, for its Transcript). Not after a
+    /// drop or a denial.
+    public var onTurn: ((OwnTurn) -> Void)?
 
     private let capture: AudioCapture
     private let sink: TalkSink
@@ -90,9 +94,12 @@ public final class TalkController {
     private var spurt: UInt16 = .max
     private var seq: UInt16 = 0
     private var sent = 0
-    /// The 16 kHz PCM captured for the current (or last) Turn, as fed to the encoder, kept for
-    /// the Transcript WAV (#303; transcription itself is a later ticket). Up to 60 s.
-    public private(set) var turnPCM: [Int16] = []
+    /// The current Turn's samples as sent, and the sender id they went with, for `onTurn`.
+    /// For codec 1 these are the PCM fed to the encoder (#303).
+    private var turnSamples: [Int16] = []
+    private var turnWho: UInt16?
+    /// The PCM of each Frame in the Pre-roll, oldest first, kept in step with it.
+    private var preRollPCM: [ArraySlice<Int16>] = []
     /// The current Turn's codec, and its encoder if that's codec 1.
     private var turnCodec = Codec.pcm16
     private var encoder: Codec1Encoding?
@@ -121,7 +128,10 @@ public final class TalkController {
     public func release() { handle(.up) }
 
     /// On the Channel, or off it.
-    public func linkChanged(up: Bool) { handle(up ? .linkUp : .linkDown) }
+    public func linkChanged(up: Bool) {
+        if !up { forgetTurn() }
+        handle(up ? .linkUp : .linkDown)
+    }
 
     /// A message from the service (`ChannelSession.onMessage`).
     public func heard(_ message: ServiceMessage) {
@@ -133,7 +143,10 @@ public final class TalkController {
         case .granted: handle(.granted)
         case .denied: handle(.denied)
         case .talking(let who) where who != sink.you: handle(.otherTalking)
-        case .end(let who, _): handle(who == sink.you ? .endMine : .endOther)
+        case .end(let who, _):
+            let mine = who == sink.you
+            handle(mine ? .endMine : .endOther)
+            if mine { handOverTurn() }
         default: break
         }
     }
@@ -147,22 +160,24 @@ public final class TalkController {
                 seq = 0
                 sent = 0
                 preRoll.clear()
-                turnPCM = []
+                preRollPCM = []
+                forgetTurn()
                 startEncoder()
                 sink.send(.floor)
             case .startCapture: startCapture()
             case .stopCapture: stopCapture()
             case .flushPreRoll:
-                while let payload = preRoll.pop() { send(payload) }
+                while let payload = preRoll.pop() { send(payload, pcm: preRollPCM.removeFirst()) }
             case .discardPreRoll:
                 preRoll.clear()
-                turnPCM = []
+                preRollPCM = []
                 encoder = nil
             case .sendEnd:
                 sink.send(.end)
                 encoder = nil
                 onLog?(String(format: "Turn sent: spurt %d, %d Frames (%.2f s), codec %d", spurt, sent, Double(sent) * 0.02,
                               turnCodec.rawValue))
+                handOverTurn()
             default: break // the sounds aren't in yet
             }
         }
@@ -201,7 +216,6 @@ public final class TalkController {
             // A packet the encoder can't make goes as codec 0, so a Frame still goes every 20 ms
             // while the button is held (the silence rule) and `seq` has no hole.
             let payload = (turnCodec == .opus ? encoder?.encode(pcm) : nil) ?? Self.littleEndian(pcm)
-            if turnPCM.count < 60 * Codec1.sampleRate { turnPCM.append(contentsOf: pcm) }
             pending.removeFirst(Self.samplesPerFrame)
             if let at = pressedAt {
                 pressedAt = nil
@@ -209,14 +223,17 @@ public final class TalkController {
                 onLog?("Microphone: first Frame \(Int((micStartup! * 1000).rounded())) ms after the button went down")
             }
             switch floor.state {
-            case .talking: send(payload)
-            case .requesting: preRoll.push(payload)
+            case .talking: send(payload, pcm: pcm)
+            case .requesting:
+                preRoll.push(payload)
+                preRollPCM.append(pcm)
+                if preRollPCM.count > preRoll.capacity { preRollPCM.removeFirst() }
             default: break
             }
         }
     }
 
-    private func send(_ payload: Data) {
+    private func send(_ payload: Data, pcm: ArraySlice<Int16>) {
         guard let you = sink.you else { return }
         // Each Frame says its own codec. A codec 0 payload is always 640 bytes and a codec 1
         // packet at 24 kbit/s is always 60, so the Pre-roll needn't keep which it was.
@@ -225,6 +242,23 @@ public final class TalkController {
         sink.send(Frame(header: FrameHeader(codec: codec, sender: you, spurt: spurt, seq: seq), payload: payload))
         seq &+= 1
         sent += 1
+        // The Turn's audio as captured, for its Transcript: the PCM the Frame was made from,
+        // whichever codec it went in.
+        turnWho = you
+        if turnSamples.count < OwnTurn.maxSeconds * OwnTurn.sampleRate { turnSamples.append(contentsOf: pcm) }
+    }
+
+    /// The Turn is over: hand it to `onTurn`, if anything went out. The other end finds nothing.
+    private func handOverTurn() {
+        guard let who = turnWho, !turnSamples.isEmpty else { return }
+        let turn = OwnTurn(who: who, spurt: spurt, samples: turnSamples)
+        forgetTurn()
+        onTurn?(turn)
+    }
+
+    private func forgetTurn() {
+        turnSamples = []
+        turnWho = nil
     }
 
     /// Codec 0's payload: signed 16-bit little-endian.

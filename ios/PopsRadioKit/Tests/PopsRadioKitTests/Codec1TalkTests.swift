@@ -141,17 +141,18 @@ final class Codec1TalkTests: XCTestCase {
         XCTAssertEqual(sink.frames.map(\.header.codec), [.opus, .pcm16, .opus])
     }
 
-    func testTheTurnsPCMIsKeptForTheTranscript() {
+    func testACodec1TurnsTranscriptGetsThePCMFedToTheEncoder() {
         let t = linked()
+        var turns: [OwnTurn] = []
+        t.onTurn = { turns.append($0) }
         t.press()
-        feedTone(2)
+        feedTone(2) // through the Pre-roll
         t.heard(.granted)
         feedTone(1)
         t.release()
-        XCTAssertEqual(t.turnPCM.count, 3 * 320)
-        XCTAssertEqual(Array(t.turnPCM.prefix(320)), Array(Codec1Tests.tone(seconds: 0.04).prefix(320)))
-        t.press()
-        XCTAssertEqual(t.turnPCM, [], "a new Turn starts afresh")
+        XCTAssertEqual(sink.frames.map(\.header.codec), [.opus, .opus, .opus])
+        let tone = Codec1Tests.tone(seconds: 0.04)
+        XCTAssertEqual(turns.map(\.samples), [tone + Array(tone.prefix(320))])
     }
 
     func testTheSettingSwitchesToCodec0FromTheNextTurn() {
