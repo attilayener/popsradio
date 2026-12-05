@@ -254,16 +254,16 @@ test("opening the link: the invited Person sees it's an Invite to start a new Ac
 
   const mine = await open(b, token, "Pat@Example.com");
   assert.equal(mine.code, 200);
-  assert.deepEqual(mine.body, { newAccount: true, email: "pat@example.com", role: "owner", expires: body.expires });
+  assert.deepEqual(mine.body, { newAccount: true, email: "pat@example.com", role: "owner", expires: body.expires, region: null });
   assert.equal((await open(b, token, "sam@example.com")).code, 403, "someone else learns only that it isn't theirs");
   assert.equal((await open(b, "not-a-token", "pat@example.com")).code, 404);
   assert.equal((await call(b, "/portal/api/invites/open", { method: "POST", as: "pat@example.com", body: {} })).code, 400);
   assert.equal((await call(b, "/portal/api/invites/open", { method: "POST", as: "", body: { token } })).code, 401, "signed in only");
 
-  // TEMPORARY(#336): accepting an Invite to start a new Account isn't built: a clear "not yet", and nothing changes.
+  // Accepting it needs a name and a region (#336: test/start-account.test.mjs); without them it's refused, and nothing changes.
   const accepted = await accept(b, token, "pat@example.com");
-  assert.equal(accepted.code, 501);
-  assert.match(accepted.body.error, /isn't ready yet/);
+  assert.equal(accepted.code, 400);
+  assert.match(accepted.body.error, /name/);
   assert.equal((await accept(b, token, "sam@example.com")).code, 403);
   assert.deepEqual(state(b), before, "opening and the refused accepts change nothing");
   assert.deepEqual(await (await b.w.call("/portal/api/accounts", { as: "pat@example.com" })).json().then((a) => a.list), []);

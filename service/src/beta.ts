@@ -58,7 +58,8 @@
 //   GET  /beta/record?limit=N         {"list": [{"at", "by", "action", "application"}, …]}: the
 //                                     Steward record, newest first; N 1 to 500, default 50. A
 //                                     `set quota` entry has "account", "minutes" and "from" in
-//                                     place of "application"
+//                                     place of "application". A `joined` entry (#336), by
+//                                     `applicant`, has "account" too: the Account they started
 //   PUT  /beta/accounts/<id>/quota    {"minutes"}: sets an Account's daily quota of transcribed
 //                                     minutes (#342; see src/quota.ts)
 //
@@ -113,8 +114,11 @@ export interface Answers {
   call: boolean;
 }
 
-/** An Application in full, as a Steward reads it. */
-export interface Application extends Answers {
+/**
+ * An Application in full, as a Steward reads it. A joined one (#336) keeps only its name,
+ * email, country, city, group and size: the rest of its answers are erased.
+ */
+export interface Application extends Pick<Answers, "name" | "email" | "country" | "city" | "group" | "size">, Partial<Omit<Answers, "name" | "email" | "country" | "city" | "group" | "size">> {
   id: string;
   made: string; // ISO time
   status: Status;
@@ -125,15 +129,16 @@ export interface Application extends Answers {
 export type Summary = Pick<Application, "id" | "made" | "status" | "changed" | "name" | "email" | "country" | "city" | "group" | "size">;
 
 /** What a Steward record entry about an Application says was done to it: its Invite's too (#333). */
-export type ApplicationAction = "applied" | "noted" | "approved" | "declined" | "withdrawn" | "erased" | "invited" | "resent" | "revoked";
+export type ApplicationAction = "applied" | "noted" | "approved" | "declined" | "withdrawn" | "erased" | "invited" | "resent" | "revoked" | "joined";
 
 /**
  * An entry in the Steward record: by a Steward's email, `applicant`, or `service`. About an
  * Application, by its id; or (#342) a Steward setting an Account's daily quota, by the
- * Account's id, with the minutes before in `from` and after in `minutes`.
+ * Account's id, with the minutes before in `from` and after in `minutes`. `joined` (#336)
+ * names the Account the applicant started in `account`.
  */
 export type RecordEntry =
-  | { at: string; by: string; action: ApplicationAction; application: string }
+  | { at: string; by: string; action: ApplicationAction; application: string; account?: string }
   | { at: string; by: string; action: "set quota"; account: string; minutes: number; from: number };
 
 /** A Steward's private note on an Application: who wrote it, when, and what. */
