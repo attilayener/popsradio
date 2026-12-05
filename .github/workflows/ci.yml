@@ -54,7 +54,8 @@ jobs:
         run: |
           # No Workers AI under --local: FAKE_TRANSCRIPT stands in for Whisper's words (#104).
           # ADMIN_PLACEHOLDER turns on the admin API, which the smoke checks make their Channels with (#203).
-          nohup npx wrangler dev --local --port 8787 --ip 127.0.0.1 --var "FAKE_TRANSCRIPT:Dinner's at six" --var ADMIN_PLACEHOLDER:on > wrangler-dev.log 2>&1 &
+          # ACCESS_CERTS_URL: test/sign-in.mjs plays Access with its own key, served there (#321).
+          nohup npx wrangler dev --local --port 8787 --ip 127.0.0.1 --var "FAKE_TRANSCRIPT:Dinner's at six" --var ADMIN_PLACEHOLDER:on --var ACCESS_CERTS_URL:http://127.0.0.1:8798/certs > wrangler-dev.log 2>&1 &
           for i in $(seq 1 60); do
             if [ "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/")" = "200" ]; then
               echo "wrangler dev is up after ${i} s"; exit 0

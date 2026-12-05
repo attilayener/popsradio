@@ -444,8 +444,9 @@ console.log("\nThe record of Admins' changes (#252)");
 const changes = (q = "", token = TOKEN) => fetch(`${BASE}/admin/changes?token=${encodeURIComponent(token ?? "")}${q}`);
 const record = await changes("&limit=500").then((r) => (r.status === 200 ? r.json() : { status: r.status }));
 // The move (#334) is the service's own entry, by system; every other here is by local.
+// Entries by an email are the Portal's and Persons' from an earlier run of sign-in.mjs (#321).
 const allEntries = record.list ?? [];
-const entries = allEntries.filter((e) => e.admin !== "system");
+const entries = allEntries.filter((e) => e.admin !== "system" && !e.admin.includes("@"));
 check(entries.length > 0 && entries.every((e) => e.admin === "local"), `GET /admin/changes lists the changes, each by the Admin local (${entries.length})`);
 const movedIn = allEntries.filter((e) => e.action === "moved in");
 // A long-lived local service may have pushed it out of the newest 500; a fresh one can't have.

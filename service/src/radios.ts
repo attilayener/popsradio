@@ -201,14 +201,13 @@ export class Radios {
     let row = this.byKey(key);
     if (row?.state === REMOVED) return { status: 410, body: { error: "Removed" } };
     if (!row) {
-      const hits = this.sql.exec<{ n: number; first: number | null }>("SELECT COUNT(*) AS n, MIN(at) AS first FROM registrations WHERE ip = ?", ip).one();
-      if (hits.n >= KEYS_PER_HOUR) return { status: 429, body: { error: "Too many" }, retryAfter: Math.ceil((hits.first! + FORGET_MS - now) / 1000) };
+      const wait = this.newKeyFrom(ip, now);
+      if (wait !== null) return { status: 429, body: { error: "Too many" }, retryAfter: wait };
       // A full waiting list forgets its oldest key, so filling it can't stop pairing.
       const waiting = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM radios WHERE state = ?", WAITING).one().n;
       if (waiting >= MOST_WAITING) {
         this.sql.exec("DELETE FROM radios WHERE ref IN (SELECT ref FROM radios WHERE state = ? ORDER BY registered LIMIT ?)", WAITING, waiting - MOST_WAITING + 1);
       }
-      this.sql.exec("INSERT INTO registrations (ip, at) VALUES (?, ?)", ip, now);
       this.sql.exec("INSERT INTO radios (ref, key, model, state, registered, last_pair) VALUES (?, ?, ?, ?, ?, 0)", newRef(), key, model, WAITING, now);
       row = this.byKey(key)!;
     } else {
@@ -218,7 +217,10 @@ export class Radios {
     this.sql.exec("INSERT INTO nonces (key, nonce, at) VALUES (?, ?, ?)", key, nonce, now);
     this.sql.exec("UPDATE radios SET last_pair = ? WHERE ref = ?", now, row.ref);
 
-    if (row.state === PAIRED && this.liveChannels(row).length > 0) return { status: 200, body: { state: "paired", name: row.name! } };
+    // A Radio that follows a Person (signed in, #321, or linked, #340) is paired with or
+    // without Channels: a Pairing code would give it Channels of its own (docs/protocol.md
+    // "Following a Person").
+    if (row.state === PAIRED && (row.person !== null || this.liveChannels(row).length > 0)) return { status: 200, body: { state: "paired", name: row.name! } };
     // Waiting: the same code while it's live, so a polling Radio's screen doesn't change.
     let { code, expires } = row;
     if (code === null || expires === null || expires <= now) {
@@ -227,6 +229,17 @@ export class Radios {
       this.sql.exec("UPDATE radios SET code = ?, expires = ? WHERE ref = ?", code, expires, row.ref);
     }
     return { status: 200, body: { state: "waiting", code, expires, qr: ADD_URL + code } };
+  }
+
+  /**
+   * A new key from the address `ip` (hashed), for /radio/pair and /radio/sign-in together:
+   * counted, and null; or, past 10 in the hour, the seconds to wait, counting nothing.
+   */
+  newKeyFrom(ip: string, now: number = this.now()): number | null {
+    const hits = this.sql.exec<{ n: number; first: number | null }>("SELECT COUNT(*) AS n, MIN(at) AS first FROM registrations WHERE ip = ? AND at > ?", ip, now - FORGET_MS).one();
+    if (hits.n >= KEYS_PER_HOUR) return Math.max(1, Math.ceil((hits.first! + FORGET_MS - now) / 1000));
+    this.sql.exec("INSERT INTO registrations (ip, at) VALUES (?, ?)", ip, now);
+    return null;
   }
 
   /**
@@ -379,7 +392,8 @@ export class Radios {
    * their Channels live, as a Radio linked to them does (#340), and has none of its own.
    * One `signed in Radio` entry, by the Person. The caller checks they're in the Account.
    */
-  signIn(w: Waiting, name: string, person: string): RadioEntry | "bad name" | "taken" | "in an Account" {
+  signIn(w: Waiting, name: string | null, person: string): RadioEntry | "bad name" | "taken" | "in an Account" {
+    name ??= this.freeName(w.model, w.ref);
     if (!validName(name)) return "bad name";
     if (this.nameTaken(name, w.ref)) return "taken";
     if (this.byKey(w.key) || this.byRef(w.ref)) return "in an Account";
@@ -674,6 +688,20 @@ export class Radios {
     this.sql.exec("DELETE FROM nonces WHERE at < ?", now - NONCE_MS);
     this.sql.exec("DELETE FROM registrations WHERE at < ?", now - FORGET_MS);
     this.sql.exec("DELETE FROM radios WHERE state = ? AND expires < ?", WAITING, now - FORGET_MS);
+  }
+
+  /**
+   * A Member name free in the Account for a Radio that asked for none (docs/protocol.md
+   * "Signing In"): its model, or "Radio", then with " 2", " 3" until it is free. Never from
+   * the Person's email, which every Member would hear; a Person has no other name here.
+   */
+  private freeName(model: string | null, ref: string): string {
+    const base = model !== null && validName(model) ? model : "Radio";
+    for (let n = 1; ; n++) {
+      const end = n === 1 ? "" : ` ${n}`;
+      const name = [...base].slice(0, 32 - end.length).join("") + end;
+      if (!this.nameTaken(name, ref)) return name;
+    }
   }
 
   /** Whether a paired Radio other than `ref` has the name: a Member name is unique in the Account. */

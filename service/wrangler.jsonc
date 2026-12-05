@@ -12,7 +12,11 @@
     // The Portal's admin API, on the site's own host so the Access sign-in comes
     // with it (#204). The site's DNS record is proxied for this; the rest of the
     // site is still GitHub Pages.
-    { "pattern": "popsradio.chrisbarlow.nz/portal/api/*", "zone_name": "chrisbarlow.nz" }
+    { "pattern": "popsradio.chrisbarlow.nz/portal/api/*", "zone_name": "chrisbarlow.nz" },
+    // A Person signing in on a Radio (#321, docs/protocol.md "Signing In"): the sign-in URL
+    // is on the site's host, so talk.html calls it same-origin, behind the "Pop's Radio
+    // sign-in" Access app (#319) on /radio/sign-in. The site has nothing under /radio/.
+    { "pattern": "popsradio.chrisbarlow.nz/radio/*", "zone_name": "chrisbarlow.nz" }
   ],
   "workers_dev": false,
   "preview_urls": false,
@@ -39,6 +43,10 @@
     "STALE_MS": "75000",
     "ACCESS_TEAM_DOMAIN": "cgbarlow.cloudflareaccess.com",
     "ACCESS_AUD": "cb933427c5071849e27ab82c00de2318bc98b898791ebd8f1bca8dd0424dd665",
+    // SIGN_IN_AUD: the audience tag of the "Pop's Radio sign-in" Access app (#319), which
+    // POST /radio/sign-in's tokens must carry (#321, src/access.ts). A Portal token is
+    // refused there, and a sign-in token on the Portal. Not a secret either.
+    "SIGN_IN_AUD": "739a59f3f0badf2c0e5b6dcf0d00fb8b8ebc8a14934b2f41fea3b2ee1a6c48a6",
     // The Stewards (#330, src/identity.ts): emails, or service:<client id> for an
     // Access service token, separated by commas or spaces. Chris and Richard are the
     // first (spec #327, "Today's Account").

@@ -71,7 +71,8 @@ npx wrangler whoami  # shows the account
 echo "TEST_TOKEN=<any long random string>" > .dev.vars   # gitignored
 echo "ADMIN_PLACEHOLDER=on" >> .dev.vars                  # the admin API, which the smoke checks need
 npm run dev          # wrangler dev on http://localhost:8787
-npm test             # the smoke checks, then the 39 pairing checks, against localhost (about 80 s)
+echo "ACCESS_CERTS_URL=http://127.0.0.1:8798/certs" >> .dev.vars  # the sign-in checks' own Access key (#321)
+npm test             # the smoke checks, the 39 pairing checks, then the 21 sign-in checks, against localhost (about 100 s)
 # the `no subprotocol` log check reads wrangler dev's output from wrangler-dev.log, or $WRANGLER_LOG; it is skipped without one
 # or quicker: shorten the silent-Member timeout on both sides
 npx wrangler dev --var STALE_MS:3000
@@ -144,6 +145,8 @@ npx wrangler secret put TEST_TOKEN        # once, or to change the token
 ```
 
 The smoke checks can't run against the deployed service. They make their own Channels through `/admin/channels` first, and that is off there.
+
+Deploying puts the Worker on `popsradio.chrisbarlow.nz/radio/*` as well as `/portal/api/*` (#321). The site's DNS record is already proxied for the Portal, and the "Pop's Radio sign-in" Access app (#319) already stands on `/radio/sign-in`, so nothing else changes on the Cloudflare side. Afterwards, `https://popsradio.chrisbarlow.nz/radio/sign-in` with no sign-in is Access's 401 (or its login page in a browser), and after a PIN a browser is sent on to `/talk.html`.
 
 What we learned on the first deploy:
 
@@ -244,7 +247,7 @@ A Channel's Members (`GET /channels/<ref>/members`) carry `person` too. `test/li
 
 ### A Radio signed in for a Person (#320)
 
-A Person can sign in on a Radio instead of an Admin typing its Pairing code (spec #313). The exchange on the wire, in which the Radio proves the Person's sign-in together with its own key, is #321 (RFC 0005 / 0006). This is the service's side of it, which that exchange calls. It adds no route.
+A Person can sign in on a Radio instead of an Admin typing its Pairing code (spec #313). The exchange on the wire, in which the Radio proves the Person's sign-in together with its own key, is #321 (below). This is the service's side of it, which that exchange calls.
 
 A signed-in Radio is a paired Radio with its own key, as RFC 0003 has it, linked to its Person as #340 links one, so it follows their Channels live. Its list, ETag and `{"t":"channels"}` follow theirs.
 
@@ -257,9 +260,35 @@ A signed-in Radio is a paired Radio with its own key, as RFC 0003 has it, linked
 
 **The identity seam** resolves a signed-in Radio's signed requests to its Account (the directory's) and its Person (the register's, which is the truth). The same goes for a Radio an Admin linked. A key in no Account is refused as before, 403 `Not paired` (RFC 0003), and resolves to no Account.
 
-**Removal reaches it.** Removing the Person (#339) removes their signed-in Radios in that Account with them. Signing out does the same: in the Portal (`DELETE /me/radios/<ref>`) or from the Radio (`signOut`). Either way the Radio gets 410 `Removed` on its next signed request, and is closed on every Channel in use. A removed key stays refused, so a Radio signing in again makes a new key.
+**Removal reaches it.** Removing the Person (#339) removes their signed-in Radios in that Account with them. Signing out does the same: in the Portal (`DELETE /me/radios/<ref>`) or from the Radio (`POST /radio/sign-out`). Either way the Radio gets 410 `Removed` on its next signed request, and is closed on every Channel in use. A removed key stays refused, so a Radio signing in again makes a new key.
 
 `test/signed-in-radio.test.mjs` runs these through the Worker with real Channel objects, the Radios' requests signed with their own keys. `test/isolation.test.mjs` has a signed-in Radio among B's Radios that every route aims at, and checks that signing in never reaches another Account or moves a key between Accounts.
+
+### Signing in on a Radio: `POST /radio/sign-in` and `POST /radio/sign-out` (#321)
+
+The wire for #320's calls, as `docs/protocol.md` "Signing In", "Signing Out" and "Following a Person" have it (RFC 0006). Code in `src/sign-in.ts`, the token check in `src/access.ts`, the signature in `src/identity.ts` (`signingIn`).
+
+- **`POST /radio/sign-in`** is signed with the Radio's key as on `/radio/pair` (the key may be new, or waiting with a Pairing code, which then goes), and carries the Person's sign-in as `Cf-Access-Jwt-Assertion`. The token must be from the "Pop's Radio sign-in" Access app (`SIGN_IN_AUD`), name an email, and have been issued (`iat`) in the last 10 minutes; a Portal token (`ACCESS_AUD`), a service token, or none is 401 `Not signed in`, and a sign-in token is refused on the Portal in turn. The answer is `signed-in`, or `choose` with the Person's Accounts when they're in several and the body names none. Every refusal in the protocol's table, binding nothing: 400, 400 `Bad name`, 401, 403 `Not in an Account`, 403 `Bad origin`, 404 `No such Account` (an Account they aren't in, whether or not it exists), 409 `Already paired` (paired by code, or another Person's, or in another Account), 409 `Name taken`, 410 `Removed`, 415, and 429 `Too many` with `Retry-After` (a key once every 2 s; new keys count with `/radio/pair`'s 10 an hour per address). No CORS: `OPTIONS` is 405, and an `Origin` other than `https://popsradio.chrisbarlow.nz` is 403. A browser's top-level `GET`, as Access's sign-in page sends it back, is 303 to `/talk.html`.
+- **Its name.** Without `name`, the Radio is named from its `model` (`iPhone`, `iPhone 2`, …), or `Radio`. A Person has no name in the Account but their email, which a Member name must never be.
+- **`POST /radio/sign-out`**, on the service host with `/radio/pair`'s CORS: 200 `signed-out`, removing and closing the Radio as `signOut` does; 409 `Not signed in` for a Radio paired by code that follows no one; 403 `Not paired`, 410 `Removed` from the signature.
+- A signed-in Radio with no Channels polling `/radio/pair` hears `paired`, never a Pairing code.
+
+`test/sign-in.test.mjs` runs each case through the Worker, with sign-in tokens signed by a test key as Access signs them (`signInToken` in `test/accounts-world.mjs`); `test/isolation.test.mjs` checks a Person in A can't sign in to B, or move B's keys. `test/sign-in.mjs` is the end-to-end check against `wrangler dev`, run by `npm test`: it plays Access with a key of its own, served at `http://127.0.0.1:8798/certs` (`CERTS_PORT` to change it), which `wrangler dev` uses when started with `ACCESS_CERTS_URL` set and `ADMIN_PLACEHOLDER` on. The service ignores `ACCESS_CERTS_URL` with `ADMIN_PLACEHOLDER` off, as deployed.
+
+#### The Cloudflare side (#319, set up 6 December 2026)
+
+- **Login method:** one-time PIN by email, and nothing else (no Google or Apple, so App Store guideline 4.8 doesn't apply).
+- **Access app "Pop's Radio sign-in"**, self-hosted, on `popsradio.chrisbarlow.nz/radio/sign-in` only; session 24 h. Its audience tag is `SIGN_IN_AUD` in `wrangler.jsonc`, `739a59f3f0badf2c0e5b6dcf0d00fb8b8ebc8a14934b2f41fea3b2ee1a6c48a6` (not a secret). Team domain `cgbarlow.cloudflareaccess.com`, as the Portal's. The "Pop's Radio Portal" app is unchanged.
+- **Policy "Family"** (Allow): Chris's and Richard's emails, as the Portal's Admins policy, until gate #289. The service still decides who is a Person in an Account: anyone else Access let in is 403 `Not in an Account`.
+- **The route.** `wrangler.jsonc` routes `popsradio.chrisbarlow.nz/radio/*` to the Worker (zone `chrisbarlow.nz`), beside `/portal/api/*`; the rest of the site stays GitHub Pages. So a browser Radio on the site calls `/radio/sign-in` same-origin, through Access, with no CORS. Every other request, `/radio/sign-out` included, goes to `pops-api.chrisbarlow.nz`.
+- **A browser** signs in with Access's cookie on that path; Access passes the token on as `Cf-Access-Jwt-Assertion`. A browser token carries the email and the app's audience, and `iss` `https://cgbarlow.cloudflareaccess.com`.
+- **Managed OAuth**, for the iOS app (#325): on, with the one redirect URI `nz.chrisbarlow.popsradio:/oauth/callback`, exact (localhost and loopback clients off). Access token 1 h, grant session 30 days. Found by `service/scripts/check-sign-in.py` (#425):
+  - Discovery: `/radio/sign-in` with no token is 401 with a `WWW-Authenticate: Bearer` challenge naming `/.well-known/cloudflare-access-protected-resource/radio/sign-in`, which leads to `https://cgbarlow.cloudflareaccess.com/.well-known/oauth-authorization-server` (authorize, token, registration and revoke under `/cdn-cgi/access/oauth/`). The site has no `/.well-known/oauth-authorization-server` of its own.
+  - Dynamic registration works from a script (a public client, auth method `none`), and is refused from a browser page (`Origin not allowed`).
+  - PKCE is required, `S256` only: an authorize request with no `code_challenge` is `invalid_request`.
+  - The token is opaque (`oauth:…`), not a JWT. Access swaps it for `Cf-Access-Jwt-Assertion` on the way to the Worker, so the service reads only that header and checks it as it checks the browser's.
+  - The app sends it as `Authorization: Bearer <token>`, as the 401's challenge and the docs say. Not yet confirmed with a real token: the iOS sign-in (#325) confirms it on a device, and if Access wants another header only the app changes.
+- **Seats:** the free plan's 50. A seat is taken at a person's first sign-in and held until they're removed or go inactive; seat expiry is on at 2 months (longer than the 30-day grant). To free a removed person's seat at once: Zero Trust → Team & Resources → Users → the user → Remove, or `PATCH /accounts/{account_id}/access/seats` with `access_seat: false` and `gateway_seat: false`. Two of 50 are in use. What happens at 50 is still to decide; it can't be reached before #289.
 
 ### Deleting an Account (#345)
 

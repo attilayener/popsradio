@@ -40,13 +40,19 @@ globalThis.fetch = async (url) => {
 const b64url = (bytes) => Buffer.from(bytes).toString("base64url");
 const part = (o) => b64url(new TextEncoder().encode(JSON.stringify(o)));
 
-/** An Access token for `claims`, such as {email} or {common_name} for a service token. */
-export async function accessToken(claims) {
+/** The "Pop's Radio sign-in" Access app's audience (#319, #321), apart from the Portal's. */
+export const SIGN_IN_AUD = "aud-of-the-sign-in-app";
+
+/** An Access token for `claims`, such as {email} or {common_name} for a service token. `key`: sign with another key instead. */
+export async function accessToken(claims, { key = pair.privateKey } = {}) {
   const now = Math.floor(Date.now() / 1000);
   const head = `${part({ alg: "RS256", kid: "k1", typ: "JWT" })}.${part({ aud: [AUD], iss: `https://${TEAM}`, iat: now, exp: now + 3600, ...claims })}`;
-  const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, new TextEncoder().encode(head));
+  const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(head));
   return `${head}.${b64url(new Uint8Array(sig))}`;
 }
+
+/** An Access token from the sign-in app (#321) for `email`, as Access hands it to POST /radio/sign-in. `claims` override any. */
+export const signInToken = (email, claims = {}, opts) => accessToken({ aud: [SIGN_IN_AUD], email, ...claims }, opts);
 
 /** ctx.storage.transactionSync, on Node's SQLite: `fn` whole, or rolled back if it throws (#336). */
 function transaction(s, fn) {
@@ -95,6 +101,7 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
     OUTBOX: outbox,
     CLOCK: () => clock.at ?? Date.now() + clock.ahead,
     ACCESS_AUD: AUD,
+    SIGN_IN_AUD,
     ACCESS_TEAM_DOMAIN: TEAM,
     TEST_TOKEN: TOKEN,
     ADMIN_PLACEHOLDER: "on",

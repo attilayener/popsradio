@@ -12,6 +12,7 @@ import { identify } from "./identity";
 import { accountOf, registerOf } from "./which-account";
 import { transcribe, transcripts } from "./transcribe";
 import { radioPair } from "./radio";
+import { radioSignIn, radioSignOut } from "./sign-in";
 import { betaPublic, stewardApi } from "./beta";
 import { addPaused } from "./quota";
 
@@ -50,6 +51,9 @@ export const ROUTES: Route[] = [
   { path: "/transcribe", methods: ["POST", "OPTIONS"], handle: transcribe },
   { path: "/transcripts", methods: ["GET", "OPTIONS"], handle: transcripts },
   { path: "/radio/pair", methods: ["POST", "OPTIONS"], handle: radioPair },
+  // A Person signs in on a Radio, and the Radio signs out (#321, docs/protocol.md "Signing In"). GET sends a browser back to talk.html.
+  { path: "/radio/sign-in", methods: ["GET", "HEAD", "POST"], handle: radioSignIn },
+  { path: "/radio/sign-out", methods: ["POST", "OPTIONS"], handle: radioSignOut },
   { path: "/radio/channels", methods: ["GET", "OPTIONS"], handle: radioChannels },
   // A paired Radio's Push token, for waking it when a Turn starts (#312, RFC 0005).
   { path: "/radio/push", methods: ["POST", "OPTIONS"], handle: radioPush },
