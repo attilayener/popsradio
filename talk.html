@@ -8,8 +8,8 @@
 <meta name="robots" content="noindex">
 <link rel="icon" type="image/svg+xml" href="images/favicon.svg">
 <!-- ?v=: bump when talk/talk.css or talk/talk.js changes, so a browser holding the old copy (GitHub Pages caches 10 min) fetches the new one with the new page. -->
-<link rel="stylesheet" href="talk/talk.css?v=250">
-<script type="module" src="talk/talk.js?v=250"></script>
+<link rel="stylesheet" href="talk/talk.css?v=284">
+<script type="module" src="talk/talk.js?v=284"></script>
 <!-- Which codec this browser sends (#56): codec 0 (raw PCM) unless switched on. Open
      talk.html?codec=1 to send Opus (codec 1), talk.html?codec=0 to go back; either is
      remembered in this browser (localStorage talk-codec) and holds from the next Turn.
@@ -18,11 +18,27 @@
 </head>
 <body>
 <main>
+  <p id="starting" class="small" role="status">Starting…</p>
+
+  <!-- The pairing screen (#284, RFC 0003): a browser with no Channels shows its Pairing code
+       and QR code until an Admin adds it in the Portal. -->
+  <section id="pairing" hidden>
+    <h1>Pop's Radio</h1>
+    <p class="ask">Ask an Admin to add this Radio</p>
+    <div id="qr" role="img" aria-label="QR code of the Pairing code"></div>
+    <p id="code" aria-label="Pairing code">…</p>
+    <p id="pair-note" class="small" role="status"></p>
+    <p class="small">The Admin types the code, or scans the QR code, in the Portal, and this page joins its first Channel.</p>
+    <p class="small"><a id="by-name" href="talk.html?channel=family">Join a Channel by name</a> instead, for now.</p>
+  </section>
+
   <form id="setup" hidden>
     <h1>Pop's Radio</h1>
-    <p>A browser Radio. Join a Channel, then hold the button (or the space bar) to talk.</p>
-    <label>Your name <input id="name" name="name" maxlength="32" required autocomplete="nickname"></label>
-    <label>Channel <input id="channel" name="channel" maxlength="32" required pattern="[a-z0-9\-]{1,32}" value="family"></label>
+    <p id="intro">A browser Radio. Join a Channel, then hold the button (or the space bar) to talk.</p>
+    <p id="pair-instead" class="small" hidden>Pairing is the way in from now on: <a id="pair-link" href="talk.html">pair this browser</a> and an Admin adds it in the Portal.</p>
+    <label id="name-label">Your name <input id="name" name="name" maxlength="32" required autocomplete="nickname"></label>
+    <label id="channel-label">Channel <input id="channel" name="channel" maxlength="32" required pattern="[a-z0-9\-]{1,32}" value="family"></label>
+    <label id="pick-label" hidden>Channel <select id="pick" name="pick"></select></label>
     <!-- TEMPORARY(hack day): the shared test token, kept in this browser's localStorage only. -->
     <label>Test token <input id="token" name="token" type="password" required autocomplete="off"></label>
     <button type="submit">Join</button>

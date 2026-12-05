@@ -60,19 +60,31 @@ export class TranscriptsPaused extends Error {
 }
 
 /** Sends our own ended Turn ({ who, spurt, frames }) for its Transcript, and returns the text. */
-export async function sendTurn(base, token, channel, { who, spurt, frames }, fetchImpl = globalThis.fetch) {
-  const r = await fetchImpl(transcribeUrl(base, token, { channel, who, spurt }), {
-    method: "POST",
-    headers: { "Content-Type": "audio/wav" },
-    body: turnWav(frames),
-  });
+export function sendTurn(base, token, channel, { who, spurt, frames }, fetchImpl = globalThis.fetch) {
+  return postTurn(transcribeUrl(base, token, { channel, who, spurt }), turnWav(frames), fetchImpl);
+}
+
+/** An HTTP refusal, with its status, so a paired Radio can act on 404 and 410 (RFC 0004). */
+export class Refused extends Error {
+  constructor(status) {
+    super(`HTTP ${status}`);
+    this.status = status;
+  }
+}
+
+/**
+ * POSTs a Turn's WAV to a /transcribe URL already made (by name, or signed by reference),
+ * and returns the text.
+ */
+export async function postTurn(url, wav, fetchImpl = globalThis.fetch) {
+  const r = await fetchImpl(url, { method: "POST", headers: { "Content-Type": "audio/wav" }, body: wav });
   if (r.status === 409) return ""; // the Channel went Private as this was sent: no Transcript, no error
   if (r.status === 429) {
     // The Account's quota is used up (protocol, "Transcripts Paused"). Never sent again.
     const { error, resumes } = await r.json().catch(() => ({}));
     if (error === "Transcripts paused" && Number.isFinite(resumes)) throw new TranscriptsPaused(resumes);
   }
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  if (!r.ok) throw new Refused(r.status);
   const { text } = await r.json();
   return (text ?? "").trim();
 }
@@ -95,8 +107,13 @@ export function transcriptsUrl(base, token, channel, before) {
 }
 
 /** The Channel's Transcripts before `before`, up to 20, oldest first. An empty list means there are no more. */
-export async function olderTranscripts(base, token, channel, before, fetchImpl = globalThis.fetch) {
-  const r = await fetchImpl(transcriptsUrl(base, token, channel, before));
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+export function olderTranscripts(base, token, channel, before, fetchImpl = globalThis.fetch) {
+  return fetchOlder(transcriptsUrl(base, token, channel, before), fetchImpl);
+}
+
+/** The Transcripts from a /transcripts URL already made (by name, or signed by reference). */
+export async function fetchOlder(url, fetchImpl = globalThis.fetch) {
+  const r = await fetchImpl(url);
+  if (!r.ok) throw new Refused(r.status);
   return keptList((await r.json()).list);
 }

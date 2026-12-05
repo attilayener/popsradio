@@ -1,11 +1,17 @@
 // talk.html: the browser Radio's page. It only wires the screen, the talk button
 // and the settings to the Radio (talk-radio.js), which follows protocol v0.1.
 //
+// A browser is a Radio (#284): it makes its own key pair and pairs by Pairing code
+// (RFC 0003), then joins its Channels by reference (RFC 0004), all in talk-pairing.js.
+// With no Channels it shows its pairing screen. talk.html?channel=<name> still joins by
+// name for a browser that isn't paired, during the move; a paired browser takes the name
+// to choose that Channel from its list.
+//
 // For testing:
 //   ?base=http://127.0.0.1:8787  a local `wrangler dev` instead of the live Channel service.
 //                                The token goes wherever base points, so only our service
 //                                or this laptop is accepted (safeBase); anything else is ignored
-//   ?channel=test                the Channel to fill in
+//   ?channel=test                the Channel to fill in, or for a paired browser, to choose
 //   ?debug                       window.talkDebug: the AudioContext, player, mic and Radio;
 //                                and the count of Frames heard on the face
 //   ?rawmic                      the microphone without the browser's voice processing
@@ -17,12 +23,15 @@
 import { Radio } from "./talk-radio.js";
 import { createPlayer } from "./talk-player.js";
 import { openMic } from "./talk-mic.js";
-import { sendTurn, olderTranscripts, TranscriptsPaused } from "./talk-transcript.js";
+import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js";
 import { mergeLines, timeOf, who, pausedLine } from "./talk-log.js";
 import { safeBase, CODEC_PCM } from "./talk-wire.js";
 import { privateChip } from "./talk-private.js";
 import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js";
 import { opusCodecs } from "./talk-opus.js";
+import { RadioService, Pairing, whereNext, showCode } from "./talk-pairing.js";
+import { idbStore } from "./talk-key.js";
+import { qrSvg } from "./talk-qr.js";
 
 const params = new URLSearchParams(location.search);
 const debug = params.has("debug");
@@ -72,13 +81,20 @@ let paused = null; // when the Account's Transcripts resume, while they're pause
 
 async function sendOwnTurn(turn) {
   try {
-    await sendTurn(base, store.get("token"), store.get("channel"), turn);
+    if (paired) {
+      const wav = turnWav(turn.frames);
+      await postTurn(await service.transcribeUrl(store.get("token"), { ref: paired.ref, ...turn }, wav), wav);
+    } else await sendTurn(base, store.get("token"), store.get("channel"), turn);
   } catch (e) {
     if (e instanceof TranscriptsPaused) return radio?.pause(e.resumes); // the paused line says it, not an error
     console.warn("talk: no Transcript:", e.message);
-    addTranscript({ name: store.get("name"), you: true, text: `(No Transcript: ${e.message})` });
+    addTranscript({ name: myName(), you: true, text: `(No Transcript: ${e.message})` });
+    if (paired && [403, 404, 410].includes(e.status)) refreshList("transcribe"); // RFC 0004: the list is out of date
   }
 }
+
+/** The name this Radio is on the Channel as: the Admin's for a paired browser. */
+const myName = () => (paired ? paired.radio : store.get("name"));
 
 function addTranscript({ name, you, text, at = Date.now() }) {
   log = mergeLines(log, [{ name, you, text, at }]);
@@ -86,7 +102,7 @@ function addTranscript({ name, you, text, at = Date.now() }) {
 }
 
 // A kept Transcript's sender id may be someone else's by now, so "you" goes by its name.
-const kept = (list) => list.map((e) => ({ ...e, you: e.name === store.get("name") }));
+const kept = (list) => list.map((e) => ({ ...e, you: e.name === myName() }));
 
 function replaceTranscripts(list) {
   joins++;
@@ -101,13 +117,16 @@ async function loadOlder() {
   loading = true;
   drawLog();
   try {
-    const list = await olderTranscripts(base, store.get("token"), store.get("channel"), log.at(-1).at);
+    const list = paired
+      ? await fetchOlder(await service.transcriptsUrl(store.get("token"), paired.ref, log.at(-1).at))
+      : await olderTranscripts(base, store.get("token"), store.get("channel"), log.at(-1).at);
     if (join === joins) {
       more = list.length > 0; // an empty list: there are no more
       log = mergeLines(log, kept(list));
     }
   } catch (e) {
     console.warn("talk: no older Transcripts:", e.message);
+    if (paired && [403, 404, 410].includes(e.status)) refreshList("transcripts");
     await new Promise((r) => setTimeout(r, 5000)); // then watch again, which tries again if the end still shows
   }
   loading = false;
@@ -222,33 +241,193 @@ async function startMic() {
   }
 }
 
+// The screens: one of #starting, #pairing, #setup and #radio shows at a time.
+function showOnly(id) {
+  for (const s of ["starting", "pairing", "setup", "radio"]) $(s).hidden = s !== id;
+}
+
+/** A link to this page with ?channel= set or taken away, keeping ?base= and the rest. */
+function pageLink(channel) {
+  const p = new URLSearchParams(location.search);
+  if (channel) p.set("channel", channel);
+  else p.delete("channel");
+  const q = p.toString();
+  return `${location.pathname}${q ? `?${q}` : ""}`;
+}
+
+// A paired browser (#284): its key, the Pairing code while it waits, its Channel list.
+const service = new RadioService({ base, store: idbStore() });
+/** { radio, list, ref } once paired: its name, its Channels in the Portal's order, the one chosen. */
+let paired = null;
+let pairing = null;
+
+/** The pairing screen: the Pairing code and its QR code, until an Admin adds this browser. */
+function showPairing() {
+  leaveChannel();
+  paired = null;
+  store.set("ref", ""); // on no Channel now: paired again, it starts on its new list's first
+  showOnly("pairing");
+  $("by-name").href = pageLink(store.get("channel") || "family");
+  $("code").textContent = "…";
+  $("qr").replaceChildren();
+  $("pair-note").textContent = "";
+  let shown = "";
+  pairing?.stop();
+  pairing = new Pairing({
+    service,
+    onCode: ({ code, expires, qr }) => {
+      $("pair-note").textContent = `This code lasts until ${new Date(expires).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`;
+      if (code === shown) return;
+      shown = code;
+      $("code").textContent = showCode(code);
+      $("qr").innerHTML = qrSvg(qr); // made here: the code goes to no other service
+    },
+    onPaired: (got) => {
+      pairing = null;
+      showPairedSetup(got);
+    },
+    onProblem: (why) => { $("pair-note").textContent = `Can't get a Pairing code: ${why}. Trying again…`; },
+  });
+  pairing.start();
+}
+
+// RFC 0003: stop polling while the screen is off, and poll once as it comes back.
+document.addEventListener("visibilitychange", () => {
+  if ($("pairing").hidden) return;
+  if (document.hidden) pairing?.stop();
+  else pairing?.start();
+});
+
+/** A paired browser's setup: choose one of its Channels (the first, or the last chosen) and join. */
+function showPairedSetup({ radio: name, list }) {
+  leaveChannel();
+  const ref = whereNext(list, paired?.ref ?? store.get("ref"), params.get("channel"));
+  paired = { radio: name, list, ref };
+  showOnly("setup");
+  $("intro").textContent = `This browser is the Radio ${name}. Choose a Channel, then hold the button (or the space bar) to talk.`;
+  $("pair-instead").hidden = true;
+  $("name-label").hidden = true;
+  $("name").required = false;
+  $("channel-label").hidden = true;
+  $("channel").required = false;
+  $("pick-label").hidden = false;
+  $("pick").replaceChildren(...list.map((c) => new Option(c.name, c.ref, false, c.ref === ref)));
+  // TEMPORARY(hack day): the shared test token lives in localStorage, never in the repo.
+  $("token").value = store.get("token");
+}
+
+/** The setup for a browser that isn't paired: join by name, as before (RFC 0004, the move). */
 function showSetup() {
-  radio?.stop();
-  radio = null;
-  $("radio").hidden = true;
-  $("setup").hidden = false;
+  leaveChannel();
+  paired = null;
+  showOnly("setup");
+  $("pair-instead").hidden = false;
+  $("pair-link").href = pageLink(null);
+  $("name-label").hidden = false;
+  $("name").required = true;
+  $("channel-label").hidden = false;
+  $("channel").required = true;
+  $("pick-label").hidden = true;
   $("name").value = store.get("name");
   $("channel").value = params.get("channel") || store.get("channel") || "family";
   // TEMPORARY(hack day): the shared test token lives in localStorage, never in the repo.
   $("token").value = store.get("token");
 }
 
+function leaveChannel() {
+  pairing?.stop();
+  radio?.stop();
+  radio = null;
+}
+
+/** Joins: by reference for a paired browser, by name otherwise. */
 function join() {
-  $("setup").hidden = true;
-  $("radio").hidden = false;
-  const name = store.get("name"), channel = store.get("channel"), token = store.get("token");
+  showOnly("radio");
+  const token = store.get("token");
   replaceTranscripts([]); // until this Channel's own list comes
   const c = sending();
   console.info(`talk: sending codec ${c} (${c === CODEC_OPUS ? "Opus" : "raw PCM"}); playing codec 0${opus.makeDecoder ? " and codec 1" : " only: this browser can't decode Opus"}`);
   $("flip").textContent = "";
-  radio = new Radio({
-    base, token, channel, name, source: mic, sink, onChange: render,
-    onSent: sendOwnTurn,
-    onTranscript: addTranscript,
-    onTranscripts: replaceTranscripts,
-    onPrivate: flipped,
-  });
+  const common = { base, token, source: mic, sink, onChange: render, onSent: sendOwnTurn, onTranscript: addTranscript, onTranscripts: replaceTranscripts, onPrivate: flipped };
+  if (paired) {
+    const ref = paired.ref;
+    store.set("ref", ref);
+    radio = new Radio({
+      ...common,
+      channel: paired.list.find((x) => x.ref === ref)?.name ?? "",
+      name: paired.radio,
+      connectUrl: () => service.joinUrl(ref, token),
+      onListStale: refreshList,
+      now: () => Date.now() + service.offset, // the service's clock, for when Transcripts resume
+    });
+  } else {
+    radio = new Radio({ ...common, channel: store.get("channel"), name: store.get("name") });
+  }
   radio.start();
+}
+
+/**
+ * Fetches the Channel list again (RFC 0004): after a channels message, a refused join, an
+ * archived or deleted Channel, a refused Transcript, and once an hour. Stays on the Channel
+ * if it's still there, moves to the first if not, and goes to the pairing screen with none.
+ */
+let listing = null;
+let askAgain = false; // a change came while a list was on its way, which may predate it
+function refreshList(why) {
+  if (listing) {
+    askAgain = true;
+    return listing;
+  }
+  listing = (async () => {
+    // A rejection (the key store failing, say) mustn't leave `listing` set for good.
+    const got = await service.channels().catch((e) => ({ state: "error", why: e.message || String(e) }));
+    listing = null;
+    act(got, why);
+    // Asked again while this was on its way: once this list is acted on, so two never race.
+    // (Refused with 429, the timer act() set asks again already.)
+    const again = askAgain && paired && got.state !== "busy";
+    askAgain = false;
+    if (again) refreshList(why);
+  })();
+  return listing;
+}
+
+/** Acts on a fetched list: stays, moves, relabels, or goes to the pairing screen. */
+function act(got, why) {
+  if (!paired) return; // left meanwhile
+  if (got.state === "pairing" || got.state === "removed") {
+    console.info(`talk: ${got.state === "removed" ? "removed by an Admin: a new key" : "no Channels"}, so the pairing screen`);
+    return showPairing();
+  }
+  // Two changes within a second (a reorder, then an archive): the second list is refused
+  // with 429, so ask again when the service says, or the change would be missed.
+  if (got.state === "busy") return void setTimeout(() => paired && refreshList(why), got.retryAfter * 1000);
+  if (got.state !== "list") return console.warn(`talk: no Channel list (${why}): ${got.why}`); // the Radio keeps trying to join
+  const next = whereNext(got.list, paired.ref);
+  const renamed = got.radio !== paired.radio;
+  Object.assign(paired, { list: got.list, radio: got.radio });
+  if (!radio) return;
+  if (next !== paired.ref || renamed) {
+    paired.ref = next;
+    radio.stop();
+    join(); // the audio and microphone started on the first Join tap, so no tap is needed
+  } else radio.relabel(got.list.find((x) => x.ref === next).name);
+}
+setInterval(() => { if (paired && radio) refreshList("hourly"); }, 60 * 60 * 1000);
+
+/** Where a browser starts: its Channel list if it's paired, else the pairing screen or, with ?channel=, by name. */
+async function begin() {
+  showOnly("starting");
+  const list = () => service.channels().catch((e) => ({ state: "error", why: e.message || String(e) }));
+  let got = await list();
+  if (got.state === "busy") { // reloaded within the second
+    await new Promise((r) => setTimeout(r, got.retryAfter * 1000));
+    got = await list();
+  }
+  if (got.state === "list") return showPairedSetup(got);
+  if (got.state === "error") console.warn("talk: no Channel list:", got.why);
+  if (params.get("channel")) return showSetup();
+  showPairing();
 }
 
 function render(v) {
@@ -314,8 +493,11 @@ addEventListener("online", () => radio?.networkUp());
 
 $("setup").addEventListener("submit", async (e) => {
   e.preventDefault();
-  store.set("name", $("name").value.trim());
-  store.set("channel", $("channel").value.trim());
+  if (paired) paired.ref = $("pick").value;
+  else {
+    store.set("name", $("name").value.trim());
+    store.set("channel", $("channel").value.trim());
+  }
   store.set("token", $("token").value.trim());
   startAudio();
   await startMic();
@@ -327,7 +509,9 @@ addEventListener("pointerdown", () => { if (audio?.ctx.state === "suspended") au
 $("private").addEventListener("click", () => radio?.setPrivate(!radio.private));
 // Ask first, so a mis-tap (mid-Turn, say) doesn't drop you off the Channel.
 $("change").addEventListener("click", () => {
-  if (confirm(`Leave #${store.get("channel")}?`)) showSetup();
+  if (!confirm(`Leave #${radio?.channel ?? store.get("channel")}?`)) return;
+  if (paired) showPairedSetup(paired);
+  else showSetup();
 });
 
-showSetup();
+begin();
