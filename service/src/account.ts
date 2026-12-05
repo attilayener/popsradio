@@ -35,8 +35,9 @@
 // only, for the Steward's Accounts view (#343), which shows today's and the week's.
 //
 // And whether a Steward has suspended the Account (#343, ADR 0002), in `settings`. While
-// it is, every Channel resolves as archived, so its Radios' joins and Transcripts meet
-// the protocol's archived answers; the Portal refuses its Persons (src/admin.ts).
+// it is, the Account is closed: every Channel resolves as "closed", so its Radios' joins and
+// Transcripts meet 423 `Account closed` (#447, src/closed.ts), and it wakes no Radio; the
+// Portal refuses its Persons (src/admin.ts).
 //
 // And whether an Owner is deleting the Account (#345, spec #327 "Deleting an Account"), in
 // `settings`: when it started, and who started it. For its 30 days it is closed just as a
@@ -64,8 +65,8 @@ export interface ChannelEntry {
   region: string | null;
 }
 
-/** What a Channel name means in the Account: its Durable Object, or why there is none. */
-export type Resolved = { object: string; ref: string } | "unknown" | "archived";
+/** What a Channel name means in the Account: its Durable Object, or why there is none; "closed" while the Account is (#447). */
+export type Resolved = { object: string; ref: string } | "unknown" | "archived" | "closed";
 
 /**
  * What was done, as the record of changes says it: an Admin's change to a Channel; (by
@@ -536,6 +537,7 @@ export class Account extends DurableObject<Env> {
    * send, so pushes that never went don't use up a Radio's 20.
    */
   toWake(channel: string, on: string[], count = true): KeptPush[] {
+    if (this.closed()) return []; // no push while the Account is closed (#447)
     const now = Date.now();
     const all = this.radios.pushFor(channel, on);
     return count ? all.filter((t) => overLimit(this.pushes, t.radio, PUSH_LIMIT, now) === null) : all;
@@ -791,18 +793,23 @@ export class Account extends DurableObject<Env> {
       .map((r) => r.ref);
   }
 
-  /** A Channel name, resolved within the Account. Every Channel is archived while the Account is closed (#343, #345). */
+  /**
+   * A Channel name, resolved within the Account. While the Account is closed (#343, #345)
+   * every name is "closed", known or not: the Account comes before the Channel (#447).
+   */
   resolve(name: string): Resolved {
+    if (this.closed()) return "closed";
     const row = this.byName(name);
     if (!row) return "unknown";
-    return row.archived || this.closed() ? "archived" : { object: row.object, ref: row.ref };
+    return row.archived ? "archived" : { object: row.object, ref: row.ref };
   }
 
-  /** A Channel's reference, as a Radio joins by (RFC 0004): its object and name, or why there is none. Archived while closed, as resolve(). */
-  resolveRef(ref: string): { object: string; ref: string; name: string } | "unknown" | "archived" {
+  /** A Channel's reference, as a Radio joins by (RFC 0004): its object and name, or why there is none. "closed" first, as resolve(). */
+  resolveRef(ref: string): { object: string; ref: string; name: string } | "unknown" | "archived" | "closed" {
+    if (this.closed()) return "closed";
     const row = this.byRef(ref);
     if (!row) return "unknown";
-    return row.archived || this.closed() ? "archived" : { object: row.object, ref: row.ref, name: row.name };
+    return row.archived ? "archived" : { object: row.object, ref: row.ref, name: row.name };
   }
 
   /** Every Channel, archived ones included, in order. */

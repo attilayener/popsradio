@@ -12,6 +12,11 @@
 // Its Channels are then the Person's (talk-sign-in.js says which screen shows what), and
 // Sign out gives up the key and makes a new one.
 //
+// A closed Account (#449, RFC 0008): a close with `closed`, or a 423 from the Channel list,
+// /transcribe or /transcripts, shows CLOSED with the closed line, and never the pairing
+// screen. Every check goes through one gate (talk-closed.js), so none comes sooner than
+// Retry-After, or 60 s after a close.
+//
 // For testing:
 //   ?base=http://127.0.0.1:8787  a local `wrangler dev` instead of the live Channel service.
 //                                The token goes wherever base points, so only our service
@@ -25,11 +30,12 @@
 //                                each press, so a change holds from the next Turn. Both codecs
 //                                are always played, whatever this browser sends.
 
-import { Radio } from "./talk-radio.js";
+import { Radio, STATES } from "./talk-radio.js";
 import { createPlayer } from "./talk-player.js";
 import { openMic } from "./talk-mic.js";
 import { sendTurn, olderTranscripts, postTurn, fetchOlder, turnWav, TranscriptsPaused } from "./talk-transcript.js";
-import { mergeLines, timeOf, who, pausedLine } from "./talk-log.js";
+import { mergeLines, timeOf, who } from "./talk-log.js";
+import { AccountClosed, AccountIsClosed, closedWait, steadyLine, CLOSED_WAIT_MS } from "./talk-closed.js";
 import { safeBase, CODEC_PCM } from "./talk-wire.js";
 import { privateChip } from "./talk-private.js";
 import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js";
@@ -90,6 +96,7 @@ let more = false; // the service may keep Transcripts older than the oldest show
 let loading = false;
 let joins = 0; // goes up when the list is replaced, so an answer for the old list is dropped
 let paused = null; // when the Account's Transcripts resume, while they're paused (#370)
+let closedShown = false; // CLOSED is on the screen (#449)
 
 async function sendOwnTurn(turn) {
   try {
@@ -99,6 +106,7 @@ async function sendOwnTurn(turn) {
     } else await sendTurn(base, store.get("token"), store.get("channel"), turn);
   } catch (e) {
     if (e instanceof TranscriptsPaused) return radio?.pause(e.resumes); // the paused line says it, not an error
+    if (e instanceof AccountIsClosed) return lateClosed(e, "a Transcript refused"); // the line, not an error
     console.warn("talk: no Transcript:", e.message);
     addTranscript({ name: myName(), you: true, text: `(No Transcript: ${e.message})` });
     if (paired && [403, 404, 410].includes(e.status)) refreshList("transcribe"); // RFC 0004: the list is out of date
@@ -124,7 +132,7 @@ function replaceTranscripts(list) {
 }
 
 async function loadOlder() {
-  if (!more || loading) return;
+  if (!more || loading || closedShown) return; // closed: none fetched, and older ones stay listed
   const join = joins;
   loading = true;
   drawLog();
@@ -137,6 +145,10 @@ async function loadOlder() {
       log = mergeLines(log, kept(list));
     }
   } catch (e) {
+    if (e instanceof AccountIsClosed) {
+      loading = false;
+      return lateClosed(e, "older Transcripts refused");
+    }
     console.warn("talk: no older Transcripts:", e.message);
     if (paired && [403, 404, 410].includes(e.status)) refreshList("transcripts");
     await new Promise((r) => setTimeout(r, 5000)); // then watch again, which tries again if the end still shows
@@ -154,14 +166,15 @@ function drawLog() {
   const now = Date.now();
   older.textContent = loading ? "Loading older Transcripts…" : "";
   // Where the newest Transcript sits; older ones stay listed under it.
-  const pausedItem = [];
-  if (paused != null) {
+  const steady = [];
+  const line = steadyLine({ closed: closedShown, paused }, now);
+  if (line) {
     const li = document.createElement("li");
-    li.className = "paused";
-    li.textContent = pausedLine(paused, now);
-    pausedItem.push(li);
+    li.className = "steady";
+    li.textContent = line;
+    steady.push(li);
   }
-  $("transcripts").replaceChildren(...pausedItem, ...log.map((l) => {
+  $("transcripts").replaceChildren(...steady, ...log.map((l) => {
     const li = document.createElement("li");
     const head = document.createElement("div");
     head.className = "head";
@@ -318,6 +331,10 @@ function showPairing() {
       pairing = null;
       showPairedSetup(got);
     },
+    onClosed: (got) => {
+      pairing = null;
+      closedBy(got, "pairing");
+    },
     onProblem: (why) => { $("pair-note").textContent = `Can't get a Pairing code: ${why}. Trying again…`; },
   });
   pairing.start();
@@ -405,6 +422,7 @@ async function toList() {
     got = await list();
   }
   if (got.state === "error") console.warn("talk: no Channel list:", got.why);
+  if (got.state === "closed") return closedBy(got, "the Channel list");
   return show(got) || (signedIn ? showEmpty(got.why) : params.get("channel") ? showSetup() : showPairing());
 }
 
@@ -450,6 +468,7 @@ async function lookForChannels() {
   looking = false;
   clearTimeout(emptyTimer);
   if ($("empty").hidden) return;
+  if (got.state === "closed") return closedBy(got, "the Channel list");
   const s = screenFor(got, signedIn);
   if (s && s.screen !== "empty") return show(got);
   if (s) $("empty-line").textContent = emptyLine(signedIn);
@@ -497,6 +516,94 @@ function showSetup() {
   $("signed-in").hidden = true;
 }
 
+/**
+ * Whether the Account is closed and the wait isn't over: then `fn` runs when it is, as the
+ * one check waiting (#449). Every Channel list fetch while closed comes through here.
+ */
+const gate = new AccountClosed();
+let closedTimer = 0;
+function gated(fn) {
+  const wait = gate.waitLeft();
+  if (!wait) return false;
+  checkAgainIn(fn, wait);
+  return true;
+}
+
+/**
+ * The Account is closed (#449, RFC 0008): `retryMs` until the next check. On a Channel, the
+ * Radio shows CLOSED and its list (or, joined by name, its join) waits for the gate. Off one
+ * (a reload, say), the closed screen shows with the Channel last joined, and the list is
+ * fetched every Retry-After. Never the pairing screen: the key, list and Channel are kept.
+ */
+function accountClosed(retryMs, why) {
+  console.info(`talk: the Account is closed (${why}): checking again in ${Math.round(Math.max(retryMs, gate.waitLeft()) / 1000)} s`);
+  if (radio) return radio.accountClosed(retryMs);
+  gate.closed(retryMs);
+  showClosed();
+  gated(checkClosed);
+}
+
+/** A Channel list answered 423: the Account is closed for its Retry-After. */
+const closedBy = (got, why) => accountClosed(closedWait(got.retryAfter), why);
+
+/**
+ * A 423 from /transcribe or /transcripts (AccountIsClosed). On the Channel, CLOSED; off it
+ * (the answer came after leaving), the gate waits, but the screen shown stays.
+ */
+function lateClosed(e, why) {
+  if (radio) return accountClosed(closedWait(e.retryAfter), why);
+  gate.closed(closedWait(e.retryAfter));
+}
+
+/** The one check waiting, `ms` from now: the list again, or the closed screen's check. */
+function checkAgainIn(fn, ms) {
+  clearTimeout(closedTimer);
+  closedTimer = setTimeout(fn, ms);
+}
+
+/** A list came while closed: the Account is open again. */
+function reopened() {
+  console.info("talk: the Account is open again");
+  gate.opened();
+}
+
+// Coming back into use while CLOSED checks once, never sooner than the gate allows.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || !closedShown) return;
+  if (!radio) checkClosed();
+  else if (paired) refreshList("back in use");
+});
+
+/** CLOSED with no Radio: the Channel last joined, the line, and nothing else to do but wait. */
+function showClosed() {
+  leaveChannel();
+  clearTimeout(emptyTimer);
+  showOnly("radio");
+  $("change").hidden = true; // no Channel to change from
+  const byRef = !!store.get("ref");
+  render({
+    state: STATES.CLOSED, closed: true, talker: null, talkerName: null, members: [], you: 0,
+    channel: byRef ? store.get("channel-name") : store.get("channel"),
+    name: byRef ? store.get("radio-name") : store.get("name"),
+    note: "", framesHeard: 0, private: false, paused: null,
+  });
+}
+
+/** The closed screen's check, with no Radio: the Channel list, once the gate allows. */
+async function checkClosed() {
+  if (gated(checkClosed) || $("radio").hidden || radio) return;
+  const got = await service.channels().catch((e) => ({ state: "error", why: e.message || String(e) }));
+  if ($("radio").hidden || radio) return; // left meanwhile
+  if (got.state === "closed") return closedBy(got, "the Channel list");
+  if (got.state === "busy" || got.state === "error") {
+    // No answer while closed: still CLOSED as far as it knows, and a minute on, not sooner.
+    if (got.state === "error") console.warn("talk: no Channel list while closed:", got.why);
+    return checkAgainIn(checkClosed, got.state === "busy" ? got.retryAfter * 1000 : CLOSED_WAIT_MS);
+  }
+  reopened();
+  show(got);
+}
+
 function leaveChannel() {
   pairing?.stop();
   radio?.stop();
@@ -506,18 +613,22 @@ function leaveChannel() {
 /** Joins: by reference for a paired browser, by name otherwise. */
 function join() {
   showOnly("radio");
+  $("change").hidden = false;
   const token = store.get("token");
   replaceTranscripts([]); // until this Channel's own list comes
   const c = sending();
   console.info(`talk: sending codec ${c} (${c === CODEC_OPUS ? "Opus" : "raw PCM"}); playing codec 0${opus.makeDecoder ? " and codec 1" : " only: this browser can't decode Opus"}`);
   $("flip").textContent = "";
-  const common = { base, token, source: mic, sink, onChange: render, onSent: sendOwnTurn, onTranscript: addTranscript, onTranscripts: replaceTranscripts, onPrivate: flipped };
+  const common = { base, token, gate, source: mic, sink, onChange: render, onSent: sendOwnTurn, onTranscript: addTranscript, onTranscripts: replaceTranscripts, onPrivate: flipped };
   if (paired) {
     const ref = paired.ref;
     store.set("ref", ref);
+    const channel = paired.list.find((x) => x.ref === ref)?.name ?? "";
+    store.set("channel-name", channel); // for the closed screen after a reload (#449)
+    store.set("radio-name", paired.radio);
     radio = new Radio({
       ...common,
-      channel: paired.list.find((x) => x.ref === ref)?.name ?? "",
+      channel,
       name: paired.radio,
       connectUrl: () => service.joinUrl(ref, token),
       onListStale: refreshList,
@@ -537,6 +648,7 @@ function join() {
 let listing = null;
 let askAgain = false; // a change came while a list was on its way, which may predate it
 function refreshList(why) {
+  if (gated(() => refreshList(why))) return Promise.resolve(); // closed: once Retry-After is up
   if (listing) {
     askAgain = true;
     return listing;
@@ -558,6 +670,12 @@ function refreshList(why) {
 /** Acts on a fetched list: stays, moves, relabels, or goes to the pairing screen. */
 function act(got, why) {
   if (!paired) return; // left meanwhile
+  if (got.state === "closed") return closedBy(got, `the Channel list (${why})`);
+  // No answer while closed: still CLOSED as far as it knows, and a minute on, not sooner. A
+  // closed Radio joined by reference doesn't try to join, so this is its next check.
+  if (got.state === "error" && gate.isClosed) return checkAgainIn(() => refreshList(why), CLOSED_WAIT_MS);
+  const wasClosed = gate.isClosed && got.state !== "busy";
+  if (wasClosed) reopened();
   if (got.state === "pairing" || got.state === "removed") {
     console.info(`talk: ${got.state === "removed" ? "removed: a new key" : "no Channels"}, so ${signedIn && got.empty ? "asking for Channels" : "the pairing screen"}`);
     return show(got);
@@ -574,7 +692,10 @@ function act(got, why) {
     paired.ref = next;
     radio.stop();
     join(); // the audio and microphone started on the first Join tap, so no tap is needed
-  } else radio.relabel(got.list.find((x) => x.ref === next).name);
+  } else {
+    radio.relabel(got.list.find((x) => x.ref === next).name);
+    if (wasClosed) radio.reopen(); // back to its Channel, quietly
+  }
 }
 setInterval(() => { if (paired && radio) refreshList("hourly"); }, 60 * 60 * 1000);
 
@@ -592,13 +713,17 @@ async function begin() {
 }
 
 function render(v) {
+  if (v.closed !== closedShown) {
+    closedShown = v.closed;
+    drawLog();
+  }
   $("face").dataset.state = v.state;
   $("word").textContent = v.state;
   $("who").textContent = v.state === "LISTENING" ? v.talkerName : "";
-  let detail = v.note || micProblem;
+  let detail = v.closed ? "" : v.note || micProblem; // closed: never a reason
   if (debug && v.state === "LISTENING" && v.framesHeard) detail = `${v.framesHeard} frames`;
   $("detail").textContent = detail;
-  $("where").textContent = `#${v.channel} as ${v.name}` + (v.members.length ? ` · ${v.members.length} on` : "") + (sending() === CODEC_OPUS ? " · Opus" : "");
+  $("where").textContent = (v.channel ? `#${v.channel}` : "") + (v.name ? ` as ${v.name}` : "") + (v.members.length ? ` · ${v.members.length} on` : "") + (sending() === CODEC_OPUS ? " · Opus" : "");
   const chip = privateChip(v.private);
   $("private").dataset.icon = chip.icon;
   $("private").title = chip.label; // a hint; the name is the words shown, as the R1 reads them
@@ -623,6 +748,10 @@ function render(v) {
 // Hold to talk: mouse, touch or pen on the button, or the space bar.
 function down() {
   $("talk").classList.add("down");
+  if (!radio && closedShown) { // the closed screen with no Radio: a press checks, at most once a minute
+    if (gate.pressChecks()) checkClosed();
+    return;
+  }
   if (!mic) { $("detail").textContent = micProblem || "No microphone"; return; }
   radio?.press();
 }

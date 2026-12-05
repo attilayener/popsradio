@@ -2,7 +2,7 @@
 // (RFC 0003), GET /radio/channels (RFC 0004), and POST /radio/sign-in and /radio/sign-out
 // (RFC 0006), with the signature, clock, key and nonce checks in RFC 0003's order. It is
 // fetch-shaped: fakeService().fetch(url, init).
-// The Admin's side is a method each: claim(code, name, list), setList(pub, list), remove(pub),
+// The Admin's side is a method each: claim(code, name, list, account), setList(pub, list), remove(pub),
 // and for Persons addPerson(email, account, list), setPersonChannels and removePerson.
 // It also plays the sign-in provider in front of /radio/sign-in: provider(email) is who has
 // signed in there; with no one, it answers as Access does, with a redirect to its own page.
@@ -92,6 +92,7 @@ export function fakeService({ clock = () => Date.now(), exposeDate = true, limit
       if (r?.state !== "paired") return reply(403, { error: "not paired" });
       if (!seen(key, p.get("nonce"))) return reply(401, { error: "replayed" });
       if (tooSoon(path, key, 1000)) return reply(429, { error: "too many" }, { "Retry-After": "1" });
+      if (closed.has(r.account)) return reply(423, { error: "Account closed" }, { "Retry-After": "60" });
       return reply(200, { radio: r.name, list: r.list });
     }
     return reply(404, { error: "no such route" });
@@ -130,10 +131,10 @@ export function fakeService({ clock = () => Date.now(), exposeDate = true, limit
   return {
     fetch,
     calls,
-    /** The Admin adds the Radio showing `code`. */
-    claim(code, name, list) {
+    /** The Admin adds the Radio showing `code`, to the Account `account` if given. */
+    claim(code, name, list, account) {
       for (const r of radios.values()) {
-        if (r.code === code) Object.assign(r, { state: "paired", name, list, code: null });
+        if (r.code === code) Object.assign(r, { state: "paired", name, list, code: null, ...(account && { account }) });
       }
     },
     setList(pub, list) {
@@ -164,7 +165,9 @@ export function fakeService({ clock = () => Date.now(), exposeDate = true, limit
     removeKey(pub) {
       radios.set(pub, { ...radios.get(pub), state: "removed" });
     },
+    /** The Account is closed: its sign-ins and Channel lists answer 423 (RFC 0008). open(id) undoes it. */
     close: (id) => closed.add(id),
+    open: (id) => closed.delete(id),
     nameTaken: (name) => taken.add(name),
     refuseToken: (on) => { refused = on; },
     busy: (s) => { busyFor = s; },
