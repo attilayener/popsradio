@@ -656,7 +656,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     /** The paused line: plain, in the older Transcripts' ink, with no colour of its own. */
     private fun pausedRow(line: String) = TextView(this).apply {
         text = line
-        textSize = 18f
+        textSize = 16f // the older Transcripts' size, so it fits one line
         setTypeface(typeface, Typeface.ITALIC)
         setTextColor(ink(0xCC))
         setPadding(0, 8, 8, 0)

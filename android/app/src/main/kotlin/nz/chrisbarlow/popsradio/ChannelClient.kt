@@ -129,7 +129,9 @@ class ChannelClient(
                 if (resumes != null) {
                     // 429 Transcripts paused (#371): this Turn has no Transcript, and isn't sent again.
                     main.post { if (running) { paused.update(TranscriptsPaused.Update(resumes)); events.onPaused() } }
-                } else if (r != ChannelPlan.Refused.RECONNECT) main.post { if (running) events.onRefused(r, "Transcript refused (${e.message})") }
+                } else if (r != ChannelPlan.Refused.RECONNECT) {
+                    main.post { if (running) events.onRefused(r, "Transcript refused (${e.message})") }
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Transcribing our Turn ${t.spurt} failed: ${e.message}")
             }

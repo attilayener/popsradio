@@ -33,7 +33,7 @@ class TranscriptsPaused {
     /** "Transcripts paused until 13:00", with "tomorrow" if it's the next day in [zone]; null when not paused. */
     fun line(serviceNow: Long, zone: ZoneId = ZoneId.systemDefault()): String? {
         if (!paused(serviceNow)) return null
-        val at = Instant.ofEpochMilli(resumes!!).atZone(zone)
+        val at = Instant.ofEpochMilli(resumes ?: return null).atZone(zone)
         val today = Instant.ofEpochMilli(serviceNow).atZone(zone).toLocalDate()
         val day = if (at.toLocalDate().isAfter(today)) " tomorrow" else ""
         return "Transcripts paused until ${SaidAt.clock(at)}$day"
