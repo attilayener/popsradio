@@ -172,10 +172,10 @@ export class Radios {
     const now = this.now();
     this.tidy(now);
     let row = this.byKey(key);
-    if (row?.state === REMOVED) return { status: 410, body: { error: "removed" } };
+    if (row?.state === REMOVED) return { status: 410, body: { error: "Removed" } };
     if (!row) {
       const hits = this.sql.exec<{ n: number; first: number | null }>("SELECT COUNT(*) AS n, MIN(at) AS first FROM registrations WHERE ip = ?", ip).one();
-      if (hits.n >= KEYS_PER_HOUR) return { status: 429, body: { error: "too many new keys" }, retryAfter: Math.ceil((hits.first! + FORGET_MS - now) / 1000) };
+      if (hits.n >= KEYS_PER_HOUR) return { status: 429, body: { error: "Too many" }, retryAfter: Math.ceil((hits.first! + FORGET_MS - now) / 1000) };
       // A full waiting list forgets its oldest key, so filling it can't stop pairing.
       const waiting = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM radios WHERE state = ?", WAITING).one().n;
       if (waiting >= MOST_WAITING) {
@@ -185,8 +185,8 @@ export class Radios {
       this.sql.exec("INSERT INTO radios (ref, key, model, state, registered, last_pair) VALUES (?, ?, ?, ?, ?, 0)", newRef(), key, model, WAITING, now);
       row = this.byKey(key)!;
     } else {
-      if (this.sql.exec("SELECT 1 FROM nonces WHERE key = ? AND nonce = ?", key, nonce).toArray().length) return { status: 401, body: { error: "replayed" } };
-      if (now - row.last_pair < POLL_MS) return { status: 429, body: { error: "too often" }, retryAfter: Math.ceil((row.last_pair + POLL_MS - now) / 1000) };
+      if (this.sql.exec("SELECT 1 FROM nonces WHERE key = ? AND nonce = ?", key, nonce).toArray().length) return { status: 401, body: { error: "Replayed" } };
+      if (now - row.last_pair < POLL_MS) return { status: 429, body: { error: "Too many" }, retryAfter: Math.ceil((row.last_pair + POLL_MS - now) / 1000) };
     }
     this.sql.exec("INSERT INTO nonces (key, nonce, at) VALUES (?, ?, ?)", key, nonce, now);
     this.sql.exec("UPDATE radios SET last_pair = ? WHERE ref = ?", now, row.ref);
@@ -210,9 +210,9 @@ export class Radios {
     const now = this.now();
     this.tidy(now);
     const row = this.byKey(key);
-    if (!row || row.state === WAITING) return { status: 403, error: "not paired" };
-    if (row.state === REMOVED) return { status: 410, error: "removed" };
-    if (this.sql.exec("SELECT 1 FROM nonces WHERE key = ? AND nonce = ?", key, nonce).toArray().length) return { status: 401, error: "replayed" };
+    if (!row || row.state === WAITING) return { status: 403, error: "Not paired" };
+    if (row.state === REMOVED) return { status: 410, error: "Removed" };
+    if (this.sql.exec("SELECT 1 FROM nonces WHERE key = ? AND nonce = ?", key, nonce).toArray().length) return { status: 401, error: "Replayed" };
     this.sql.exec("INSERT INTO nonces (key, nonce, at) VALUES (?, ?, ?)", key, nonce, now);
     // The Person it belongs to (#320): signed in for them, or linked to them (#340).
     return { radio: this.asPaired(row), person: row.person };

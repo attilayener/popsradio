@@ -88,7 +88,7 @@ test("the list is the Radio's own Account's: another Account's Channels of the s
   assert.ok(!mine.list.some((c) => c.ref === bea.list[0].ref), "B's kitchen isn't on A's Radio's list");
 });
 
-test("a key in no Account is 403 not paired; a removed one 410 removed; a malformed one 400", async () => {
+test("a key in no Account is 403 Not paired; a removed one 410 Removed; a malformed one 400", async () => {
   time = clock();
   const w = await world();
   const radio = await w.pair("Kitchen R1", [w.register(FIRST).resolve("family").ref]);
@@ -96,10 +96,10 @@ test("a key in no Account is 403 not paired; a removed one 410 removed; a malfor
   const stranger = new URL(await (await testRadio()).signUrl("GET", "https://pops-api.chrisbarlow.nz/radio/channels"));
   let r = await w.call(stranger.pathname + stranger.search);
   assert.equal(r.status, 403);
-  assert.deepEqual(await r.json(), { error: "not paired" });
+  assert.deepEqual(await r.json(), { error: "Not paired" });
   r = await list(radio);
   assert.equal(r.status, 410);
-  assert.deepEqual(await r.json(), { error: "removed" });
+  assert.deepEqual(await r.json(), { error: "Removed" });
   r = await w.call(`/radio/channels?key=${"x".repeat(43)}&ts=${Date.now()}&nonce=${"A".repeat(22)}&sig=${"s".repeat(86)}`);
   assert.equal(r.status, 400);
   r = await w.call("/radio/channels", { token: TOKEN });
@@ -113,6 +113,7 @@ test("more than one list a second for a key is 429 with Retry-After", async () =
   assert.equal((await list(radio)).status, 200);
   const r = await radio.call("/radio/channels");
   assert.equal(r.status, 429);
+  assert.deepEqual(await r.json(), { error: "Too many" });
   assert.ok(Number(r.headers.get("Retry-After")) >= 1);
 });
 

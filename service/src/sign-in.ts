@@ -10,7 +10,7 @@
 //   - its list, ETag and RFC 0004's {"t":"channels"} follow the Person's Channels
 //   - removing the Person (#339), or signing it out (in the Portal, DELETE
 //     /portal/api/me/radios/<ref>, or from the Radio, signOut() below), removes it as
-//     #280 does: 410 `removed`, closed on its Channels
+//     #280 does: 410 `Removed`, closed on its Channels
 //
 // Each writes one entry in the Account's record of changes, by the Person: `signed in
 // Radio` and `signed out Radio`. A refused one writes nothing.

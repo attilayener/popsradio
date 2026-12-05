@@ -29,9 +29,6 @@ import { addPaused } from "./quota.ts";
 
 const text = (body: string, status: number) => new Response(`${body}\n`, { status });
 
-/** A refusal's words in sentence case, as the protocol writes every error body: `Not paired`, `Bad signature`. */
-const sentence = (error: string) => error.charAt(0).toUpperCase() + error.slice(1);
-
 /** GET /ref/<ref>/ws: a paired Radio joins one of its Account's Channels by reference. */
 export async function joinByReference(request: Request, env: Env, url: URL): Promise<Response> {
   if (request.method !== "GET") return text("Only GET", 405);
@@ -42,7 +39,7 @@ export async function joinByReference(request: Request, env: Env, url: URL): Pro
   if (!agreed) return text(NO_VERSION, 400);
 
   const signed = byKey(await identify(request, env));
-  if ("error" in signed) return text(sentence(signed.error), signed.status);
+  if ("error" in signed) return text(signed.error, signed.status);
   const { radio } = signed;
   if (!agreed.protocol) console.log(`no subprotocol: name=${JSON.stringify(radio.name)} ref=${ref}`);
 
