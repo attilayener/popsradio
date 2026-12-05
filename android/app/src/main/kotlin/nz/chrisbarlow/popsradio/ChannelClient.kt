@@ -11,7 +11,6 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
-import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
@@ -327,14 +326,15 @@ class ChannelClient(
                 you = m.optInt("you")
                 Log.i(TAG, "Joined #$label as id $you, Overline v$v")
                 turn.you = you
-                val members = mutableMapOf<Int, String>()
-                val arr = m.optJSONArray("members") ?: JSONArray()
-                for (i in 0 until arr.length()) arr.getJSONObject(i).let { members[it.getInt("id")] = it.getString("name") }
+                val members = Members.joined(m)
+                val listed = m.optJSONArray("members")?.length() ?: 0
+                if (members.size < listed) Log.w(TAG, "joined: ignored ${listed - members.size} of $listed Member entries that aren't {id, name}")
                 mode.joined(ChannelMode.fromJoined(m))
                 paused.joined() // if the Account is still paused, a `paused` follows `transcripts`
                 events.onJoined(you, members, if (m.isNull("talking")) null else m.optInt("talking"))
             }
-            "member" -> events.onMember(m.optInt("id"), m.optString("name"), m.optBoolean("present"))
+            "member" -> Members.member(m)?.let { events.onMember(it.id, it.name, it.present) }
+                ?: Log.w(TAG, "Ignored a member without an integer id, a string name and a boolean present")
             "granted" -> if (turn.granted()) {
                 main.removeCallbacks(frameTick)
                 main.postDelayed(frameTick, FrameHeader.FRAME_MS)
