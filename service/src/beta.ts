@@ -76,11 +76,10 @@
 import { identify, hasTestToken } from "./identity.ts";
 import { allowedOrigin } from "./transcribe.ts";
 import { directory } from "./which-account.ts";
-import { now } from "./clock.ts";
+import { INVITE_DAYS, now } from "./clock.ts";
 import { hashOf, newId, newToken } from "./random.ts";
 import { humanCheckOf, siteKey } from "./turnstile.ts";
 import { outboxOf, type Email } from "./outbox.ts";
-import { INVITE_DAYS } from "./clock.ts";
 import type { Invite } from "./directory.ts";
 
 export const STATUSES = ["new", "approved", "declined", "invited", "joined", "withdrawn"] as const;
@@ -403,7 +402,7 @@ function inviteEmail(name: string, email: string, link: string): Email {
  * Emails the Invite's link to the applicant through the outbox, and answers with it, so
  * the Beta area can show it to copy. An outbox that fails outright is one that didn't send.
  */
-async function sent(c: StewardCtx, a: Application, i: Invite, token: string, status: number): Promise<Response> {
+async function emailInvite(c: StewardCtx, a: Application, i: Invite, token: string, status: number): Promise<Response> {
   const link = new URL(`/portal/?invite=${token}`, c.url.origin).href;
   const emailed = await outboxOf(c.env).send(inviteEmail(a.name, i.email, link)).catch(() => false);
   return json({ ...shown(i), link, emailed }, status);
@@ -416,7 +415,7 @@ async function invite(c: StewardCtx, [, id]: RegExpExecArray): Promise<Response>
   if (done === "unknown") return NO_APPLICATION();
   if (done === "not approved") return json({ error: "Only an approved Application can be invited" }, 409);
   if (done === "pending") return json({ error: "That email has a pending Invite to start an Account already" }, 409);
-  return sent(c, done.application, done.invite, token, 201);
+  return emailInvite(c, done.application, done.invite, token, 201);
 }
 
 const NO_INVITE = () => json({ error: "It isn't invited: there's no Invite to change" }, 409);
@@ -429,7 +428,8 @@ async function resend(c: StewardCtx, [, id]: RegExpExecArray): Promise<Response>
   if (done === "unknown") return NO_APPLICATION();
   if (done === "no invite") return NO_INVITE();
   if (done === "used") return USED();
-  return sent(c, done.application, done.invite, token, 200);
+  if (done === "pending") return json({ error: "That email has another pending Invite to start an Account: revoke this one" }, 409);
+  return emailInvite(c, done.application, done.invite, token, 200);
 }
 
 /** A Steward revokes an Invite (#333): its link stops working, and the Application is approved again. */

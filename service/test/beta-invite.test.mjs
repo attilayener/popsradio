@@ -129,6 +129,7 @@ test("resend: a new link that lasts 7 days from now, emailed again to the applic
   const { code, body } = await resend(b, Pat, { as: SCRIPT });
   assert.equal(code, 200);
   assert.equal(body.id, first.id, "the same Invite");
+  assert.equal(body.by, SCRIPT, "sent by the Steward who resent it");
   assert.notEqual(body.link, first.link, "with a new link");
   assert.equal(body.emailed, true);
   assert.ok(Math.abs(new Date(body.expires) - new Date(first.expires) - 2 * DAY) < 5000, "7 days from the resend");
@@ -161,6 +162,31 @@ test("an expired Invite can be resent, for a new 7 days; one revoked, or an Appl
   assert.equal(again.code, 200);
   assert.equal(again.body.state, "pending");
   assert.notEqual(again.body.link, pat.link);
+});
+
+test("an expired Invite isn't resent if the same email has another pending one since: that would make two", async () => {
+  const b = beta();
+  const { Pat, Twin } = await applied(b, [{ name: "Pat" }, { name: "Twin", email: "pat@example.com" }]);
+  await approve(b, Pat);
+  await approve(b, Twin);
+  await invite(b, Pat);
+  b.w.clock.ahead += 8 * DAY;
+  assert.equal((await invite(b, Twin)).code, 201, "Pat's has expired, so the twin may be invited");
+  const before = state(b);
+  assert.equal((await resend(b, Pat)).code, 409);
+  assert.deepEqual(state(b), before);
+});
+
+test("an Application erased after 90 days takes its Invites, and so the applicant's email, with it", async () => {
+  const b = beta();
+  const { Pat } = await applied(b, [{ name: "Pat" }]);
+  await approve(b, Pat);
+  await invite(b, Pat);
+  await revoke(b, Pat);
+  await b.steward(`/applications/${Pat}`, { method: "PATCH", body: { status: "declined" } });
+  b.w.clock.ahead += 90 * DAY;
+  assert.deepEqual((await b.steward("/applications")).list, []);
+  assert.deepEqual(b.w.directorySql().exec("SELECT * FROM invites").toArray(), []);
 });
 
 test("revoke: the link stops working, the Application is approved again, and can be invited afresh or declined", async () => {

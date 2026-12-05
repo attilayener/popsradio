@@ -338,6 +338,8 @@ export class Directory extends DurableObject<Env> {
       .toArray();
     for (const { id } of due) {
       this.sql.exec("DELETE FROM beta_notes WHERE application = ?", id);
+      // Its Invites (#333) hold the applicant's email: they go too. Only a revoked one can be left.
+      this.sql.exec("DELETE FROM invites WHERE application = ?", id);
       this.sql.exec("DELETE FROM applications WHERE id = ?", id);
       this.record(now, "service", "erased", id);
     }
@@ -379,18 +381,24 @@ export class Directory extends DurableObject<Env> {
 
   /**
    * A Steward resends an invited Application's Invite (#333): a new link, whose token has
-   * SHA-256 `hash`, lasting 7 days from `now`, so the old link dies; one `resent` entry.
+   * SHA-256 `hash`, from `by`, lasting 7 days from `now`, so the old link dies; one `resent` entry.
    * One that expired may be resent. Refused, writing nothing: "unknown"; "no invite" if the
-   * Application isn't invited (never, or its Invite was revoked); "used" once it's used.
+   * Application isn't invited (never, or its Invite was revoked); "used" once it's used;
+   * "pending" if, while it was expired, the same email got another pending Invite to start
+   * an Account, so resending would make two.
    */
-  async resendInvite(id: string, hash: string, by: string, now: number): Promise<{ application: Application; invite: Invite } | "unknown" | "no invite" | "used"> {
+  async resendInvite(id: string, hash: string, by: string, now: number): Promise<{ application: Application; invite: Invite } | "unknown" | "no invite" | "used" | "pending"> {
     this.sweep(now);
     const a = this.application(id);
     if (!a) return "unknown";
     const inv = this.applicantInvite(id, now);
     if (a.status !== "invited" || !inv) return "no invite";
     if (inv.state === "used") return "used";
-    this.sql.exec("UPDATE invites SET hash = ?, made = ?, expires = ? WHERE id = ?", hash, now, now + INVITE_MS, inv.id);
+    const other = this.sql
+      .exec("SELECT 1 FROM invites WHERE account IS NULL AND email = ? AND id != ? AND used IS NULL AND revoked IS NULL AND expires > ?", inv.email, inv.id, now)
+      .toArray();
+    if (other.length > 0) return "pending";
+    this.sql.exec("UPDATE invites SET hash = ?, by = ?, made = ?, expires = ? WHERE id = ?", hash, by, now, now + INVITE_MS, inv.id);
     this.record(now, by, "resent", id);
     return { application: a, invite: this.invite(inv.id, now)! };
   }
