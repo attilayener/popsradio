@@ -51,6 +51,14 @@ export function transcribeUrl(base, token, turn) {
   return url;
 }
 
+/** /transcribe refused the Turn because the Account's Transcripts are paused until `resumes` (ms since 1970). */
+export class TranscriptsPaused extends Error {
+  constructor(resumes) {
+    super("Transcripts paused");
+    this.resumes = resumes;
+  }
+}
+
 /** Sends our own ended Turn ({ who, spurt, frames }) for its Transcript, and returns the text. */
 export async function sendTurn(base, token, channel, { who, spurt, frames }, fetchImpl = globalThis.fetch) {
   const r = await fetchImpl(transcribeUrl(base, token, { channel, who, spurt }), {
@@ -59,6 +67,11 @@ export async function sendTurn(base, token, channel, { who, spurt, frames }, fet
     body: turnWav(frames),
   });
   if (r.status === 409) return ""; // the Channel went Private as this was sent: no Transcript, no error
+  if (r.status === 429) {
+    // The Account's quota is used up (protocol, "Transcripts Paused"). Never sent again.
+    const { error, resumes } = await r.json().catch(() => ({}));
+    if (error === "Transcripts paused" && Number.isFinite(resumes)) throw new TranscriptsPaused(resumes);
+  }
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const { text } = await r.json();
   return (text ?? "").trim();

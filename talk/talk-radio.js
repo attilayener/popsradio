@@ -20,6 +20,10 @@
 //   each { who, spurt, name, text, at }. They replace whatever was shown.
 // onPrivate({ on, name }): a Member flipped the Channel's mode: on is true for Private,
 //   false for Transcribe, and name is who flipped it. radio.setPrivate(on) flips it.
+// Transcripts paused (#370): view().paused is when the Account's Transcripts resume (ms
+//   since 1970), or null. Set by `paused` and by radio.pause(resumes) after a 429; cleared
+//   at that time, by `paused` off, and on every joined. While set, onSent isn't called.
+//   Turns themselves never change.
 
 import { channelUrl, backoffMs, readFrame, agreedVersion, SUBPROTOCOL, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js";
 import { Turn } from "./talk-turn.js";
@@ -45,6 +49,7 @@ export class Radio {
   }) {
     Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, onTranscripts, onPrivate, WebSocketImpl });
     this.private = false; // the Channel's mode, as the service last gave it
+    this.paused = null; // when the Account's Transcripts resume, while they're paused
     this.ws = null;
     this.running = false;
     this.attempt = 0;
@@ -145,6 +150,24 @@ export class Radio {
     this.#send([{ t: "private", on }]);
   }
 
+  /** The Account's Transcripts are paused until `resumes` (ms since 1970): from `paused` or a 429. */
+  pause(resumes) {
+    // ponytail: this browser's clock, not the service's: talk.html signs nothing, so it has no Date to
+    // correct by. A clock that's early clears the line early, and the next Turn's 429 sets it again.
+    const left = resumes - Date.now();
+    if (left <= 0) return this.#resume();
+    this.paused = resumes;
+    this.#timer("resume", left, () => this.#resume());
+    this.#refresh();
+  }
+
+  #resume() {
+    this.#clearTimer("resume");
+    if (this.paused == null) return;
+    this.paused = null;
+    this.#refresh();
+  }
+
   view() {
     const members = [...this.members].sort((a, b) => a[0] - b[0]).map(([id, name]) => ({ id, name, you: id === this.you }));
     return {
@@ -158,6 +181,7 @@ export class Radio {
       note: this.note,
       framesHeard: this.framesHeard,
       private: this.private,
+      paused: this.paused,
     };
   }
 
@@ -263,6 +287,8 @@ export class Radio {
         for (const [id, n] of this.members) if (n) this.names.set(id, n);
         this.talker = m.talking ?? null;
         this.private = m.private === true;
+        this.#clearTimer("resume");
+        this.paused = null; // if the Account is still paused, a paused follows the transcripts
         this.note = "";
         if (this.buttonDown) this.note = "Let go and press again to talk";
         break;
@@ -312,7 +338,7 @@ export class Radio {
           } else {
             t?.ended(); // the end of a Turn we'd already let go of
           }
-          if (t?.sent.length && !this.private && !t.wasPrivate) this.onSent?.({ who: this.you, spurt: t.spurt, frames: t.sent });
+          if (t?.sent.length && !this.private && !t.wasPrivate && this.paused == null) this.onSent?.({ who: this.you, spurt: t.spurt, frames: t.sent });
           this.#pump();
         } else {
           this.note = endNote(this.members.get(m.who), m.reason);
@@ -333,6 +359,10 @@ export class Radio {
         break;
       case "transcripts":
         this.onTranscripts?.(keptList(m.list));
+        return;
+      case "paused":
+        if (m.on === true && Number.isFinite(m.resumes)) return this.pause(m.resumes);
+        if (m.on === false) this.#resume();
         return;
       default:
         return; // unknown types are ignored, so later versions can add them
