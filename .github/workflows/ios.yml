@@ -92,14 +92,17 @@ jobs:
           echo "POPSRADIO_LIVE_BASE=http://127.0.0.1:8787" >> "$GITHUB_ENV"
           echo "POPSRADIO_LIVE_CHANNEL=ios-299" >> "$GITHUB_ENV"
 
-      # With the POPSRADIO_LIVE_ variables set, LiveChannelTests join the local service for real.
-      - name: PopsRadioKit on macOS, with the join checks
+      # With the POPSRADIO_LIVE_ variables set, LiveChannelTests join the local service for real,
+      # and LivePairingTests pair a new key through it, claimed through the admin API (#307).
+      - name: PopsRadioKit on macOS, with the join and pairing checks
         working-directory: ios/PopsRadioKit
         shell: bash # -eo pipefail, so a failing swift test fails the step through tee
         run: |
           swift test 2>&1 | tee ../swift-test-macos.log
           grep -E "LiveChannelTests.*(passed|failed|skipped)" ../swift-test-macos.log
           if grep -q "LiveChannelTests.*skipped" ../swift-test-macos.log; then echo "The join checks were skipped"; exit 1; fi
+          grep -E "LIVE-PAIRING|LivePairingTests.*(passed|failed|skipped)" ../swift-test-macos.log
+          if ! grep -q "LivePairingTests.*passed" ../swift-test-macos.log; then echo "The pairing check didn't pass"; exit 1; fi
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -160,6 +163,41 @@ jobs:
           # The scripted Member heard the app come on: the app joined.
           grep -q '"t":"member","id":[0-9]*,"name":"Pop","present":true' build/second-member.log
 
+      # The pairing screen (#307): the app again with no hack day settings, so it shows its
+      # Pairing code; then an Admin adds it through the admin API, as #206's scripted test
+      # does, and it shows it was added. The debug build writes PAIRING lines to stderr.
+      - name: Screenshot the pairing screen, then pair the app
+        run: |
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+            xcrun simctl launch --stderr="$PWD/build/app-pairing.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          code=""
+          for i in $(seq 1 30); do
+            code=$(sed -n 's/^PAIRING waiting \([2-9A-HJKMNP-TV-Z]\{6\}\)$/\1/p' build/app-pairing.log | tail -1)
+            [ -n "$code" ] && break
+            sleep 1
+          done
+          if [ -z "$code" ]; then echo "The app showed no Pairing code"; cat build/app-pairing.log; exit 1; fi
+          echo "The app shows Pairing code $code"
+          sleep 2 # the QR code drawn
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-pairing.png
+          ref=$(curl -s "$POPSRADIO_LIVE_BASE/admin/channels?token=$POPSRADIO_LIVE_TOKEN" \
+            | jq -r --arg n "$POPSRADIO_LIVE_CHANNEL" '.list[] | select(.name == $n) | .ref')
+          if [ -z "$ref" ]; then echo "No Channel #$POPSRADIO_LIVE_CHANNEL to add the Radio to"; exit 1; fi
+          status=$(curl -s -o build/claim.json -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+            --data "{\"code\":\"$code\",\"name\":\"Pop's iPhone\",\"channels\":[\"$ref\"]}" \
+            "$POPSRADIO_LIVE_BASE/admin/radios?token=$POPSRADIO_LIVE_TOKEN")
+          echo "POST /admin/radios with code $code: HTTP $status"; cat build/claim.json; echo
+          if [ "$status" != "201" ]; then exit 1; fi
+          for i in $(seq 1 20); do
+            grep -q "^PAIRING paired Pop's iPhone$" build/app-pairing.log && break
+            sleep 1
+          done
+          cat build/app-pairing.log
+          grep -q "^PAIRING paired Pop's iPhone$" build/app-pairing.log
+          sleep 1
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-paired.png
+
       - name: wrangler dev log
         if: always()
         run: cat ../service/wrangler-dev.log || true
@@ -170,6 +208,9 @@ jobs:
           name: ios-simulator
           path: |
             ios/build/pops-radio-simulator.png
+            ios/build/pops-radio-pairing.png
+            ios/build/pops-radio-paired.png
+            ios/build/app-pairing.log
             ios/build/xcodebuild-test.log
             ios/build/second-member.log
             ios/swift-test-macos.log
