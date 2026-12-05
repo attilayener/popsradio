@@ -16,6 +16,8 @@ public protocol AudioOutput: AnyObject {
 /// buffer is silence and counts as an underrun, and the playout doesn't move on.
 public final class Playback {
     public static let sampleRate = 16_000.0
+    /// Non-blocking tries at the lock before a buffer is given up as an underrun.
+    static let lockTries = 1_000
     /// One 20 ms step of codec 0: 320 samples.
     public static let stepSamples = FrameHeader.pcm16PayloadBytes / 2
 
@@ -113,7 +115,11 @@ public final class Playback {
 
     /// Fills `out` from the playout, one 20 ms step at a time. On the audio thread.
     func render(_ out: UnsafeMutableBufferPointer<Float>) {
-        guard lock.try() else {
+        // The session's queue holds the lock for microseconds at a time (a push, `end`), so a
+        // few more tries, still never waiting, catch most of those instead of giving silence.
+        var locked = lock.try()
+        for _ in 0..<Self.lockTries where !locked { locked = lock.try() }
+        guard locked else {
             underrunCount += 1
             for i in out.indices { out[i] = 0 }
             return
