@@ -31,6 +31,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: nz.chrisbarlow.popsradio
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: App/Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: "Pop's Radio"
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "Pop's Radio uses the microphone while you hold the talk button, to send your voice to the Channel."
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
