@@ -178,8 +178,13 @@ jobs:
           cat build/tone-talker.log
           cat build/app.log
           if [ "$status" != 0 ]; then echo "The tone talker's Turn failed ($status)"; exit 1; fi
-          grep -m1 '^PopsRadio: Turn played:' build/app.log \
-            | grep -E '^PopsRadio: Turn played: 150 Frames, 0 gaps, [0-9]+ stalls, [0-9]+ skipped, 0 underruns$'
+          # Every Frame accounted for: played, or skipped by the catch-up after a stall on the
+          # runner (as the R1 does), and none lost as a gap, with no underruns.
+          line=$(grep -m1 '^PopsRadio: Turn played:' build/app.log || true)
+          echo "$line" | grep -E '^PopsRadio: Turn played: [0-9]+ Frames, 0 gaps, [0-9]+ stalls, [0-9]+ skipped, 0 underruns$'
+          played=$(echo "$line" | sed -E 's/.*played: ([0-9]+) Frames.*/\1/')
+          skipped=$(echo "$line" | sed -E 's/.* ([0-9]+) skipped.*/\1/')
+          if [ $((played + skipped)) != 150 ]; then echo "$played played + $skipped skipped isn't the 150 sent"; exit 1; fi
 
           # LISTENING, for the PR.
           tone 10 > build/tone-talker-2.log 2>&1 &
