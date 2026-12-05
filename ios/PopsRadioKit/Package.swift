@@ -10,8 +10,24 @@ let package = Package(
     products: [
         .library(name: "PopsRadioKit", targets: ["PopsRadioKit"]),
     ],
+    dependencies: [
+        // Ed25519 and SHA-256 for the Radio key (#306). On Apple platforms the code
+        // imports CryptoKit itself; swift-crypto is CryptoKit's API on Linux.
+        .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0"..<"5.0.0"),
+    ],
     targets: [
-        .target(name: "PopsRadioKit"),
-        .testTarget(name: "PopsRadioKitTests", dependencies: ["PopsRadioKit"]),
+        .target(
+            name: "PopsRadioKit",
+            dependencies: [
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux])),
+            ]
+        ),
+        .testTarget(
+            name: "PopsRadioKitTests",
+            dependencies: [
+                "PopsRadioKit",
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux])),
+            ]
+        ),
     ]
 )
