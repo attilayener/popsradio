@@ -1,6 +1,6 @@
 import Foundation
 
-/// The microphone, as the talk controller drives it: `AVAudioEngineCapture` in the app, a
+/// The microphone, as the talk controller drives it: `MicrophoneCapture` in the app, a
 /// fake in `swift test`, a tone in CI's simulator (which has no microphone).
 public protocol AudioCapture: AnyObject {
     /// Open the microphone and deliver what it hears as 16 kHz mono 16-bit samples, in chunks
@@ -43,7 +43,7 @@ public enum TalkScreen: Equatable, Sendable {
 /// drive them later (#310). Call everything, and deliver captured samples, on one queue.
 public final class TalkController {
     /// Codec 0: 20 ms at 16 kHz.
-    public static let samplesPerFrame = 320
+    public static let samplesPerFrame = FrameHeader.pcm16PayloadBytes / 2
 
     public private(set) var floor = Floor()
 
@@ -174,6 +174,7 @@ public final class TalkController {
 
     private func send(_ payload: Data) {
         guard let you = sink.you else { return }
+        // TEMPORARY(hack day): codec 0, raw 16 kHz PCM; Opus (codec 1) is the one to send after.
         sink.send(Frame(header: FrameHeader(codec: .pcm16, sender: you, spurt: spurt, seq: seq), payload: payload))
         seq &+= 1
         sent += 1

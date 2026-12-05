@@ -13,6 +13,7 @@ import PopsRadioKit
 ///   covers its start-up, which the talk controller measures and logs.
 final class MicrophoneCapture: AudioCapture {
     private let engine: AVAudioEngine
+    // TEMPORARY(hack day): raw 16 kHz for codec 0, until the iPhone sends Opus.
     private let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
     private var tapped = false
     private var voiceProcessingTried = false
@@ -21,7 +22,8 @@ final class MicrophoneCapture: AudioCapture {
         self.engine = engine
     }
 
-    /// The session every press needs. Cheap when it's already so.
+    /// The session talking needs. The app sets it when it comes to the front; with Apple's Push to
+    /// Talk framework (#310) the system activates it instead, so `start()` never does.
     static func activateSession() throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker])
@@ -40,7 +42,6 @@ final class MicrophoneCapture: AudioCapture {
     func start(_ samples: @escaping ([Int16]) -> Void) {
         stop()
         do {
-            try Self.activateSession()
             let input = engine.inputNode
             if !voiceProcessingTried {
                 // Before the first start: it changes the input's format.

@@ -13,7 +13,7 @@ final class RadioModel: ObservableObject {
     @Published private(set) var talk: TalkScreen?
 
     private var session: ChannelSession?
-    private var talker: TalkController?
+    private var talkController: TalkController?
     private var inForeground = false
     /// Debug builds in CI: hold the button once on the Channel, with a tone for the microphone.
     private let testTurn: TestTurn?
@@ -27,12 +27,13 @@ final class RadioModel: ObservableObject {
 
     func enteredForeground() {
         inForeground = true
+        do { try MicrophoneCapture.activateSession() } catch { NSLog("PopsRadio: no audio session: %@", "\(error)") }
         begin()
     }
 
     func leftForeground() {
         inForeground = false
-        talker?.release()
+        talkController?.release()
         session?.stop()
         refresh()
     }
@@ -41,22 +42,22 @@ final class RadioModel: ObservableObject {
     func update(_ new: RadioSettings) {
         SettingsStore.save(new)
         settings = new
-        talker?.release()
+        talkController?.release()
         session?.stop()
         session = nil
-        talker = nil
+        talkController = nil
         begin()
     }
 
     /// The talk button went down.
     func press() {
         if testTurn == nil { MicrophoneCapture.askForPermission() }
-        talker?.press()
+        talkController?.press()
     }
 
     /// The talk button came up.
     func release() {
-        talker?.release()
+        talkController?.release()
     }
 
     private func begin() {
@@ -86,7 +87,7 @@ final class RadioModel: ObservableObject {
                 }
             }
             session = s
-            talker = t
+            talkController = t
         }
         session?.start()
         refresh()
@@ -95,6 +96,6 @@ final class RadioModel: ObservableObject {
     private func refresh() {
         screen = session?.screen ?? .connecting
         members = session?.members ?? []
-        talk = talker?.screen
+        talk = talkController?.screen
     }
 }
