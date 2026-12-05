@@ -63,6 +63,10 @@ struct RadioView: View {
                     }
                 }
                 Spacer()
+                if radio.settings.isComplete && (!radio.transcripts.isEmpty || radio.pausedLine != nil) {
+                    TranscriptsView(radio: radio)
+                        .frame(maxHeight: 260)
+                }
                 if radio.settings.isComplete {
                     TalkButton(press: { radio.press() }, release: { radio.release() })
                 }
