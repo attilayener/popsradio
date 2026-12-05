@@ -113,15 +113,34 @@ The same code builds two apps (#427, #428), both with the application id `nz.chr
 | Flavour | What it is | Its own code |
 |---|---|---|
 | `r1` | This app, for the R1: the radio screen, home screen, wheel, side button and `RadioService` | `app/src/r1/`, with its JVM tests in `app/src/testR1/` |
-| `phone` | The app for an ordinary Android phone. So far a placeholder screen saying "Pop's Radio" | `app/src/phone/` |
+| `phone` | The app for an ordinary Android phone: pairing, the Channel list, a big HOLD TO TALK button and the Transcripts (#429). See below | `app/src/phone/`, with its JVM tests in `app/src/testPhone/` |
 
-Everything else, the Channel client, Radio key, audio, sounds and Transcripts, is shared in `app/src/main/`, with its tests in `app/src/test/`. A change there is checked on both flavours:
+Everything else, the Channel client, Radio key, pairing screen, screen states and colours (`RadioState`), audio, sounds and Transcripts, is shared in `app/src/main/`, with its tests in `app/src/test/`. A change there is checked on both flavours:
 
 ```
 ./gradlew testR1DebugUnitTest testPhoneDebugUnitTest assembleR1Debug assemblePhoneDebug
 ```
 
-CI runs that, keeps both debug APKs with the run (`app-r1-debug`, `app-phone-debug`), and starts the phone APK on an emulator and screenshots it (`phone-emulator-screenshot`).
+CI runs that and keeps both debug APKs with the run (`app-r1-debug`, `app-phone-debug`). Then [`ci/phone-on-channel.sh`](ci/phone-on-channel.sh) runs the phone APK on an emulator against `wrangler dev`: it pairs through the admin API, joins its first Channel by reference, hears a scripted Member's Turn, sends its own and changes Channel with a swipe. Its screenshots and logs are the `phone-emulator` artifact.
+
+### The phone app
+
+The same Radio as the R1, laid out for a touch screen in portrait, from 320 dp wide and with large text:
+
+- **Pairing:** with no Channels it shows its Pairing code, large, and its QR code. Once an Admin adds it in the Portal it joins the first Channel on its Channel list. It sends `model` `Android`.
+- **Channels:** swipe left for the next Channel on the list, right for the one before. Tap the Channel name for the whole list.
+- **Talking:** hold HOLD TO TALK. Every state's word and colour is the R1's. The microphone is asked for at the first press, and opened only while the button is down. Turns go out as Opus (codec 1).
+- **Transcripts:** newest first, with the paused line where the newest sits, and the Private chip.
+
+It stays on the Channel only while it's in front, for now. A debug build takes the same `--es service` as the R1, and `--es mic tone` sends a 440 Hz tone in place of the microphone, for an emulator with none:
+
+```
+./gradlew assemblePhoneDebug
+adb install -r app/build/outputs/apk/phone/debug/app-phone-debug.apk
+adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es service ws://10.0.2.2:8787 --es mic tone
+```
+
+Install the phone APK only on a phone: it has the same application id as the R1 app, so on an R1 it would replace it.
 
 ## Install on an R1
 

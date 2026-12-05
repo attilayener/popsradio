@@ -15,11 +15,15 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 
 /**
- * The pairing screen (#208, RFC 0003): what an R1 with no Channels shows, never added or
+ * The pairing screen (#208, RFC 0003): what a Radio with no Channels shows, never added or
  * removed. The Pairing code as two groups of three and as a QR code, and "Ask an Admin to
  * add this Radio". It covers the radio screen while it's up.
  */
-class PairingScreen(context: Context) : LinearLayout(context) {
+class PairingScreen(
+    context: Context,
+    /** The QR code's side in px: [QR_PX] on the R1, larger on a phone (#429). */
+    private val qrPx: Int = QR_PX,
+) : LinearLayout(context) {
     private val code = TextView(context).apply {
         textSize = 44f
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
@@ -51,7 +55,7 @@ class PairingScreen(context: Context) : LinearLayout(context) {
             gravity = Gravity.CENTER
         }, LayoutParams(full, wrap))
         addView(code, LayoutParams(full, wrap).apply { topMargin = 8 })
-        addView(qr, LayoutParams(QR_PX, QR_PX).apply { topMargin = 12 })
+        addView(qr, LayoutParams(qrPx, qrPx).apply { topMargin = 12 })
         addView(TextView(context).apply {
             text = "Ask an Admin to add this Radio"
             textSize = 18f
@@ -74,7 +78,7 @@ class PairingScreen(context: Context) : LinearLayout(context) {
         code.text = RadioLink.showCode(c.code)
         note.text = ""
         if (c.qr == shownQr) return false
-        qr.setImageBitmap(qrBitmap(c.qr, QR_PX))
+        qr.setImageBitmap(qrBitmap(c.qr, qrPx))
         shownQr = c.qr
         return true
     }

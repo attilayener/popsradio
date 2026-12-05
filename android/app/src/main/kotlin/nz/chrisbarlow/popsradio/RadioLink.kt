@@ -27,6 +27,8 @@ class RadioLink(
     serviceUrl: String,
     private val keys: Keys,
     private val http: Http,
+    /** What kind of Radio this is (Overline's `model`), shown to the Admin: `R1`, or `Android` for the phone (#427). */
+    model: String = "R1",
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     interface Keys {
@@ -62,6 +64,9 @@ class RadioLink(
         data class Problem(val why: String) : Listed
     }
 
+    /** The pairing request's body. [model] is a plain word, so it needs no escaping. */
+    private val pairBody = """{"alg":"Ed25519","model":"$model"}""".toByteArray()
+
     /** The service's clock minus ours, from the last `Date` seen (RFC 0003, "Clocks"). */
     @Volatile var offset = 0L
         private set
@@ -75,7 +80,7 @@ class RadioLink(
 
     /** `POST /radio/pair`: register the key, or ask whether an Admin has added it. */
     @Synchronized fun pair(): Pair {
-        val a = request("POST", "$https/radio/pair", PAIR_BODY)
+        val a = request("POST", "$https/radio/pair", pairBody)
         if (a.status == 200) {
             val j = json(a.body)
             when (j?.optString("state")) {
@@ -180,9 +185,6 @@ class RadioLink(
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     companion object {
-        /** What this Radio is, shown to the Admin in the Portal. */
-        private val PAIR_BODY = """{"alg":"Ed25519","model":"R1"}""".toByteArray()
-
         /** A Channel's reference (docs/protocol.md "Connecting"). */
         private val REF = Regex("[A-Za-z0-9_-]{1,64}")
 
