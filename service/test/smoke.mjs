@@ -786,7 +786,8 @@ check(mine.join() === "applicant applied,local noted,local approved,local invite
 
 console.log(`\nA Member that goes silent (no pings, no close; dropped after ${STALE_MS / 1000} s)`);
 check(ghostOpened && ghostJoined?.you === 2, "Ghost joins as 2, after Watcher");
-const gone = await watcher.waitFor((m) => m.t === "member" && m.id === 2 && m.present === false, STALE_MS + 15_000 - (Date.now() - ghostAt));
+// At least one look: on a slow run the time left can be under 0, and Watcher has heard it already.
+const gone = await watcher.waitFor((m) => m.t === "member" && m.id === 2 && m.present === false, Math.max(20, STALE_MS + 15_000 - (Date.now() - ghostAt)));
 const goneAfter = (ghostGoneAt ?? Date.now()) - ghostAt;
 check(!!gone && goneAfter >= STALE_MS - 1000, `Watcher is told Ghost left (present false), after ${(goneAfter / 1000).toFixed(1)} s`);
 check(!!gone && goneAfter <= STALE_MS + 15_000, `within ${(STALE_MS + 15_000) / 1000} s of Ghost joining`);
