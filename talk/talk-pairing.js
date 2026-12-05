@@ -1,18 +1,25 @@
 // talk.html as a paired Radio (#284): its own key, the Pairing code, the Channel list,
 // and the signed URLs for joining and Transcripts by reference. RFC 0003 (keys and
 // pairing) and RFC 0004 (the Channel list and joining by reference) are the contract.
+// Signing in for a Person and signing out (#324) are RFC 0006's.
 // No DOM, so node --test checks it against a stand-in service.
 //
-//   const service = new RadioService({ base, store: idbStore() });
+//   const service = new RadioService({ base, signInUrl, store: idbStore() });
 //   await service.pair();      // { state: "waiting", code, expires, qr } | { state: "paired", name }
 //                              // | { state: "removed" } (a new key is made) | { state: "error", why }
 //                              // | { state: "busy", retryAfter } (asked too soon: 429)
-//   await service.channels();  // { state: "list", radio, list } | { state: "pairing" }
-//                              // | { state: "removed" } | { state: "error", why } | { state: "busy", retryAfter }
+//   await service.channels();  // { state: "list", radio, list } | { state: "pairing" } (with empty: true
+//                              // and radio for an empty list) | { state: "removed" } | { state: "error", why }
+//                              // | { state: "busy", retryAfter }
+//   await service.signIn({ account, name });  // { state: "signed-in", radio, person, account: { id, name } }
+//                              // | { state: "choose", accounts } | { state: "provider" } (sign in there first)
+//                              // | { state: "refused", error } | { state: "busy", retryAfter } | { state: "error", why }
+//   await service.signOut();   // { state: "signed-out" } (a new key is made) | { state: "error", why }
 //   await service.joinUrl(ref, token);  // wss://…/ref/<ref>/ws?token=…&key=…&ts=…&nonce=…&sig=…
 
 import { signUrl, q } from "./talk-sign.js";
 import { radioKey, newRadioKey } from "./talk-key.js";
+import { REFUSALS } from "./talk-sign-in.js";
 
 /** How often the pairing screen asks whether an Admin has added it (RFC 0003). */
 export const POLL_MS = 5000;
@@ -35,8 +42,12 @@ export function whereNext(list, onRef, linkName = null) {
 }
 
 export class RadioService {
-  constructor({ base, store, fetchImpl = (...a) => globalThis.fetch(...a), now = () => Date.now() }) {
-    Object.assign(this, { base: base.replace(/\/+$/, ""), store, fetchImpl, now });
+  /**
+   * `base`: the service host. `signInUrl`: where POST /radio/sign-in goes, which the sign-in
+   * provider stands in front of: on the site, the page's own origin (RFC 0006).
+   */
+  constructor({ base, signInUrl = `${base.replace(/\/+$/, "")}/radio/sign-in`, store, fetchImpl = (...a) => globalThis.fetch(...a), now = () => Date.now() }) {
+    Object.assign(this, { base: base.replace(/\/+$/, ""), signInUrl, store, fetchImpl, now });
     this.offset = 0; // the service's clock minus ours, from the last Date we could read (RFC 0003, "Clocks")
     this.kept = null;
   }
@@ -61,22 +72,30 @@ export class RadioService {
    * On 401 clock it takes the time from that answer's Date and tries once more. On 410 it
    * makes a new key, since the old one is refused for good.
    */
-  async #request(method, path, json) {
+  async #request(method, path, json, init = {}) {
     const body = json === undefined ? undefined : JSON.stringify(json);
     for (let attempt = 0; ; attempt++) {
       let r;
       try {
-        const url = await this.sign(method, this.base + path, body);
-        r = await this.fetchImpl(url, { method, body, ...(body && { headers: { "Content-Type": "application/json" } }) });
+        const url = await this.sign(method, /^https?:/.test(path) ? path : this.base + path, body);
+        r = await this.fetchImpl(url, { method, body, ...init, ...(body && { headers: { "Content-Type": "application/json" } }) });
       } catch (e) {
         return { status: 0, why: e.message || String(e) };
       }
       const date = Date.parse(r.headers.get("date") ?? "");
       const learnt = !Number.isNaN(date);
       if (learnt) this.offset = date - this.now();
-      const answer = { status: r.status, body: await r.json().catch(() => null), retryAfter: Number(r.headers.get("retry-after")) || 0 };
-      if (answer.status === 401 && isClock(answer.body) && attempt === 0 && learnt) continue;
-      if (answer.status === 410) {
+      const json = /^application\/json\b/i.test(r.headers.get("content-type") ?? "");
+      const answer = {
+        status: r.status,
+        body: await r.json().catch(() => null),
+        retryAfter: Number(r.headers.get("retry-after")) || 0,
+        // A redirect not followed (a browser's opaqueredirect), or an answer that isn't JSON:
+        // not the service's own, but something standing in front of it.
+        theirs: r.type === "opaqueredirect" || !json,
+      };
+      if (answer.status === 401 && !answer.theirs && isClock(answer.body) && attempt === 0 && learnt) continue;
+      if (answer.status === 410 && !answer.theirs) {
         try {
           await this.#renew();
         } catch (e) {
@@ -102,10 +121,49 @@ export class RadioService {
     const a = await this.#request("GET", "/radio/channels");
     if (a.status === 200 && Array.isArray(a.body?.list)) {
       const list = a.body.list.filter((c) => typeof c?.ref === "string" && typeof c.name === "string").map(({ ref, name }) => ({ ref, name }));
-      return list.length ? { state: "list", radio: a.body.radio, list } : { state: "pairing" };
+      // Empty: the pairing screen for a Radio paired by code; a signed-in one asks for Channels.
+      return list.length ? { state: "list", radio: a.body.radio, list } : { state: "pairing", empty: true, radio: a.body.radio };
     }
     if (a.status === 403) return { state: "pairing" };
     if (a.status === 410) return { state: "removed" };
+    return problem(a);
+  }
+
+  /**
+   * POST /radio/sign-in (RFC 0006), to the sign-in URL, without following redirects. Any
+   * answer that isn't the service's own JSON from its table is the provider's: "provider",
+   * sign in there first. 410: the key was removed, so a new one signs in instead, once.
+   * `account`: as a choose answer gave it. `name`: the Member name asked for, or none.
+   */
+  async signIn({ account, name } = {}) {
+    const asked = name?.trim();
+    const body = { alg: "Ed25519", model: MODEL, ...(asked && { name: asked }), ...(account && { account }) };
+    for (let attempt = 0; ; attempt++) {
+      const a = await this.#request("POST", this.signInUrl, body, { redirect: "manual", credentials: "same-origin" });
+      if (a.status === 0 && !a.theirs) return problem(a);
+      if (a.theirs || !fromSignIn(a)) return { state: "provider" };
+      const b = a.body;
+      if (a.status === 200 && b.state === "signed-in") return { state: "signed-in", radio: b.radio, person: b.person, account: { id: b.account.id, name: b.account.name } };
+      if (a.status === 200) return { state: "choose", accounts: b.accounts.map(({ id, name }) => ({ id, name })) };
+      if (a.status === 410 && attempt === 0) continue; // #request made the new key
+      if (REFUSED.includes(b.error)) return { state: "refused", error: b.error };
+      return problem(a);
+    }
+  }
+
+  /** POST /radio/sign-out (RFC 0006): the key is given up and a new one made, as after a 410. */
+  async signOut() {
+    const a = await this.#request("POST", "/radio/sign-out", {});
+    if (a.status === 410) return { state: "signed-out" }; // removed already: #request made the new key
+    // 403 Not paired: the service doesn't know the key, so it's no one's; a new one is right too.
+    if ((a.status === 200 && a.body?.state === "signed-out") || a.status === 403) {
+      try {
+        await this.#renew();
+      } catch (e) {
+        return { state: "error", why: e.message || String(e) };
+      }
+      return { state: "signed-out" };
+    }
     return problem(a);
   }
 
@@ -126,6 +184,37 @@ export class RadioService {
     // TEMPORARY(hack day): the shared test token, as on the join.
     return this.sign("GET", `${this.base}/transcripts?token=${q(token)}&ref=${q(ref)}&before=${before}`);
   }
+}
+
+/** The sign-in refusals a person can act on: the ones the page words. */
+const REFUSED = Object.keys(REFUSALS);
+
+/** /radio/sign-in's own refusals by status, as its table has them; null: any JSON error. */
+const SIGN_IN_ERRORS = {
+  400: null,
+  401: ["bad signature", "clock", "replayed"],
+  403: ["not in an account", "bad origin"],
+  404: ["no such account"],
+  409: ["already paired", "name taken"],
+  410: ["removed"],
+  415: null,
+  423: ["account closed"],
+  429: ["too many"],
+};
+
+/**
+ * Whether a sign-in answer is the service's own, from its table: a signed-in or choose
+ * answer, or a refusal it lists. Anything else, such as the provider's own 401, 403 or 404,
+ * means "not signed in at the provider". So does 401 Not signed in: its token was refused.
+ */
+function fromSignIn({ status, body: b }) {
+  if (status === 200) {
+    if (b?.state === "signed-in") return typeof b.radio === "string" && typeof b.person === "string" && typeof b.account?.id === "string" && typeof b.account.name === "string";
+    return b?.state === "choose" && Array.isArray(b.accounts) && b.accounts.every((x) => typeof x?.id === "string" && typeof x.name === "string");
+  }
+  if (typeof b?.error !== "string" || !(status in SIGN_IN_ERRORS)) return false;
+  const known = SIGN_IN_ERRORS[status];
+  return known === null || known.includes(b.error.toLowerCase());
 }
 
 /** The clock refusal: the protocol writes `Clock`, the service sends `clock`, so case is ignored. */
