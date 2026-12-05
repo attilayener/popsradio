@@ -1,7 +1,8 @@
 # CI for Pop's Radio (issue #39): on every pull request, whatever its base,
 # and on every push to main.
 #   service: typecheck, then the protocol v0.1 smoke checks against `wrangler dev`
-#   android: the R1 app's debug build
+#   android: both flavours of the Android app (r1 and phone, #428): unit tests and debug builds
+#   android-emulator: starts the phone flavour on an emulator and screenshots it
 # No real token is used or stored: the service job makes a throwaway one per run.
 name: CI
 
@@ -84,7 +85,7 @@ jobs:
         run: cat wrangler-dev.log || true
 
   android:
-    name: R1 app
+    name: Android app (r1 and phone)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -109,11 +110,57 @@ jobs:
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           echo "popsradio.token=ci-dummy" > secrets.properties
 
-      - name: Debug build
-        run: ./gradlew assembleDebug --no-daemon
+      # A change to src/main is checked on both flavours (#427).
+      - name: Unit tests and debug builds, both flavours
+        run: ./gradlew testR1DebugUnitTest testPhoneDebugUnitTest assembleR1Debug assemblePhoneDebug --no-daemon
 
       - uses: actions/upload-artifact@v4
         with:
-          name: app-debug
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: app-r1-debug
+          path: android/app/build/outputs/apk/r1/debug/app-r1-debug.apk
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-phone-debug
+          path: android/app/build/outputs/apk/phone/debug/app-phone-debug.apk
+          retention-days: 7
+
+  android-emulator:
+    name: Phone app on an emulator
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-phone-debug
+
+      - name: Turn on KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Start the phone APK and screenshot it
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -camera-back none
+          script: |
+            adb install -r app-phone-debug.apk
+            adb shell am start -W -n nz.chrisbarlow.popsradio/.MainActivity
+            sleep 3
+            adb exec-out screencap -p > phone-placeholder.png
+            adb shell dumpsys activity activities | grep -E "(topResumedActivity|mResumedActivity).*nz.chrisbarlow.popsradio/.MainActivity"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phone-emulator-screenshot
+          path: phone-placeholder.png
+          if-no-files-found: warn
           retention-days: 7
