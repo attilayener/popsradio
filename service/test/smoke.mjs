@@ -660,6 +660,33 @@ check((await fetch(`${BASE}/portal/api/radios/${myRef}/person`, { method: "PUT",
 check((await fetch(`${BASE}/portal/api/people/x%40example.com/channels`, { method: "PUT", body: "{}" })).status === 401, "PUT /portal/api/people/<who>/channels without an Access token is 401");
 check((await fetch(`${BASE}/portal/api/me/radios/${"0".repeat(32)}`, { method: "DELETE" })).status === 401, "DELETE /portal/api/me/radios/<ref> without an Access token is 401");
 
+// The beta (#331): an Application from the site, with Turnstile's test keys
+// (TEMPORARY(#329)): the test site key's widget gives this token, and the service's test
+// secret passes it at Cloudflare's siteverify. A Steward lists it, through /admin/beta, the
+// local-only twin of the Portal's Beta area.
+console.log("\nThe beta: applying, and a Steward listing it (#331)");
+const BETA_SITE = "https://popsradio.chrisbarlow.nz";
+const betaSite = await fetch(`${BASE}/beta/turnstile`, { headers: { Origin: BETA_SITE } });
+check(betaSite.headers.get("access-control-allow-origin") === BETA_SITE && (await betaSite.json()).siteKey === "1x00000000000000000000AA", "GET /beta/turnstile: the test site key, with CORS for the site");
+const betaName = `Smoke ${RUN}`;
+const application = {
+  name: betaName, email: `smoke-${RUN}@example.com`, country: "NZ", city: "Dunedin", heard: "The smoke checks", group: "family", size: 4,
+  ages: "8 to 90", languages: "English", radios: ["browser", "r1"], wifi: "yes", hopes: "That it works", feedback: true, call: false, consent: true,
+  turnstile: "XXXX.DUMMY.TOKEN.XXXX",
+};
+const betaPost = (body) => fetch(`${BASE}/beta/apply`, { method: "POST", headers: { "Content-Type": "application/json", Origin: BETA_SITE }, body: JSON.stringify(body) });
+const noConsent = await betaPost({ ...application, consent: false });
+check(noConsent.status === 400 && (await noConsent.json()).field === "consent", "an Application without consent is 400");
+const applied = await betaPost(application);
+const appliedBody = await applied.json().catch(() => ({}));
+check(applied.status === 201 && typeof appliedBody.withdraw === "string", `POST /beta/apply: 201 with a withdraw token (${applied.status} ${JSON.stringify(appliedBody.error ?? "")})`);
+const betaList = await fetch(`${BASE}/admin/beta/applications?${tokenQuery}`).then((r) => r.json());
+const betaListed = betaList.list?.find((a) => a.name === betaName);
+check(betaListed?.status === "new" && betaListed.email === application.email, "a Steward lists it, status new");
+const stewardRecord = await fetch(`${BASE}/admin/beta/record?${tokenQuery}&limit=50`).then((r) => r.json());
+check(stewardRecord.list?.some((e) => e.action === "applied" && e.application === betaListed?.id && e.by === "applicant"), "and the Steward record has its applied entry");
+check((await fetch(`${BASE}/portal/api/beta/applications`)).status === 404, "the Portal's Beta area without an Access token is 404, as if it weren't there");
+
 console.log(`\nA Member that goes silent (no pings, no close; dropped after ${STALE_MS / 1000} s)`);
 check(ghostOpened && ghostJoined?.you === 2, "Ghost joins as 2, after Watcher");
 const gone = await watcher.waitFor((m) => m.t === "member" && m.id === 2 && m.present === false, STALE_MS + 15_000 - (Date.now() - ghostAt));
