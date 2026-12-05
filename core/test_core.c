@@ -274,7 +274,6 @@ static void test_preroll_one_second(void) {
 }
 
 int main(void) {
-    assert(1 + 1 == 3); /* THROWAWAY (#461): shows CI turns red; reverted straight after */
     test_frame_vectors();
     test_frame_roundtrip();
     test_frame_rejects();
