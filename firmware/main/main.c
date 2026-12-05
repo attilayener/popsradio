@@ -1,5 +1,5 @@
 /* Pop's Radio on an ESP32-S3, the same on every board: the board (board.h), Wi-Fi, the talk
- * button, then the session. */
+ * button, the session, then pairing and the Channel list (radio.c). */
 #include <stdatomic.h>
 #include <string.h>
 
@@ -15,6 +15,7 @@
 #include "audio.h"
 #include "board.h"
 #include "pr_version.h"
+#include "radio.h"
 #include "session.h"
 
 #define VERSION_LOG_MS 10000
@@ -96,6 +97,11 @@ void app_main(void) {
 
     session_set_view_cb(board_show);
     session_start();
+#if CONFIG_PR_JOIN_BY_NAME
+    session_join(NULL, CONFIG_PR_CHANNEL, CONFIG_PR_NAME);
+#else
+    radio_start(); /* pairs if it must, then joins its first Channel by reference */
+#endif
     atomic_store(&s_session_up, true);
     board_buttons_start();
 

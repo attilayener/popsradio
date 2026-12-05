@@ -9,6 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "pairing.h"
 #include "session.h"
 
 /* "puck" or "radio", for the log. */
@@ -30,6 +31,15 @@ void board_buttons_start(void);
  * wait on the display. */
 void board_show(const session_view *view);
 void board_set_wifi(bool up);
+
+/* The pairing screen (RFC 0003): the Pairing code as it is shown ("K7P 2XM"), its QR code, which
+ * carries qr, and "Ask an Admin to add this Radio". An empty code shows the screen while the Radio
+ * waits for one. code NULL takes the screen away. Safe from any task. */
+void board_show_pairing(const char *code, const char *qr);
+
+/* The Channel list (RFC 0004) and which of it the Radio is on, for the screen: the Channel's name
+ * and the Radio's own. Safe from any task; the board keeps what it needs. */
+void board_set_channel(const pr_channel_list *list, int on);
 
 /* The audio parts, at 16 kHz, mono, 16 bits. Each open gives false when the board has no such
  * part or it didn't start, and audio.c leaves that half out. */

@@ -17,4 +17,12 @@ void ui_show(const session_view *view);
 /* Safe from any task. */
 void ui_set_wifi(bool up);
 
+/* The pairing screen (RFC 0003): the Pairing code as it is shown ("K7P 2XM"), its QR code, which
+ * carries qr, and "Ask an Admin to add this Radio". An empty code shows the screen while the puck
+ * waits for one. code NULL takes the screen away. Safe from any task. */
+void ui_show_pairing(const char *code, const char *qr);
+
+/* The Channel the puck is on and its own name, for READY. Safe from any task. */
+void ui_set_channel(const char *channel, const char *radio);
+
 #endif

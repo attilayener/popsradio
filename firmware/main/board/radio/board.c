@@ -12,16 +12,18 @@ const char BOARD_NAME[] = "radio";
 
 static const char *TAG = "board";
 
-/* Only Talk is switched on, so there's no mode row. The firmware joins the one Channel Kconfig
- * names, until the Channel list by reference comes (#457). */
+/* Only Talk is switched on, so there's no mode row. A paired radio shows its Channel list as
+ * radio.c gives it (board_set_channel); a build that joins by name shows that one Channel. */
 static const char *const MODES[] = {"TALK"};
-static const char *const CHANNELS[] = {CONFIG_PR_CHANNEL};
 
 void board_start(board_talk_cb on_talk) {
     ESP_LOGI(TAG, "radio board: a screen, but no audio or inputs yet");
     ui_start();
     ui_set_modes(MODES, sizeof MODES / sizeof *MODES, 0);
+#if CONFIG_PR_JOIN_BY_NAME
+    static const char *const CHANNELS[] = {CONFIG_PR_CHANNEL};
     ui_set_channels(CHANNELS, sizeof CHANNELS / sizeof *CHANNELS, 0);
+#endif
 }
 
 void board_show(const session_view *view) {
@@ -33,6 +35,16 @@ void board_buttons_start(void) {
 
 void board_set_wifi(bool up) {
     ui_set_wifi(up);
+}
+
+void board_show_pairing(const char *code, const char *qr) {
+    ui_show_pairing(code, qr);
+}
+
+void board_set_channel(const pr_channel_list *list, int on) {
+    const char *names[PR_MAX_CHANNELS];
+    for (size_t i = 0; i < list->count; i++) names[i] = list->list[i].name;
+    ui_set_channels(names, (int)list->count, on);
 }
 
 bool board_speaker_open(int volume) {
