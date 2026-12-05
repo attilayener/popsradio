@@ -662,7 +662,7 @@ test("today's use is one small line: minutes used of the quota, or paused until 
   const now = new Date(2026, 11, 6, 9, 30);
   const at = (d, h, m = 0) => new Date(2026, 11, d, h, m).getTime();
   assert.equal(quotaText({ minutes: 15, usedSeconds: 0, paused: false, resumes: at(6, 13) }, now), "Transcribed today: 0 of 15 minutes");
-  assert.equal(quotaText({ minutes: 15, usedSeconds: 20, paused: false, resumes: at(6, 13) }, now), "Transcribed today: under a minute of 15");
+  assert.equal(quotaText({ minutes: 15, usedSeconds: 20, paused: false, resumes: at(6, 13) }, now), "Transcribed today: under 1 of 15 minutes");
   assert.equal(quotaText({ minutes: 15, usedSeconds: 200, paused: false, resumes: at(6, 13) }, now), "Transcribed today: 3 of 15 minutes");
   assert.equal(quotaText({ minutes: 1, usedSeconds: 61, paused: true, resumes: at(6, 13) }, now), "Transcripts paused until 1:00 pm: 1 of 1 minute used");
   assert.equal(quotaText({ minutes: 15, usedSeconds: 905, paused: true, resumes: at(7, 9, 5) }, now), "Transcripts paused until 9:05 am tomorrow: 15 of 15 minutes used");

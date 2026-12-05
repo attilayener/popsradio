@@ -110,7 +110,7 @@ const minutesText = (n) => `${n} minute${n === 1 ? "" : "s"}`;
 export function quotaText(q, now = new Date()) {
   const used = Math.round(q.usedSeconds / 60);
   if (!q.paused) {
-    if (used === 0 && q.usedSeconds > 0) return `Transcribed today: under a minute of ${q.minutes}`;
+    if (used === 0 && q.usedSeconds > 0) return `Transcribed today: under 1 of ${minutesText(q.minutes)}`;
     return `Transcribed today: ${used} of ${minutesText(q.minutes)}`;
   }
   const t = new Date(q.resumes);

@@ -1,8 +1,8 @@
 // The daily quota of transcribed minutes (#342, spec #327 "Quotas", RFC 0007). Each
 // Account has one: 15 minutes a day unless a Steward sets another, counted per UTC day
 // (00:00 to 00:00 UTC). The Account's register keeps the quota and today's use
-// (src/account.ts); this file has the day's arithmetic, what the Portal and Radios are
-// told, and the Steward's route.
+// (src/account.ts); this file has the day's arithmetic and what the Portal and Radios are
+// told. The routes are in the Steward's table (src/beta.ts) and the Portal's (src/admin.ts).
 //
 // What counts: the seconds of audio in every Turn /transcribe answers 200 for (with a
 // Channel or without), by the WAV's length, against the Account the request resolves to,
