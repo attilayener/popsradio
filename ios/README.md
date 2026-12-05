@@ -37,6 +37,12 @@ for d in lib lib/swift/linux; do
 done
 ```
 
+The Radio key and signed requests (#306) use CryptoKit on Apple platforms and `swift-crypto` on Linux, which has the same API: each file that needs them imports `CryptoKit` if it can, otherwise `Crypto`. The package depends on `swift-crypto` for Linux only, so the app doesn't link it. The first `swift test` fetches and builds it, which takes a few minutes.
+
+CryptoKit's Ed25519 signatures may be randomised, unlike RFC 8032's, so the tests check the spec's signing vector by its signed text and by verifying signatures, never by comparing signature bytes. `SigningTests` prints a line starting `ED25519-REPORT` that says which this platform does.
+
+The key itself lives in the Keychain (`App/Sources/KeychainRadioKeyStore.swift`), this device only and readable after first unlock; PopsRadioKit sees it through the `RadioKeyStore` protocol, with `InMemoryRadioKeyStore` for tests.
+
 ### Joining a real Channel from `swift test`
 
 `LiveChannelTests` join a running Channel service through `URLSessionWebSocketTask` (#299). They skip unless three variables say where. Against a local `wrangler dev` (see [`service/README.md`](../service/README.md), with `--var ADMIN_PLACEHOLDER:on` and a Channel made through the admin API):
@@ -48,8 +54,6 @@ POPSRADIO_LIVE_TOKEN="$(sed -n 's/^TEST_TOKEN=//p' ../../service/.dev.vars)" swi
 
 CI's macOS job does this, and fails if they skip. They pass on Linux too.
 
-Use `swift-crypto` (`import Crypto`) when signing arrives: it is CryptoKit's API on Linux and CryptoKit itself on Apple platforms.
-
 ## The app, on a Mac
 
 ```sh
@@ -58,7 +62,7 @@ cd ios
 xcodegen generate              # makes PopsRadio.xcodeproj, which git ignores
 open PopsRadio.xcodeproj       # or build and test from the command line:
 xcodebuild test -project PopsRadio.xcodeproj -scheme PopsRadio \
-  -destination 'platform=iOS Simulator,name=iPhone 16' CODE_SIGNING_ALLOWED=NO
+  -destination 'platform=iOS Simulator,name=iPhone 16' CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
 ```
 
 Change targets, settings and Info.plist keys in `project.yml`, never in the generated project: it is thrown away on the next `xcodegen generate`. `App/Info-Debug.plist` holds only what build settings can't say, for debug builds: App Transport Security's local-network allowance, for a local `wrangler dev` over `ws://`.
