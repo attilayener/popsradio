@@ -1,0 +1,53 @@
+// An Account's region (spec #327, "Regions"): one of Cloudflare's location hints
+// (service/src/region.ts), where its new Channels are made. The one list of regions the
+// Portal has: starting an Account (#336, start.js) and changing its region (#344) share it.
+// Plain functions, tested with node (region.test.mjs).
+
+/** The regions, in the order the Portal lists them, with their words. Keep in step with service/src/region.ts. */
+export const REGIONS = [
+  { value: "oc", text: "Oceania" },
+  { value: "apac", text: "Asia-Pacific" },
+  { value: "me", text: "Middle East" },
+  { value: "afr", text: "Africa" },
+  { value: "eeur", text: "Eastern Europe" },
+  { value: "weur", text: "Western Europe" },
+  { value: "enam", text: "Eastern North America" },
+  { value: "wnam", text: "Western North America" },
+  { value: "sam", text: "South America" },
+];
+
+export const isRegion = (r) => REGIONS.some((x) => x.value === r);
+
+/** The region's choices, with `chosen` selected. */
+export function regionChoices(chosen) {
+  return REGIONS.map((r) => ({ ...r, selected: r.value === chosen }));
+}
+
+/** A region's words, such as Oceania. */
+export const regionText = (region) => REGIONS.find((r) => r.value === region)?.text ?? region;
+
+/** Where a region is actually served from, when Cloudflare serves it from somewhere else; or null. */
+export function regionNote(region) {
+  if (region === "sam") return "Cloudflare doesn't run this part of Pop's Radio in South America yet, so your Channels are relayed from Eastern North America, the nearest place it does.";
+  if (region === "afr") return "Cloudflare doesn't run this part of Pop's Radio in Africa yet, so your Channels are relayed from the nearest place it does.";
+  if (region === "me") return "Cloudflare doesn't run this part of Pop's Radio in the Middle East yet, so your Channels are relayed from the nearest place it does.";
+  return null;
+}
+
+const withNote = (text, region) => [text, regionNote(region)].filter(Boolean).join(" ");
+
+/** The line under the Account (#344): its region, and where it is really served from if that differs. */
+export function regionLine(region) {
+  return withNote(`Region: ${regionText(region)}. New Channels are made here.`, region);
+}
+
+/** What changing the region from `from` to `to` does (#344): new Channels only. */
+export function regionChangeNote(from, to) {
+  if (from === to) return "This is the Account's region now.";
+  return withNote(`New Channels will be made in ${regionText(to)}. The Account's existing Channels stay where they are.`, to);
+}
+
+/** What the Owner is told once the region has changed (#344). */
+export function regionChangedText(region) {
+  return `The Account's region is now ${regionText(region)}. New Channels are made there; existing Channels stay where they are.`;
+}

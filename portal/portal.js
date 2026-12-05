@@ -5,7 +5,7 @@
 // The API is at the same origin, behind the same Cloudflare Access sign-in as the page,
 // so there's no token and no CORS. Every answer is JSON; an error is {"error": "..."}.
 
-import { regionText } from "./start.js?v=336-start";
+import { regionText } from "./region.js?v=344-region";
 
 const API = "/portal/api/channels";
 const CHANGES = "/portal/api/changes"; // the record of Admins' changes (#252)
@@ -19,6 +19,7 @@ export const ACCOUNT_HEADER = "Pops-Account";
 const RADIOS = "/portal/api/radios"; // the Account's Radios (#206)
 const ME = "/portal/api/me"; // a Person's own view: My Channels, and signing their Radios out (#339)
 const QUOTA = "/portal/api/quota"; // today's use of the daily quota of transcribed minutes (#342)
+const REGION = "/portal/api/region"; // the Account's region, where its new Channels are made (#344)
 const NAME_RE = /^[a-z0-9-]{1,32}$/;
 
 /** What the Admin is told when Access's sign-in has run out. */
@@ -102,6 +103,9 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account
     setPersonChannels: (who, channels) => call("PUT", `/${encodeURIComponent(who)}/channels`, { channels }, PEOPLE),
     // Today's use of the quota (#342): {minutes, usedSeconds, paused, resumes}.
     quota: () => call("GET", "", undefined, QUOTA),
+    // The Account's region (#344): an Owner or Admin sees it; only an Owner changes it.
+    region: async () => (await call("GET", "", undefined, REGION)).region,
+    setRegion: (region) => call("PUT", "", { region }, REGION),
   };
 }
 
@@ -406,6 +410,10 @@ export function changeParts(e) {
       return ["moved the Account in"];
     case "created Account": // its first entry (#336), by its first Owner
       return ["started the Account ", name, ...(e.region ? [` in ${regionText(e.region)}`] : [])];
+    case "region changed": // by an Owner (#344): for new Channels only
+      return e.from
+        ? [`changed the Account's region from ${regionText(e.from)} to ${regionText(e.region)}, for new Channels`]
+        : [`set the Account's region to ${regionText(e.region)}, for new Channels`];
     case "quota changed": // by a Steward (#342)
       return [`set the daily Transcripts quota from ${e.from} to ${minutesText(e.minutes)}`];
     case "renamed":
