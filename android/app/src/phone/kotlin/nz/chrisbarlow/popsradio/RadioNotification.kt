@@ -11,6 +11,7 @@ data class RadioNotification(val title: String, val text: String, val talk: Stri
             val text = when (state) {
                 null, RadioState.CONNECTING -> "Connecting…"
                 RadioState.NOT_CONNECTED -> "Not connected"
+                RadioState.CLOSED -> "The Account is closed"
                 RadioState.READY -> "$on on"
                 RadioState.ASKING -> "Asking for the Floor…"
                 RadioState.TALKING -> "You're talking"

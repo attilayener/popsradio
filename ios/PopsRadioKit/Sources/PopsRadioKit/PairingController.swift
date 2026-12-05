@@ -151,8 +151,7 @@ public final class PairingController {
             set(.starting, problem: nil)
             return renewedBefore ? Self.interval : 0
         case 429:
-            let wait = Double(answer.headers["retry-after"]?.trimmingCharacters(in: .whitespaces) ?? "")
-                .flatMap { $0 >= 0 ? $0 : nil } ?? Self.interval
+            let wait = answer.retryAfter ?? Self.interval
             notBefore = now().addingTimeInterval(wait)
             return wait
         default:

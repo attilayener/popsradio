@@ -7,6 +7,11 @@
 // name for a browser that isn't paired, during the move; a paired browser takes the name
 // to choose that Channel from its list.
 //
+// Or a Person signs in on it (#324, RFC 0006), from beneath the Pairing code: through the
+// site's sign-in (Access, a one-time PIN) and back, then POST /radio/sign-in same-origin.
+// Its Channels are then the Person's (talk-sign-in.js says which screen shows what), and
+// Sign out gives up the key and makes a new one.
+//
 // For testing:
 //   ?base=http://127.0.0.1:8787  a local `wrangler dev` instead of the live Channel service.
 //                                The token goes wherever base points, so only our service
@@ -32,6 +37,13 @@ import { opusCodecs } from "./talk-opus.js";
 import { RadioService, Pairing, whereNext, showCode } from "./talk-pairing.js";
 import { idbStore } from "./talk-key.js";
 import { qrSvg } from "./talk-qr.js";
+import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn } from "./talk-sign-in.js";
+
+// Back from the site's sign-in (#324): Access sends the browser to /talk.html with no query,
+// so the sign-in held for the trip puts back the page's own (?base=, ?debug and the rest).
+const session = (() => { try { return sessionStorage; } catch { return null; } })();
+const held = takeSignIn(session);
+if (held && !location.search && held.search) history.replaceState(null, "", location.pathname + held.search);
 
 const params = new URLSearchParams(location.search);
 const debug = params.has("debug");
@@ -241,9 +253,9 @@ async function startMic() {
   }
 }
 
-// The screens: one of #starting, #pairing, #setup and #radio shows at a time.
+// The screens: one of #starting, #pairing, #empty, #setup and #radio shows at a time.
 function showOnly(id) {
-  for (const s of ["starting", "pairing", "setup", "radio"]) $(s).hidden = s !== id;
+  for (const s of ["starting", "pairing", "empty", "setup", "radio"]) $(s).hidden = s !== id;
 }
 
 /** A link to this page with ?channel= set or taken away, keeping ?base= and the rest. */
@@ -256,10 +268,26 @@ function pageLink(channel) {
 }
 
 // A paired browser (#284): its key, the Pairing code while it waits, its Channel list.
-const service = new RadioService({ base, store: idbStore() });
+// The sign-in URL is the site's own, so the browser's Access cookie goes with it (RFC 0006).
+const SIGN_IN_PATH = "/radio/sign-in";
+const service = new RadioService({ base, signInUrl: new URL(SIGN_IN_PATH, location.href).href, store: idbStore() });
 /** { radio, list, ref } once paired: its name, its Channels in the Portal's order, the one chosen. */
 let paired = null;
 let pairing = null;
+
+/** { person, account: { id, name } } while a Person is signed in on this browser (#324), else null. */
+let signedIn = (() => {
+  try {
+    const v = JSON.parse(store.get("signed-in") || "null");
+    return typeof v?.person === "string" && typeof v.account?.name === "string" ? v : null;
+  } catch {
+    return null;
+  }
+})();
+function keepSignedIn(v) {
+  signedIn = v ? { person: v.person, account: { id: v.account.id, name: v.account.name } } : null;
+  store.set("signed-in", signedIn ? JSON.stringify(signedIn) : "");
+}
 
 /** The pairing screen: the Pairing code and its QR code, until an Admin adds this browser. */
 function showPairing() {
@@ -271,6 +299,10 @@ function showPairing() {
   $("code").textContent = "…";
   $("qr").replaceChildren();
   $("pair-note").textContent = "";
+  $("sign-in-note").textContent = "";
+  $("choose").hidden = true;
+  $("sign-in").disabled = false;
+  if (!$("sign-in-name").value) $("sign-in-name").value = store.get("name");
   let shown = "";
   pairing?.stop();
   pairing = new Pairing({
@@ -298,6 +330,134 @@ document.addEventListener("visibilitychange", () => {
   else pairing?.start();
 });
 
+/**
+ * Signs in (#324): a person's tap, or once on the way back from the site's sign-in, never
+ * by itself otherwise. Not signed in there, the page goes there (top level, so Access can
+ * ask for the PIN) holding the sign-in, and Access sends it back to talk.html.
+ */
+async function signIn({ account, back = false } = {}) {
+  pairing?.stop(); // no Pairing code asked for meanwhile: signing in ends it
+  const name = $("sign-in-name").value;
+  $("sign-in").disabled = true;
+  $("choose").hidden = true;
+  $("sign-in-note").textContent = "Signing in…";
+  const step = await signInStep(service, { account, name, back });
+  if (step.go === "provider") {
+    holdSignIn(session, { search: location.search, name });
+    location.assign(new URL(SIGN_IN_PATH, location.href).href);
+    return;
+  }
+  if (step.show === "signed-in") {
+    keepSignedIn(step);
+    console.info(`talk: signed in as the Radio ${step.radio}`);
+    endProviderSession();
+    return toList();
+  }
+  if ($("pairing").hidden) showPairing();
+  else pairing?.start();
+  $("sign-in").disabled = false; // a refusal or a problem: the person tries again
+  if (step.show === "choose") {
+    $("sign-in-note").textContent = "";
+    $("accounts").replaceChildren(...step.accounts.map((a) => {
+      const li = document.createElement("li");
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = a.name;
+      b.addEventListener("click", () => signIn({ account: a.id }));
+      li.append(b);
+      return li;
+    }));
+    $("choose").hidden = false;
+    $("accounts").querySelector("button")?.focus();
+  } else {
+    $("sign-in-note").textContent = step.words;
+    if (step.error === "Name taken" || step.error === "Bad name") $("sign-in-name").focus();
+  }
+}
+
+/**
+ * Signed in, the browser ends its session with the provider (RFC 0006), so the next person
+ * on a shared browser doesn't sign in as this one. From now on its key is enough.
+ */
+function endProviderSession() {
+  fetch(new URL("/cdn-cgi/access/logout", location.href), { redirect: "manual", credentials: "same-origin" }).catch(() => {});
+}
+
+/** Signs out (#324): the Radio leaves every Channel and gives up its key; a new key's pairing screen follows. */
+async function signOut() {
+  if (!confirm("Sign out? This Radio will leave all your Channels")) return;
+  for (const b of document.querySelectorAll(".sign-out")) b.disabled = true;
+  const out = await service.signOut().catch((e) => ({ state: "error", why: e.message || String(e) }));
+  for (const b of document.querySelectorAll(".sign-out")) b.disabled = false;
+  if (out.state !== "signed-out") return alert(`Can't sign out: ${out.why}`);
+  console.info("talk: signed out: a new key");
+  keepSignedIn(null);
+  showPairing();
+}
+
+/** Fetches the Channel list and shows what it means: Channels, none yet, or the pairing screen. */
+async function toList() {
+  showOnly("starting");
+  const list = () => service.channels().catch((e) => ({ state: "error", why: e.message || String(e) }));
+  let got = await list();
+  if (got.state === "busy") { // reloaded within the second
+    await new Promise((r) => setTimeout(r, got.retryAfter * 1000));
+    got = await list();
+  }
+  if (got.state === "error") console.warn("talk: no Channel list:", got.why);
+  return show(got) || (signedIn ? showEmpty(got.why) : params.get("channel") ? showSetup() : showPairing());
+}
+
+/** Shows the screen a list answer means (talk-sign-in.js), or false if it means none. */
+function show(got) {
+  const s = screenFor(got, signedIn);
+  if (!s) return false;
+  if (s.forget) {
+    if (signedIn) console.info(`talk: ${got.state === "removed" ? "removed" : "not signed in any more"}: a new key, and the pairing screen`);
+    keepSignedIn(null);
+  }
+  if (s.screen === "setup") showPairedSetup(got);
+  else if (s.screen === "empty") showEmpty();
+  else if (params.get("channel") && !paired) showSetup();
+  else showPairing();
+  return true;
+}
+
+/** How often the signed-in screen with no Channels looks for them (RFC 0006). */
+const EMPTY_POLL_MS = 15_000;
+const LOOKS_AGAIN = `This page looks again every ${EMPTY_POLL_MS / 1000} seconds.`;
+let emptyTimer = 0;
+
+/** Signed in with no Channels: who, "Ask an Admin to give you Channels", and a look every 15 s. */
+function showEmpty(problem = "") {
+  leaveChannel();
+  paired = null;
+  store.set("ref", "");
+  showOnly("empty");
+  // A list that didn't come says who is signed in, but not that there are no Channels.
+  $("empty-line").textContent = problem ? `Signed in as ${signedIn.person}` : emptyLine(signedIn);
+  $("empty-note").textContent = problem ? `Can't get the Channel list: ${problem}. Trying again…` : LOOKS_AGAIN;
+  clearTimeout(emptyTimer);
+  emptyTimer = setTimeout(lookForChannels, EMPTY_POLL_MS);
+}
+
+let looking = false; // a look is out: coming back to the page meanwhile doesn't start a second loop
+async function lookForChannels() {
+  clearTimeout(emptyTimer);
+  if (looking || $("empty").hidden || document.hidden) return; // in use only; it looks once on coming back
+  looking = true;
+  const got = await service.channels().catch((e) => ({ state: "error", why: e.message || String(e) }));
+  looking = false;
+  clearTimeout(emptyTimer);
+  if ($("empty").hidden) return;
+  const s = screenFor(got, signedIn);
+  if (s && s.screen !== "empty") return show(got);
+  if (s) $("empty-line").textContent = emptyLine(signedIn);
+  $("empty-note").textContent = got.state === "error" ? `Can't get the Channel list: ${got.why}. Trying again…` : LOOKS_AGAIN;
+  emptyTimer = setTimeout(lookForChannels, got.state === "busy" ? got.retryAfter * 1000 : EMPTY_POLL_MS);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("empty").hidden) lookForChannels(); });
+
 /** A paired browser's setup: choose one of its Channels (the first, or the last chosen) and join. */
 function showPairedSetup({ radio: name, list }) {
   leaveChannel();
@@ -314,6 +474,8 @@ function showPairedSetup({ radio: name, list }) {
   $("pick").replaceChildren(...list.map((c) => new Option(c.name, c.ref, false, c.ref === ref)));
   // TEMPORARY(hack day): the shared test token lives in localStorage, never in the repo.
   $("token").value = store.get("token");
+  $("signed-in").hidden = !signedIn;
+  $("signed-in-line").textContent = signedIn ? signedInLine(signedIn) : "";
 }
 
 /** The setup for a browser that isn't paired: join by name, as before (RFC 0004, the move). */
@@ -332,6 +494,7 @@ function showSetup() {
   $("channel").value = params.get("channel") || store.get("channel") || "family";
   // TEMPORARY(hack day): the shared test token lives in localStorage, never in the repo.
   $("token").value = store.get("token");
+  $("signed-in").hidden = true;
 }
 
 function leaveChannel() {
@@ -396,8 +559,8 @@ function refreshList(why) {
 function act(got, why) {
   if (!paired) return; // left meanwhile
   if (got.state === "pairing" || got.state === "removed") {
-    console.info(`talk: ${got.state === "removed" ? "removed by an Admin: a new key" : "no Channels"}, so the pairing screen`);
-    return showPairing();
+    console.info(`talk: ${got.state === "removed" ? "removed: a new key" : "no Channels"}, so ${signedIn && got.empty ? "asking for Channels" : "the pairing screen"}`);
+    return show(got);
   }
   // Two changes within a second (a reorder, then an archive): the second list is refused
   // with 429, so ask again when the service says, or the change would be missed.
@@ -415,19 +578,17 @@ function act(got, why) {
 }
 setInterval(() => { if (paired && radio) refreshList("hourly"); }, 60 * 60 * 1000);
 
-/** Where a browser starts: its Channel list if it's paired, else the pairing screen or, with ?channel=, by name. */
+/**
+ * Where a browser starts: back from the site's sign-in, signing in; else its Channel list if
+ * it's paired or signed in, else the pairing screen or, with ?channel=, by name.
+ */
 async function begin() {
-  showOnly("starting");
-  const list = () => service.channels().catch((e) => ({ state: "error", why: e.message || String(e) }));
-  let got = await list();
-  if (got.state === "busy") { // reloaded within the second
-    await new Promise((r) => setTimeout(r, got.retryAfter * 1000));
-    got = await list();
+  if (held) {
+    showOnly("starting");
+    $("sign-in-name").value = held.name;
+    return signIn({ back: true });
   }
-  if (got.state === "list") return showPairedSetup(got);
-  if (got.state === "error") console.warn("talk: no Channel list:", got.why);
-  if (params.get("channel")) return showSetup();
-  showPairing();
+  return toList();
 }
 
 function render(v) {
@@ -507,6 +668,8 @@ $("setup").addEventListener("submit", async (e) => {
 addEventListener("pointerdown", () => { if (audio?.ctx.state === "suspended") audio.ctx.resume(); });
 // One tap flips it, with no confirm. The chip then shows what the service says, which comes straight back.
 $("private").addEventListener("click", () => radio?.setPrivate(!radio.private));
+$("sign-in").addEventListener("click", () => signIn());
+for (const b of document.querySelectorAll(".sign-out")) b.addEventListener("click", signOut);
 // Ask first, so a mis-tap (mid-Turn, say) doesn't drop you off the Channel.
 $("change").addEventListener("click", () => {
   if (!confirm(`Leave #${radio?.channel ?? store.get("channel")}?`)) return;

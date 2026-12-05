@@ -39,6 +39,10 @@ public final class ChannelSession {
         case notPaired
         /// By reference, 410 `Removed`, or closed with the reason `removed`: a new key, then the pairing screen.
         case removed
+        /// Closed with the reason `closed`, or 423 `Account closed` before the upgrade: the Account
+        /// is closed (RFC 0008). Joined by name, the session checks again itself every 60 s; by
+        /// reference, the Channel list does.
+        case accountClosed
     }
 
     /// What the screen shows (docs/client-behaviour.md, "States and sounds").
@@ -53,7 +57,9 @@ public final class ChannelSession {
     public private(set) var state: State = .stopped
 
     /// READY while on the Channel, and for up to 2 s after a drop while it rejoins; else CONNECTING.
+    /// While its Account is closed, CLOSED, even as it checks again.
     public var screen: Screen {
+        if closedUntil != nil && state != .onChannel { return .closed(.accountClosed) }
         switch state {
         case .onChannel: return .ready
         case .closed(let why): return .closed(why)
@@ -112,6 +118,8 @@ public final class ChannelSession {
     private var names: [UInt16: String] = [:]
 
     private let sign: ((URL) -> URL?)?
+    /// While the Account is closed: the soonest it may check again, by `clock.now`.
+    private var closedUntil: TimeInterval?
 
     /// `jitter` gives the random part of each wait, from 0 up to 1 (seconds). `sign` signs a
     /// join by reference (as `ServiceSigner.signedURL` does), or gives nil if it can't just now.
@@ -138,6 +146,11 @@ public final class ChannelSession {
         default: return
         }
         wait = Self.firstWait
+        if let until = closedUntil, until > clock.now {
+            // The Account is closed: never sooner than its wait, even back in the foreground.
+            if address.ref == nil { checkAgain(after: until - clock.now) }
+            return
+        }
         connect()
     }
 
@@ -248,6 +261,7 @@ public final class ChannelSession {
         case .closed(_, let reason):
             switch reason {
             case "archived", "deleted": closed(.channelGone)
+            case "closed": accountClosed()
             case "removed" where address.ref != nil: closed(.removed) // signed out, or the Person removed
             default: reconnect()
             }
@@ -257,6 +271,7 @@ public final class ChannelSession {
             case (400, _), (404, _): closed(.noSuchChannel)
             case (403, true): closed(.notPaired)
             case (410, true): closed(.removed)
+            case (423, _): accountClosed()
             // No answer, 409 Channel full, a 5xx, and by reference a 401 (such as the clock):
             // try again, signed afresh.
             default: reconnect()
@@ -265,8 +280,26 @@ public final class ChannelSession {
     }
 
     private func closed(_ why: Refusal) {
+        closedUntil = nil
         leave(as: .closed(why))
         onClosed?(why)
+    }
+
+    /// The Account is closed: off the Channel, CLOSED, and no request for 60 s. A join's 423
+    /// carries a `Retry-After` the WebSocket can't read, so it waits the same.
+    private func accountClosed() {
+        closedUntil = clock.now + AccountClosed.wait
+        leave(as: .closed(.accountClosed))
+        if address.ref == nil { checkAgain(after: AccountClosed.wait) }
+        onClosed?(.accountClosed)
+    }
+
+    /// Joined by name, the check is a join (docs/protocol.md "Closed Accounts").
+    private func checkAgain(after seconds: TimeInterval) {
+        state = .closed(.accountClosed)
+        retry?.cancel()
+        retry = clock.after(seconds) { [weak self] in self?.connect() }
+        changed()
     }
 
     private func handle(_ message: ServiceMessage) {
@@ -277,6 +310,7 @@ public final class ChannelSession {
                 return reconnect(closing: failure.closeCode, failure.reason)
             }
             wait = Self.firstWait // only a good join resets it, so a faulty service isn't hammered
+            closedUntil = nil
             endGrace()
             you = joined.you
             onChannel = Set(joined.members.map(\.id))

@@ -27,6 +27,11 @@ public struct HTTPAnswer: Equatable, Sendable {
         self.headers = headers
     }
 
+    /// Its `Retry-After` in seconds, if it has a good one (429, 423).
+    public var retryAfter: Double? {
+        Double(headers["retry-after"]?.trimmingCharacters(in: .whitespaces) ?? "").flatMap { $0 >= 0 ? $0 : nil }
+    }
+
     /// The words of an error answer, lower case: `{"error":"Not paired"}` on the endpoints
     /// under `/radio/` and on `/transcribe` and `/transcripts`, a plain-text line on the
     /// WebSocket join. The spec writes `Clock`; the service may send `clock`.

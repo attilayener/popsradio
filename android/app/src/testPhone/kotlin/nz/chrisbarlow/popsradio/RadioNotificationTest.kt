@@ -45,6 +45,8 @@ class RadioNotificationTest {
         assertEquals("Talk", of(RadioState.CONNECTING).talk)
     }
 
+    @Test fun aClosedAccount() = assertEquals("The Account is closed", of(RadioState.CLOSED).text)
+
     @Test fun anUnnamedTalker() = assertEquals("Someone is talking", of(RadioState.LISTENING, talker = null).text)
 
     @Test fun beforeTheChannelIsKnown() = assertEquals("Pop's Radio", of(RadioState.CONNECTING, channel = "").title)

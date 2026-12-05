@@ -12,7 +12,11 @@ import Foundation
 /// - **goes back to the pairing screen** (`onUnpaired`) on an empty list, `Not paired` or
 ///   `Removed`, from the list or from a join; after `Removed`, with a new key;
 /// - **429:** fetches no sooner than its `Retry-After`; no answer: shows why and tries again
-///   in 5 s, doubling to 60 s.
+///   in 5 s, doubling to 60 s;
+/// - **its Account closed** (423 `Account closed` from the list, or the connection closed with
+///   `closed`, #450): CLOSED, keeping its key, list and Channel, off the Channel, and fetches
+///   its list again every `Retry-After` (60 s after a close), once on `start()`, and on a press
+///   at most once a minute, never sooner. A 200 list takes it back to its Channel; 403 to pairing.
 ///
 /// `start()` and `stop()` are the foreground's controls, as ChannelSession's are, so Apple's
 /// Push to Talk framework can drive them later (#310). `swipe(by:)` and `choose(_:)` change
@@ -26,6 +30,8 @@ public final class ChannelsController {
         case pairing
         /// On (or joining) one of the Radio's Channels.
         case channels
+        /// The Account is closed: CLOSED, off the Channel, with `list` and `current` kept.
+        case closed
     }
 
     /// Fetch the list at least this often while running, in seconds.
@@ -72,6 +78,10 @@ public final class ChannelsController {
     private var retry: Double = 0
     /// Joins refused (404) or closed (archived, deleted) since the list last changed.
     private var refusals = 0
+    /// While the Account is closed: when a press last checked, by our clock.
+    private var pressChecked: Date?
+    /// A fetch is out: a press doesn't send another beside it.
+    private var fetching = false
 
     /// - Parameters:
     ///   - service: the Channel service, as `ChannelAddress.service(override:)` gives it.
@@ -102,7 +112,7 @@ public final class ChannelsController {
     public func start() {
         running = true
         guard state != .pairing else { return }
-        session?.start()
+        if state != .closed { session?.start() }
         fetchSoon()
     }
 
@@ -134,15 +144,38 @@ public final class ChannelsController {
         join(next)
     }
 
+    /// The talk button went down. While the Account is closed, it checks again, at most once a
+    /// minute and never sooner than `Retry-After`.
+    public func pressed() {
+        guard state == .closed, !fetching else { return }
+        let now = now()
+        if let notBefore, now < notBefore { return }
+        if let pressChecked, now.timeIntervalSince(pressChecked) < AccountClosed.pressEvery { return }
+        pressChecked = now
+        fetchSoon()
+    }
+
+    /// Another request got 423 `Account closed` (`/transcribe`, `/transcripts`): as from the list.
+    public func accountClosed(wait: Double) {
+        // Already closed, the check that is waiting stands: another 423 doesn't put it off.
+        guard state != .pairing, state != .closed else { return }
+        closeAccount(wait: wait)
+        fetchSoon()
+    }
+
     /// Fetches the list once and acts on it. Gives the seconds to wait before fetching
     /// again, or nil when there is nothing more to fetch: the pairing screen.
     @discardableResult
     public func fetch() async -> Double? {
         let answer: HTTPAnswer
+        fetching = true
+        defer { fetching = false }
         do {
             answer = try await signer.send(method: "GET", url: listURL, headers: etag.map { ["If-None-Match": $0] } ?? [:])
         } catch {
             if Task.isCancelled { return nil }
+            // Closed, no answer is no news: still CLOSED, no reason shown, and the next check a minute on.
+            if state == .closed { return AccountClosed.wait }
             return trouble("Can't reach the Channel service")
         }
         // Stopped, or a newer fetch was asked for, while this one was out: that one counts.
@@ -165,9 +198,12 @@ public final class ChannelsController {
             toPairing()
             return nil
         case 429:
-            let wait = Double(answer.headers["retry-after"]?.trimmingCharacters(in: .whitespaces) ?? "")
-                .flatMap { $0 >= 0 ? $0 : nil } ?? 1
+            let wait = answer.retryAfter ?? 1
             notBefore = now().addingTimeInterval(wait)
+            return wait
+        case 423:
+            let wait = AccountClosed.wait(answer)
+            closeAccount(wait: wait)
             return wait
         default:
             return trouble(answer.errorWords.map { "\(answer.status) \($0)" } ?? "HTTP \(answer.status)")
@@ -185,8 +221,10 @@ public final class ChannelsController {
             toPairing()
             return nil
         }
+        let reopened = state == .closed
         state = .channels
-        if next.ref == current?.ref, let session, !session.isClosed {
+        pressChecked = nil
+        if !reopened, next.ref == current?.ref, let session, !session.isClosed {
             current = next // the same Channel: a new name, if it has one; the connection left alone
             changed()
         } else {
@@ -236,8 +274,27 @@ public final class ChannelsController {
         case .removed:
             try? signer.removed() // a new key, for the pairing screen to register
             toPairing()
+        case .accountClosed:
+            accountClosed(wait: AccountClosed.wait)
         case .wrongToken:
             break // only by name
+        }
+    }
+
+    /// CLOSED: off the Channel but keeping it, its list and its key, and no request for `wait`.
+    /// The session stays, stopped, so the talk button still buzzes.
+    private func closeAccount(wait: Double) {
+        notBefore = max(notBefore ?? .distantPast, now().addingTimeInterval(wait))
+        if let session {
+            session.onClosed = nil
+            session.onChannelsChanged = nil
+            if !session.isClosed { session.stop() }
+        }
+        retry = 0
+        problem = nil
+        if state != .closed {
+            state = .closed
+            changed()
         }
     }
 

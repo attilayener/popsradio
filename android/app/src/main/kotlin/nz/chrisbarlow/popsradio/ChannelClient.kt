@@ -61,6 +61,11 @@ class ChannelClient(
         fun onListChanged(why: String)
         /** The join, or a Turn's Transcript, was refused in a way reconnecting won't mend. The join's refusal stops the client. */
         fun onRefused(r: ChannelPlan.Refused, why: String)
+        /**
+         * The Account is closed (RFC 0008): closed with `closed`, or a 423 on the join or a
+         * Transcript. Check again in [retryMs], never sooner. The join's and the close's stop the client.
+         */
+        fun onAccountClosed(retryMs: Long, why: String)
     }
 
     /** The Channel's Transcribe / Private mode, from `joined` and `private` (#124). Main thread only. */
@@ -126,9 +131,13 @@ class ChannelClient(
                 Log.w(TAG, "Transcribing our Turn ${t.spurt} was refused: ${e.message}")
                 val resumes = e.resumes
                 val r = ChannelPlan.refused(e.status)
+                val closedMs = e.closedMs
                 if (resumes != null) {
                     // 429 Transcripts paused (#371): this Turn has no Transcript, and isn't sent again.
                     main.post { if (running) { paused.update(TranscriptsPaused.Update(resumes)); events.onPaused() } }
+                } else if (closedMs != null) {
+                    // 423 Account closed (RFC 0008): the connection goes too, with `closed`.
+                    main.post { if (running) events.onAccountClosed(closedMs, "Transcript refused: the Account is closed") }
                 } else if (r != ChannelPlan.Refused.RECONNECT) {
                     main.post { if (running) events.onRefused(r, "Transcript refused (${e.message})") }
                 }
@@ -276,17 +285,26 @@ class ChannelClient(
         // scheduleReconnect clears the ping timers; a replaced socket's late close leaves the new one's alone.
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = main.post {
             if (webSocket !== socket) return@post
-            if (ChannelPlan.closedForGood(reason)) {
+            when (ChannelPlan.closed(reason)) {
                 // An Admin archived or deleted the Channel (#208): the Channel list says where next.
-                giveUp("#$label was $reason")
-                events.onListChanged("#$label was $reason")
-            } else scheduleReconnect("closed ($code)")
+                ChannelPlan.Closed.FETCH_LIST -> {
+                    giveUp("#$label was $reason")
+                    events.onListChanged("#$label was $reason")
+                }
+                // The Account is closed (RFC 0008). A close carries no Retry-After: a minute.
+                ChannelPlan.Closed.ACCOUNT_CLOSED -> {
+                    giveUp("the Account is closed")
+                    events.onAccountClosed(ChannelPlan.closedWait(null), "closed with `closed`")
+                }
+                ChannelPlan.Closed.RECONNECT -> scheduleReconnect("closed ($code)")
+            }
         }.let { }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             // Read here, on OkHttp's thread: the refusal's plain-text line and its Date.
             val words = response?.let { runCatching { it.body.string().trim().take(80) }.getOrNull() }
             val date = response?.header("Date")
+            val retryAfter = response?.header("Retry-After")
             main.post {
                 if (webSocket !== socket) return@post
                 link.learnDate(date) // after a 401 Clock, the next try signs by the service's clock
@@ -294,6 +312,11 @@ class ChannelClient(
                 val why = status?.let { "HTTP $it" + if (words.isNullOrEmpty()) "" else " $words" } ?: (t.message ?: t.javaClass.simpleName)
                 when (val r = ChannelPlan.refused(status)) {
                     ChannelPlan.Refused.RECONNECT -> scheduleReconnect(why)
+                    // 423 Account closed (RFC 0008): wait Retry-After, not a backoff join.
+                    ChannelPlan.Refused.ACCOUNT_CLOSED -> {
+                        giveUp("join refused: $why")
+                        events.onAccountClosed(ChannelPlan.closedWait(retryAfter), "join refused: $why")
+                    }
                     else -> {
                         giveUp("join refused: $why")
                         events.onRefused(r, why)

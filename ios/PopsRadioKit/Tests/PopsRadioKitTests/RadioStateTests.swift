@@ -83,6 +83,21 @@ final class RadioStateTests: XCTestCase {
         }
     }
 
+    /// A closed Account (#450): CLOSED, and a press's buzz shows no NOT CONNECTED, no amber.
+    func testAClosedAccountIsClosedEvenWithTheButtonDown() {
+        XCTAssertEqual(RadioState.of(channel: .closed(.accountClosed), talk: nil, listeningTo: nil), .closed)
+        XCTAssertEqual(RadioState.of(channel: .closed(.accountClosed), talk: .notConnected, listeningTo: nil), .closed)
+        XCTAssertFalse(RadioState.closed.keepsScreenOn, "a dimmed screen is not brightened")
+    }
+
+    func testTheClosedLineIsTheDocs() throws {
+        let doc = try RepoSources.text("docs/client-behaviour.md")
+        let section = RepoSources.section(doc, from: "## Account closed", to: "## The Channel list")
+        let line = try XCTUnwrap(RepoSources.matches(#"where the newest Transcript sits:\*\* "([^"]+)""#, in: section).first?[0])
+        XCTAssertEqual(AccountClosed.line, line)
+        XCTAssertEqual(AccountClosed.line, "This Account isn't open just now. Ask its Owner.")
+    }
+
     func testListeningWhileOnTheChannel() {
         XCTAssertEqual(RadioState.of(channel: .ready, talk: nil, listeningTo: "Nana"), .listening(talker: "Nana"))
         XCTAssertEqual(RadioState.of(channel: .connecting, talk: nil, listeningTo: "Nana"), .connecting)
