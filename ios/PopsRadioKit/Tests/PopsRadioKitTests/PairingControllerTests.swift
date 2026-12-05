@@ -93,13 +93,13 @@ final class PairingControllerTests: XCTestCase {
     }
 
     /// Lets other tasks run until `done` holds, or fails.
-    func settle(_ what: String, _ done: () -> Bool) async {
+    func settle(_ what: String, _ done: @escaping () -> Bool) async {
         var tries = 0
         while !done() && tries < 2_000 {
             await Task.yield()
             tries += 1
         }
-        let held = done() // XCTAssert's autoclosure escapes, so not done() in it
+        let held = done()
         XCTAssertTrue(held, "timed out waiting until \(what)")
     }
 
