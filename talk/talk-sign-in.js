@@ -13,6 +13,9 @@ export const PENDING_MS = 15 * 60 * 1000;
 
 const HELD = "talk-sign-in";
 
+/** The longest Retry-After a sign-in waits out by itself, in seconds. */
+const SHORT_WAIT_S = 5;
+
 /** The refusals a person can act on, in the site's voice. */
 const REFUSALS = {
   "Not in an Account": "Ask an Admin to add you, then sign in again",
@@ -38,10 +41,16 @@ export const emptyLine = ({ person }) => `Signed in as ${person}. Ask an Admin t
  *   { show: "choose", accounts }               the Person's Accounts, to choose one
  *   { show: "problem", words, error? }         say so, and offer Sign in again
  * `back`: just back from the provider, so not signed in there is a problem, never a loop.
+ * A short 429 (the service takes one sign-in per key every 2 s, so a quick tap on an
+ * Account after choose meets it) is waited out and tried once more.
  */
-export async function signInStep(service, { account, name, back = false }) {
+export async function signInStep(service, { account, name, back = false, wait = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const tryIt = (o) => service.signIn(o).catch((e) => ({ state: "error", why: e.message || String(e) }));
   let got = await tryIt({ account, name });
+  if (got.state === "busy" && got.retryAfter <= SHORT_WAIT_S) {
+    await wait(got.retryAfter * 1000);
+    got = await tryIt({ account, name });
+  }
   // An Account they aren't in any more: sign in again without it, as the protocol says.
   if (got.state === "refused" && got.error === "No such Account" && account) got = await tryIt({ name });
   switch (got.state) {

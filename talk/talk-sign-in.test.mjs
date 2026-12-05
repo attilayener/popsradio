@@ -213,6 +213,15 @@ test("too many (429): says to wait, with the service's Retry-After", async () =>
   assert.match(step.words, /7 seconds/);
 });
 
+test("a short wait (a quick tap on an Account after choose): waits Retry-After and goes again, once", async () => {
+  const { radio, service } = patSignedIn();
+  service.busy(2);
+  const waited = [];
+  const step = signInStep(radio, { wait: async (ms) => { waited.push(ms); service.busy(0); } });
+  assert.equal((await step).show, "signed-in");
+  assert.deepEqual(waited, [2000]);
+});
+
 // Signed out.
 
 test("signed out: the key is given up, a new one made, and the pairing screen shows", async () => {
