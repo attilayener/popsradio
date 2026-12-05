@@ -44,6 +44,9 @@ _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "codec 0 is little-end
 
 static const char *TAG = "session";
 
+/* The wait after a close, or a refusal we can't read a Retry-After from. */
+static const uint32_t CLOSED_WAIT = PR_CLOSED_WAIT_MS;
+
 typedef enum { MSG_BUTTON, MSG_PCM, MSG_WS_OPEN, MSG_WS_DOWN, MSG_WS_TEXT, MSG_WS_FRAME, MSG_CLOSED } msg_kind;
 
 /* data starts 8 bytes in and inbox items are word-aligned, so a Frame's audio (8 more bytes in)
@@ -490,11 +493,13 @@ static void link_down(const char *why) {
 static void next_backoff(void) {
     /* Protocol "Reconnecting": 1 s doubling to 30 s, plus up to 1 s of random delay. The client
      * reads this while it waits, so setting it after the drop still shapes this wait. While the
-     * Account is closed the join waits for Retry-After as well ("Closed Accounts"): the client's
-     * wait began a moment before this, so the backoff on top keeps it from ever being sooner. */
+     * Account is closed the join waits for Retry-After instead ("Closed Accounts"), every time and
+     * no more: the client's wait began a moment before this, so a second on top keeps it from
+     * ever being sooner. */
     uint32_t closed_ms = pr_closed_wait_left(&s.closed, (uint32_t)now_ms());
-    esp_websocket_client_set_reconnect_timeout(s_ws, (int)closed_ms + s.backoff_ms + (int)(esp_random() % 1000));
-    s.backoff_ms = s.backoff_ms * 2 > BACKOFF_MAX_MS ? BACKOFF_MAX_MS : s.backoff_ms * 2;
+    int wait_ms = closed_ms ? (int)closed_ms + BACKOFF_MIN_MS : s.backoff_ms;
+    esp_websocket_client_set_reconnect_timeout(s_ws, wait_ms + (int)(esp_random() % 1000));
+    if (!closed_ms) s.backoff_ms = s.backoff_ms * 2 > BACKOFF_MAX_MS ? BACKOFF_MAX_MS : s.backoff_ms * 2;
 }
 
 static void pong_missed(void) {
@@ -511,7 +516,7 @@ static void handle(const msg *m) {
         run(pr_ptt_event(&s.ptt, m->down ? PR_EV_DOWN : PR_EV_UP));
         /* Closed, a press checks again (at most once a minute, never before Retry-After), so
          * someone just told it's open again can try at once. It buzzed as with no link. */
-        if (m->down && pr_closed_press_checks(&s.closed, (uint32_t)now_ms())) {
+        if (m->down && s.ptt.state == PR_NO_LINK && pr_closed_press_checks(&s.closed, (uint32_t)now_ms())) {
             ESP_LOGI(TAG, "the Account is closed: a press checks again now");
             esp_websocket_client_stop(s_ws);
             esp_websocket_client_start(s_ws);
@@ -597,8 +602,6 @@ static void session_task(void *arg) {
     }
 }
 
-static const uint32_t CLOSED_WAIT = PR_CLOSED_WAIT_MS; /* a refusal or close we can't read a Retry-After from */
-
 static void on_ws(void *arg, esp_event_base_t base, int32_t id, void *event) {
     static uint32_t conn; /* only the WebSocket task runs this */
     const esp_websocket_event_data_t *e = event;
@@ -622,10 +625,9 @@ static void on_ws(void *arg, esp_event_base_t base, int32_t id, void *event) {
         }
         if (status != 423) return;
         /* ponytail: esp_websocket_client only hands over a refusal's headers from ESP-IDF 6 (its
-         * header callback), so a 423 on the join waits the minute the service sends today. */
+         * header callback), so a 423 on the join waits the minute the service sends today. The
+         * client sends this before the disconnect, so MSG_CLOSED is in the inbox first. */
         kind = MSG_CLOSED;
-        data = &CLOSED_WAIT;
-        len = sizeof CLOSED_WAIT;
         break;
     }
     case WEBSOCKET_EVENT_DATA:
@@ -633,8 +635,6 @@ static void on_ws(void *arg, esp_event_base_t base, int32_t id, void *event) {
             /* The close's body is its 2-byte code, then the reason. A close carries no Retry-After. */
             if (e->payload_offset != 0 || e->data_len < 2 || !pr_closed_reason(e->data_ptr + 2, (size_t)e->data_len - 2)) return;
             kind = MSG_CLOSED;
-            data = &CLOSED_WAIT;
-            len = sizeof CLOSED_WAIT;
             break;
         }
         if (e->op_code != WS_OP_TEXT && e->op_code != WS_OP_BINARY) return;
@@ -649,6 +649,7 @@ static void on_ws(void *arg, esp_event_base_t base, int32_t id, void *event) {
     default:
         return;
     }
+    if (kind == MSG_CLOSED) data = &CLOSED_WAIT, len = sizeof CLOSED_WAIT;
     /* ponytail: the WebSocket task holds the client's lock here, so it must not wait forever on
      * a session task that may itself be waiting to send. After 500 ms of a full inbox (over 1.5 s
      * of unprocessed Frames) the message is lost; force a reconnect here if that ever shows up. */

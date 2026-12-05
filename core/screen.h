@@ -58,8 +58,9 @@ typedef struct {
     const char *name;    /* this Radio's name */
 } pr_detail_facts;
 
-/* Writes the line, cut to fit `cap` bytes, empty for none. The built-in Montserrat has no ellipsis,
- * so three full stops stand in. */
+/* Writes the line, empty for none. Give it room for the longest (80 bytes does): a line too long is
+ * cut at `cap` bytes, perhaps mid-character. The built-in Montserrat has no ellipsis, so three full
+ * stops stand in for one in "Wi-Fi...". */
 void pr_detail_line(pr_detail kind, const pr_detail_facts *f, char *out, size_t cap);
 
 #endif
