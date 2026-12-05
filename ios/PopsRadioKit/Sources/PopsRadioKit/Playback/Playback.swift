@@ -23,6 +23,8 @@ public final class Playback {
     private let deliver: (@escaping () -> Void) -> Void
     private let lock = NSLock()
     private let playout = Playout()
+    /// Codec 1 to PCM, on the session's queue: the decoding stays off the audio thread.
+    private let heardFrames: HeardFrames
 
     // The audio thread's, or under the lock.
     private var step = [Float](repeating: 0, count: Playback.stepSamples)
@@ -43,9 +45,11 @@ public final class Playback {
     public var onTurnFinished: ((TurnReport) -> Void)?
 
     /// `deliver` takes the Turn events off the audio thread: `DispatchQueue.main.async` in the app.
-    public init(output: AudioOutput, deliver: @escaping (@escaping () -> Void) -> Void = { $0() }) {
+    public init(output: AudioOutput, deliver: @escaping (@escaping () -> Void) -> Void = { $0() },
+                heardFrames: HeardFrames = HeardFrames()) {
         self.output = output
         self.deliver = deliver
+        self.heardFrames = heardFrames
         playout.onTurnStarted = { [unowned self] sender in
             underrunsAtTurnStart = underrunCount
             deliver { [weak self] in self?.onTurnStarted?(sender) }
@@ -72,6 +76,7 @@ public final class Playback {
 
     /// Forgets any Turn and the Talker: off the Channel.
     public func reset() {
+        heardFrames.reset()
         withLock {
             playout.reset()
             stepUsed = Self.stepSamples
@@ -79,10 +84,13 @@ public final class Playback {
         setTalker(nil)
     }
 
-    /// A heard Frame, as `ChannelSession.onFrame` gives it. Only a Frame the playout keeps
-    /// shows its Talker.
+    /// A heard Frame, as `ChannelSession.onFrame` gives it: codec 0, or codec 1 decoded here
+    /// with concealment for missing Frames. Only a Frame the playout keeps shows its Talker.
     public func heard(_ frame: Frame) {
-        if withLock({ playout.push(frame) }) { setTalker(frame.header.sender) }
+        let audio = heardFrames.decode(frame)
+        guard !audio.isEmpty else { return }
+        let kept = withLock { audio.reduce(false) { playout.push($1) || $0 } }
+        if kept { setTalker(frame.header.sender) }
     }
 
     /// A message from the service, as `ChannelSession.onMessage` gives it. `end` ends its

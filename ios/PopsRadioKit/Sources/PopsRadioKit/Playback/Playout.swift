@@ -25,8 +25,13 @@ public struct TurnReport: Equatable, Sendable {
     public var skipped: Int
     /// Steps the audio output asked for while playout was busy, given silence instead.
     public var underruns: Int
+    /// The codec of the Turn's first Frame.
+    public var codec: Codec
+    /// Of `frames`, those that were codec 1 concealment for a missing Frame.
+    public var concealed: Int
 
-    public init(sender: UInt16, spurt: UInt16, frames: Int, gaps: Int, stalls: Int, skipped: Int, underruns: Int = 0) {
+    public init(sender: UInt16, spurt: UInt16, frames: Int, gaps: Int, stalls: Int, skipped: Int, underruns: Int = 0,
+                codec: Codec = .pcm16, concealed: Int = 0) {
         self.sender = sender
         self.spurt = spurt
         self.frames = frames
@@ -34,11 +39,15 @@ public struct TurnReport: Equatable, Sendable {
         self.stalls = stalls
         self.skipped = skipped
         self.underruns = underruns
+        self.codec = codec
+        self.concealed = concealed
     }
 
-    /// The R1's line (PlaybackSink.kt), so logs from either Radio read the same.
+    /// The R1's line (PlaybackSink.kt), so logs from either Radio read the same, with how
+    /// many Frames concealment filled for a codec 1 Turn.
     public var logLine: String {
-        "Turn played: \(frames) Frames, \(gaps) gaps, \(stalls) stalls, \(skipped) skipped, \(underruns) underruns"
+        let line = "Turn played: \(frames) Frames, \(gaps) gaps, \(stalls) stalls, \(skipped) skipped, \(underruns) underruns"
+        return codec == .pcm16 ? line : line + ", codec \(codec.rawValue), \(concealed) concealed"
     }
 }
 
@@ -57,7 +66,7 @@ public struct TurnReport: Equatable, Sendable {
 /// - A new `sender` or `spurt` is a new Turn. It plays once the one before has drained.
 /// - After `end`, the Turn plays out what's left and finishes.
 /// - A Frame whose `seq` has gone by, a duplicate, a Frame of a Turn that has finished,
-///   and any codec but 0 are dropped.
+///   and anything but 640 bytes of PCM are dropped. `HeardFrames` makes codec 1 into PCM.
 public final class Playout {
     /// 80 ms of 20 ms steps before a Turn starts.
     public static let startSteps = 4
@@ -74,19 +83,19 @@ public final class Playout {
     private final class Turn {
         let sender: UInt16, spurt: UInt16
         let firstStep: Int
-        var frames: [Int: Data] = [:] // seq -> audio
+        var frames: [Int: HeardAudio] = [:] // seq -> audio
         var newest = -1               // the highest seq held
         var next: Int                 // the seq to play next
         var started = false, ended = false
         var stallDebt = 0             // steps of delay stalls have added
         var report: TurnReport
 
-        init(sender: UInt16, spurt: UInt16, seq: Int, at step: Int) {
+        init(sender: UInt16, spurt: UInt16, seq: Int, codec: Codec, at step: Int) {
             self.sender = sender
             self.spurt = spurt
             self.firstStep = step
             self.next = seq // Frames before the first one heard can't arrive later
-            report = TurnReport(sender: sender, spurt: spurt, frames: 0, gaps: 0, stalls: 0, skipped: 0)
+            report = TurnReport(sender: sender, spurt: spurt, frames: 0, gaps: 0, stalls: 0, skipped: 0, codec: codec)
         }
     }
 
@@ -105,11 +114,18 @@ public final class Playout {
     /// True while a Turn is playing or waiting to play.
     public var busy: Bool { !turns.isEmpty }
 
-    /// Takes one heard Frame, in the order it arrived. False if it was dropped.
+    /// Takes one heard codec 0 Frame, in the order it arrived. False if it was dropped.
     @discardableResult
     public func push(_ frame: Frame) -> Bool {
-        let h = frame.header
-        guard h.codec == .pcm16, frame.payload.count == FrameHeader.pcm16PayloadBytes else { return false }
+        guard frame.header.codec == .pcm16 else { return false }
+        return push(HeardAudio(header: frame.header, pcm: frame.payload, concealed: false))
+    }
+
+    /// Takes 20 ms of heard audio, in the order it arrived. False if it was dropped.
+    @discardableResult
+    public func push(_ audio: HeardAudio) -> Bool {
+        let h = audio.header
+        guard audio.pcm.count == FrameHeader.pcm16PayloadBytes else { return false }
         let seq = Int(h.seq)
         let turn: Turn
         if let last = turns.last, last.sender == h.sender, last.spurt == h.spurt {
@@ -120,14 +136,14 @@ public final class Playout {
                 return false
             }
             turns.last?.ended = true // a new Turn means the last one is over, `end` or not
-            turn = Turn(sender: h.sender, spurt: h.spurt, seq: seq, at: steps)
+            turn = Turn(sender: h.sender, spurt: h.spurt, seq: seq, codec: h.codec, at: steps)
             turns.append(turn)
         }
         guard seq >= turn.next, turn.frames[seq] == nil, turn.frames.count < Self.maxFrames else {
             totals.dropped += 1
             return false
         }
-        turn.frames[seq] = frame.payload
+        turn.frames[seq] = audio
         turn.newest = max(turn.newest, seq)
         return true
     }
@@ -157,8 +173,9 @@ public final class Playout {
             if let audio = turn.frames.removeValue(forKey: turn.next) {
                 turn.next += 1
                 turn.report.frames += 1
+                if audio.concealed { turn.report.concealed += 1 }
                 totals.played += 1
-                return .frame(audio)
+                return .frame(audio.pcm)
             }
             if !turn.frames.isEmpty {
                 turn.next += 1
