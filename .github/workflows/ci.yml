@@ -1,7 +1,8 @@
 # CI for Pop's Radio (issue #39): on every pull request, whatever its base,
 # and on every push to main.
 #   service: typecheck, then the protocol v0.1 smoke checks against `wrangler dev`
-#   android: both flavours of the Android app (r1 and phone, #428): unit tests and debug builds
+#   android: both flavours of the Android app (r1 and phone, #428): unit tests and debug builds,
+#     and the phone's signed release build, with a throwaway key (#431)
 #   android-emulator: the phone flavour on an emulator, paired against `wrangler dev`, hearing
 #     and sending Turns, with screenshots (#429), and with the screen off (#430)
 #   core: the shared C core's host tests, under the sanitizers (#461)
@@ -91,9 +92,9 @@ jobs:
 
       # talk.html's tests (#137) use the same local service, and read the token from service/.dev.vars.
       # The Portal on a phone (#420) drives the runner's Google Chrome, headless, over the DevTools protocol.
-      - name: Web tests (talk.html, the Portal and the beta page)
+      - name: Web tests (talk.html, the Portal, the beta page and the Android install page)
         working-directory: .
-        run: node --test talk/*.test.mjs portal/*.test.mjs beta/*.test.mjs
+        run: node --test talk/*.test.mjs portal/*.test.mjs beta/*.test.mjs android-page/*.test.mjs
 
       # talk.html with its Account closed (#449, #450): a Steward suspends the first Account
       # through the local Steward API, and talk.html, by name and paired by reference, shows
@@ -145,6 +146,22 @@ jobs:
       # A change to src/main is checked on both flavours (#427).
       - name: Unit tests and debug builds, both flavours
         run: ./gradlew testR1DebugUnitTest testPhoneDebugUnitTest assembleR1Debug assemblePhoneDebug --no-daemon
+
+      # The phone release's steps (#431), as android-phone-release.yml runs them, with a
+      # throwaway key made here, which never leaves this step. It also checks the release APK
+      # doesn't carry the dummy test token written above.
+      - name: Phone release, signed with a throwaway key
+        working-directory: .
+        run: |
+          key="$RUNNER_TEMP/throwaway.jks"
+          pass=$(openssl rand -hex 24)
+          echo "::add-mask::$pass"
+          keytool -genkeypair -keystore "$key" -storetype PKCS12 -alias throwaway -keyalg RSA -keysize 2048 \
+            -validity 1 -dname "CN=Throwaway CI key" -storepass "$pass" -keypass "$pass" -noprompt
+          ANDROID_KEYSTORE_B64=$(base64 -w0 "$key") ANDROID_KEYSTORE_PASSWORD="$pass" ANDROID_KEY_ALIAS=throwaway \
+            ANDROID_KEY_PASSWORD="$pass" VERSION_CODE=${{ github.run_number }} OUT=build/release \
+            bash android/ci/phone-release.sh
+          rm -f "$key"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -211,9 +228,11 @@ jobs:
       # talk button by touch, reaches the scripted Member Nana. With the screen off (#430), its
       # foreground service keeps it on: a scripted Member's Turn is heard and played (the log
       # counts the Frames), and a headset button's press-to-talk reaches Nana. A swipe changes
-      # Channel, and Leave stops the service.
+      # Channel. A Steward suspends the Account (#465): CLOSED with its line, the service let go
+      # and its notification saying CLOSED; restored, it's back on its Channel. Leave stops the
+      # service.
       # Screenshots of pairing, READY, LISTENING, TALKING, the Transcripts, the notification,
-      # large text and the Channel list.
+      # large text, CLOSED and its notification, and the Channel list.
       - name: The phone app on a Channel
         uses: reactivecircus/android-emulator-runner@v2
         env:

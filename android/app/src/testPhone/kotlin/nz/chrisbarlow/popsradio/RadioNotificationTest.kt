@@ -1,6 +1,8 @@
 package nz.chrisbarlow.popsradio
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** What the ongoing notification says, while the phone is on a Channel with the screen off (#430). */
@@ -45,7 +47,15 @@ class RadioNotificationTest {
         assertEquals("Talk", of(RadioState.CONNECTING).talk)
     }
 
-    @Test fun aClosedAccount() = assertEquals("The Account is closed", of(RadioState.CLOSED).text)
+    /** Closed (#465): it says CLOSED and the line, and is left behind as the service lets go, with nothing to press. */
+    @Test fun aClosedAccount() {
+        val n = of(RadioState.CLOSED)
+        assertEquals("#kitchen", n.title)
+        assertEquals("CLOSED. This Account isn't open just now. Ask its Owner.", n.text)
+        assertTrue(n.closed)
+    }
+
+    @Test fun onTheChannelItIsntClosed() = assertFalse(of(RadioState.READY).closed)
 
     @Test fun anUnnamedTalker() = assertEquals("Someone is talking", of(RadioState.LISTENING, talker = null).text)
 
