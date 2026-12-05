@@ -33,6 +33,9 @@ struct RadioView: View {
     @ObservedObject var radio: RadioModel
     @State private var showingSettings = false
     @State private var showingChannels = false
+    /// The state word's size: 44 points at the usual text size, and bigger with Dynamic Type,
+    /// so it stays the biggest thing on the screen.
+    @ScaledMetric(relativeTo: .largeTitle) private var wordSize: CGFloat = 44
 
     /// A paired iPhone: its Channels come from its list, not the settings.
     private var paired: Bool { radio.route == .channels }
@@ -45,13 +48,13 @@ struct RadioView: View {
                     if paired && !radio.channels.isEmpty {
                         Button { if radio.talk == nil { showingChannels = true } } label: {
                             HStack(spacing: 6) {
-                                Text(title).font(.title2.bold())
+                                Text(title).font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.6)
                                 Image(systemName: "chevron.down").font(.headline)
                             }
                         }
                         .accessibilityLabel("Channel \(radio.channel). Show all Channels")
                     } else {
-                        Text(title).font(.title2.bold())
+                        Text(title).font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.6)
                     }
                     Spacer()
                     if canTalk {
@@ -81,6 +84,8 @@ struct RadioView: View {
                 }
             }
             .foregroundStyle(textColour)
+            // The largest accessibility sizes would push the talk button off the screen.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             .padding()
         }
         .sheet(isPresented: $showingSettings) {
@@ -104,13 +109,14 @@ struct RadioView: View {
             // The state word stays big whatever the text size, and on one line: NOT CONNECTED
             // shrinks to fit a narrow iPhone, as it does on the R1. The names follow Dynamic Type.
             Text(radio.state.look.word)
-                .font(.system(size: 44, weight: .heavy))
+                .font(.system(size: wordSize, weight: .heavy))
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
+                .layoutPriority(1)
                 .multilineTextAlignment(.center)
                 .accessibilityIdentifier("state")
             if let talker = radio.state.talkerLine {
-                Text(talker).font(.title2.bold()).multilineTextAlignment(.center)
+                Text(talker).font(.title2.bold()).lineLimit(2).minimumScaleFactor(0.6).multilineTextAlignment(.center)
             }
             if let detail {
                 Text(detail).font(.body).multilineTextAlignment(.center)
