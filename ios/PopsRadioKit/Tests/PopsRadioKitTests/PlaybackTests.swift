@@ -124,6 +124,22 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(Codec1Tests.pitch(tone.map { Int16($0 * 32767) }[...]), 440, accuracy: 10, "the tone, decoded")
     }
 
+    func testAReusedSenderIdsNewTurnPlaysAfterTalking() throws {
+        // A Member leaves and another joins with the same id: its first Turn is spurt 0 again.
+        var reports: [TurnReport] = []
+        playback.onTurnFinished = { reports.append($0) }
+        try playback.start()
+        playback.heard(frame(sender: 3, seq: 0, sample: 1))
+        playback.heard(.end(who: 3, reason: .end))
+        _ = output.pull(steps: 6)
+        playback.heard(.talking(who: 3))
+        playback.heard(frame(sender: 3, seq: 0, sample: 2))
+        XCTAssertEqual(playback.talker, 3)
+        playback.heard(.end(who: 3, reason: .end))
+        _ = output.pull(steps: 6)
+        XCTAssertEqual(reports.map(\.frames), [1, 1])
+    }
+
     func testACodec0TurnsLineIsTheR1s() {
         XCTAssertEqual(TurnReport(sender: 1, spurt: 0, frames: 150, gaps: 0, stalls: 0, skipped: 0).logLine,
                        "Turn played: 150 Frames, 0 gaps, 0 stalls, 0 skipped, 0 underruns")

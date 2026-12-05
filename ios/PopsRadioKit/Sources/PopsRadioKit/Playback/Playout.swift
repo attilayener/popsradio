@@ -153,6 +153,13 @@ public final class Playout {
         turns.last { $0.sender == sender }?.ended = true
     }
 
+    /// `talking` for `sender`: a new Turn of theirs is starting. Sender ids are reused once a
+    /// Member leaves, and a new connection's first Turn is spurt 0 again, so a finished Turn
+    /// with the same `sender` and `spurt` is no reason to drop this one's Frames.
+    public func talking(sender: UInt16) {
+        if lastFinished?.sender == sender { lastFinished = nil }
+    }
+
     /// Forgets every Turn, with no report for them: off the Channel, or the app leaving.
     public func reset() {
         turns.removeAll()

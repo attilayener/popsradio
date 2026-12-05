@@ -66,6 +66,12 @@ public final class HeardFrames {
         }
     }
 
+    /// `talking` for `sender`: their new Turn is a new Opus stream, even if a reused sender id
+    /// and spurt 0 make it look like the last one.
+    public func talking(sender: UInt16) {
+        if turn?.sender == sender { reset() }
+    }
+
     /// Forgets the Turn and its decoder: off the Channel.
     public func reset() {
         decoder = nil

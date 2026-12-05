@@ -100,6 +100,9 @@ public final class Playback {
         switch message {
         case .joined:
             reset()
+        case .talking(let who):
+            heardFrames.talking(sender: who)
+            withLock { playout.talking(sender: who) }
         case .end(let who, _):
             withLock { playout.end(sender: who) }
             if talker == who { setTalker(nil) }
