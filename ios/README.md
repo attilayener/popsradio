@@ -73,9 +73,17 @@ An iPhone that isn't set up for the hack day path shows its pairing screen (#307
 
 `LivePairingTests` pair a new key against a local `wrangler dev`, claiming its code through the local-only `/admin/radios`, with the same three variables as `LiveChannelTests`. CI's macOS job runs them, then launches the app with only `POPSRADIO_SERVICE`, screenshots the pairing screen, adds the Radio through the admin API with the code the debug build writes to stderr (`PAIRING waiting K7P2XM`), and screenshots it paired.
 
+### The Channel list
+
+A paired iPhone talks on the Channels an Admin gave it, in the Portal's order (#308, RFC 0004). `ChannelsController` in PopsRadioKit fetches the list with a signed `GET /radio/channels` and the last `ETag` in `If-None-Match`: on start, once paired, after a `channels` message, after a join refused with 404, after its Channel is archived or deleted under it, and hourly. It joins by reference (`/ref/<ref>/ws`, signed afresh for each try, with no `name`) the Channel it was last on while that is still listed, else the first. A rename is shown and a new order changes the picker without touching the connection; a Channel gone from the list is left for the first. An empty list, `Not paired` or `Removed` (from the list or the join) shows the pairing screen again, after `Removed` with a new key. A 429 waits for its `Retry-After`.
+
+On the screen, swipe left or right across the state area for the next Channel or the one before, and tap the Channel's name for the whole list (#294); not while the button is held. Dots under the name show where it is in the list.
+
+`LiveChannelListTests` pair a new key with two new Channels against a local `wrangler dev` and follow a reorder, a rename and an archive, printing `LIVE-CHANNELS` lines. CI's macOS job runs them, then adds the app itself with two Channels, follows the same changes through the debug build's `CHANNELS` lines, and screenshots the first Channel, the renamed one, the whole list (`POPSRADIO_SHOW_CHANNELS=1` opens it) and the second Channel after the first is archived.
+
 ### Settings and the token
 
-The pairing screen's settings hold the hack day path: your name, the Channel name and the shared test token. With all three, the app joins that Channel by name instead. The token is typed once and kept in the Keychain; it is never built into the app or committed. A debug build also takes a local Channel service, such as `http://127.0.0.1:8787`; anything but this machine or the live service is ignored, since the token goes wherever it points.
+The settings hold the hack day path: your name, the Channel name and the shared test token. With all three, the app joins that Channel by name instead of its Channel list (TEMPORARY(hack day), until #289). The token is typed once and kept in the Keychain; it is never built into the app or committed. A debug build also takes a local Channel service, such as `http://127.0.0.1:8787`; anything but this machine or the live service is ignored, since the token goes wherever it points.
 
 A debug build also reads `POPSRADIO_NAME`, `POPSRADIO_CHANNEL`, `POPSRADIO_TOKEN` and `POPSRADIO_SERVICE` from its environment for that run, without saving them. CI passes them with `SIMCTL_CHILD_` to take the READY screenshot, with [`ci/second-member.mjs`](ci/second-member.mjs) as the second Member.
 

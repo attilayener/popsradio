@@ -46,6 +46,15 @@ enum SettingsStore {
         return s
     }
 
+    /// The reference of the Channel a paired iPhone was last on, joined first while it's listed (#308).
+    static func lastChannel() -> String? {
+        defaults.string(forKey: "channelRef")
+    }
+
+    static func saveLastChannel(_ ref: String) {
+        defaults.set(ref, forKey: "channelRef")
+    }
+
     static func save(_ s: RadioSettings) {
         defaults.set(s.name, forKey: "name")
         defaults.set(s.channel, forKey: "channel")

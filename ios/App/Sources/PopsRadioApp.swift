@@ -4,16 +4,16 @@ import PopsRadioKit
 @main
 struct PopsRadioApp: App {
     @StateObject private var radio = RadioModel()
-    @StateObject private var pairing = PairingModel(service: ChannelAddress.service(override: SettingsStore.load().service))
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
-            // An iPhone set up for the hack day path joins by name; any other shows its pairing screen (#307).
-            if radio.settings.isComplete {
-                RadioView(radio: radio)
+            // A paired iPhone is on its Channels (#308); one with none shows its pairing screen
+            // (#307). TEMPORARY(hack day): one set up with a name, a Channel and the token joins by name.
+            if radio.route == .pairing {
+                PairingView(pairing: radio.pairing, radio: radio)
             } else {
-                PairingView(pairing: pairing, radio: radio)
+                RadioView(radio: radio)
             }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
@@ -27,19 +27,34 @@ struct PopsRadioApp: App {
 }
 
 /// The one screen: the Channel's name, its state, and who is on it (docs/client-behaviour.md).
+/// A paired iPhone moves through its Channels by swiping across the state area, and taps the
+/// Channel's name for the whole list (#294, #308).
 struct RadioView: View {
     @ObservedObject var radio: RadioModel
     @State private var showingSettings = false
+    @State private var showingChannels = false
+
+    /// A paired iPhone: its Channels come from its list, not the settings.
+    private var paired: Bool { radio.route == .channels }
 
     var body: some View {
         ZStack {
             background.ignoresSafeArea()
             VStack(spacing: 24) {
                 HStack {
-                    Text(radio.channel.isEmpty ? Radio.name : "#\(radio.channel)")
-                        .font(.title2.bold())
+                    if paired && !radio.channels.isEmpty {
+                        Button { if radio.talk == nil { showingChannels = true } } label: {
+                            HStack(spacing: 6) {
+                                Text(title).font(.title2.bold())
+                                Image(systemName: "chevron.down").font(.headline)
+                            }
+                        }
+                        .accessibilityLabel("Channel \(radio.channel). Show all Channels")
+                    } else {
+                        Text(title).font(.title2.bold())
+                    }
                     Spacer()
-                    if radio.settings.isComplete {
+                    if canTalk {
                         PrivateChip(on: radio.isPrivate, text: radio.privateChip) { radio.togglePrivate() }
                     }
                     Button { showingSettings = true } label: {
@@ -53,30 +68,15 @@ struct RadioView: View {
                         .multilineTextAlignment(.center)
                         .accessibilityIdentifier("private-line")
                 }
-                Spacer()
-                Text(headline)
-                    .font(.system(size: 44, weight: .heavy))
-                    .multilineTextAlignment(.center)
-                if let talker = radio.listeningTo {
-                    Text("\(talker) is talking").font(.title2.bold()).multilineTextAlignment(.center)
+                if paired && radio.channels.count > 1 {
+                    ChannelDots(channels: radio.channels, current: radio.current)
                 }
-                if let detail {
-                    Text(detail).font(.body).multilineTextAlignment(.center)
-                }
-                if radio.screen == .ready {
-                    VStack(spacing: 8) {
-                        Text("\(radio.members.count) on").font(.headline)
-                        ForEach(radio.members, id: \.id) { member in
-                            Text(member.name).font(.title3)
-                        }
-                    }
-                }
-                Spacer()
-                if radio.settings.isComplete && (!radio.transcripts.isEmpty || radio.pausedLine != nil) {
+                stateArea
+                if canTalk && (!radio.transcripts.isEmpty || radio.pausedLine != nil) {
                     TranscriptsView(radio: radio)
                         .frame(maxHeight: 260)
                 }
-                if radio.settings.isComplete {
+                if canTalk {
                     TalkButton(press: { radio.press() }, release: { radio.release() })
                 }
             }
@@ -86,9 +86,59 @@ struct RadioView: View {
         .sheet(isPresented: $showingSettings) {
             SettingsView(settings: radio.settings) { radio.update($0) }
         }
-        .onAppear {
-            if !radio.settings.isComplete { showingSettings = true }
+        .sheet(isPresented: $showingChannels) {
+            ChannelListView(channels: radio.channels, current: radio.current?.ref) { radio.choose($0) }
         }
+        .onChange(of: radio.channels.count, initial: true) { _, count in
+            if radio.openListOnce && count > 1 {
+                radio.openListOnce = false
+                showingChannels = true
+            }
+        }
+    }
+
+    /// The state, the Talker and who's on: swiped left for the next Channel, right for the one before.
+    private var stateArea: some View {
+        VStack(spacing: 24) {
+            Spacer()
+            Text(headline)
+                .font(.system(size: 44, weight: .heavy))
+                .multilineTextAlignment(.center)
+            if let talker = radio.listeningTo {
+                Text("\(talker) is talking").font(.title2.bold()).multilineTextAlignment(.center)
+            }
+            if let detail {
+                Text(detail).font(.body).multilineTextAlignment(.center)
+            }
+            if radio.screen == .ready {
+                VStack(spacing: 8) {
+                    Text("\(radio.members.count) on").font(.headline)
+                    ForEach(radio.members, id: \.id) { member in
+                        Text(member.name).font(.title3)
+                    }
+                }
+            }
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 30)
+                .onEnded { drag in
+                    guard paired, abs(drag.translation.width) > max(60, abs(drag.translation.height)) else { return }
+                    radio.swipe(by: drag.translation.width < 0 ? 1 : -1)
+                }
+        )
+        .accessibilityAction(named: "Next Channel") { radio.swipe(by: 1) }
+        .accessibilityAction(named: "Channel before") { radio.swipe(by: -1) }
+    }
+
+    private var title: String {
+        radio.channel.isEmpty ? Radio.name : "#\(radio.channel)"
+    }
+
+    private var canTalk: Bool {
+        paired ? radio.current != nil : radio.settings.isComplete
     }
 
     private var background: Color {
@@ -114,7 +164,6 @@ struct RadioView: View {
     }
 
     private var headline: String {
-        if !radio.settings.isComplete { return "SET UP" }
         switch radio.talk {
         case .waiting: return "…"
         case .talking: return "TALKING"
@@ -131,8 +180,11 @@ struct RadioView: View {
     }
 
     private var detail: String? {
-        if !radio.settings.isComplete { return "Open Settings to choose a name, a Channel and the token." }
         if radio.talk != nil { return nil }
+        if paired {
+            // The list's own trouble matters only while there's no Channel to be on.
+            return radio.current == nil ? radio.listProblem : nil
+        }
         switch radio.screen {
         case .closed(.wrongToken): return "The token isn't right. Check it in Settings."
         case .closed(.noSuchChannel): return "The service turned down #\(radio.channel). Check the Channel name in Settings."
@@ -170,6 +222,55 @@ struct PrivateChip: View {
     }
 }
 
+/// One dot for each of a paired iPhone's Channels, in the Portal's order, the one it's on filled.
+struct ChannelDots: View {
+    let channels: [ListedChannel]
+    let current: ListedChannel?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(channels, id: \.ref) { c in
+                Circle()
+                    .frame(width: 8, height: 8)
+                    .opacity(c.ref == current?.ref ? 1 : 0.35)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// A paired iPhone's whole Channel list, in the Portal's order: tap one to go to it.
+struct ChannelListView: View {
+    let channels: [ListedChannel]
+    let current: String?
+    var choose: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List(channels, id: \.ref) { c in
+                Button {
+                    choose(c.ref)
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text("#\(c.name)").foregroundStyle(.primary)
+                        Spacer()
+                        if c.ref == current { Image(systemName: "checkmark") }
+                    }
+                }
+                .accessibilityAddTraits(c.ref == current ? .isSelected : [])
+            }
+            .navigationTitle("Channels")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
 /// The settings sheet: the Member name, the Channel name and the token.
 struct SettingsView: View {
     @State var settings: RadioSettings
@@ -187,10 +288,15 @@ struct SettingsView: View {
                 } footer: {
                     Text("Everyone on the Channel sees and hears it.")
                 }
-                Section("Channel") {
+                Section {
                     TextField("kitchen", text: $settings.channel)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                } header: {
+                    Text("Channel")
+                } footer: {
+                    // TEMPORARY(hack day): joining by name goes with #289.
+                    Text("For the hack day: with a name, a Channel and the token, this iPhone joins that Channel by name instead of the Channels an Admin gave it.")
                 }
                 Section {
                     SecureField("Token", text: $settings.token)

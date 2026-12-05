@@ -93,11 +93,16 @@ jobs:
           echo "POPSRADIO_LIVE_BASE=http://127.0.0.1:8787" >> "$GITHUB_ENV"
           echo "POPSRADIO_LIVE_CHANNEL=ios-299" >> "$GITHUB_ENV"
           echo "POPSRADIO_LIVE_TRANSCRIPT=Dinner's at six" >> "$GITHUB_ENV"
+          # A second Channel, for the paired app's Channel list (#308).
+          status=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+            --data '{"name":"ios-308"}' "http://127.0.0.1:8787/admin/channels?token=$token")
+          if [ "$status" != "201" ]; then echo "couldn't make the second Channel: HTTP $status"; cat wrangler-dev.log; exit 1; fi
 
       # With the POPSRADIO_LIVE_ variables set, LiveChannelTests join the local service for real,
-      # LivePairingTests pair a new key through it, claimed through the admin API (#307), and
-      # LiveTranscriptsTests send a Turn's WAV and get FAKE_TRANSCRIPT's words back (#304).
-      - name: PopsRadioKit on macOS, with the join and pairing checks
+      # LivePairingTests pair a new key through it, claimed through the admin API (#307),
+      # LiveTranscriptsTests send a Turn's WAV and get FAKE_TRANSCRIPT's words back (#304), and
+      # LiveChannelListTests pair one with two new Channels and follow its list (#308).
+      - name: PopsRadioKit on macOS, with the join, pairing, Transcripts and Channel list checks
         working-directory: ios/PopsRadioKit
         shell: bash # -eo pipefail, so a failing swift test fails the step through tee
         run: |
@@ -108,6 +113,8 @@ jobs:
           if ! grep -q "LivePairingTests.*passed" ../swift-test-macos.log; then echo "The pairing check didn't pass"; exit 1; fi
           grep -E "LIVE-TRANSCRIPT|LiveTranscriptsTests.*(passed|failed|skipped)" ../swift-test-macos.log
           if ! grep -q "LiveTranscriptsTests.*passed" ../swift-test-macos.log; then echo "The Transcripts check didn't pass"; exit 1; fi
+          grep -E "LIVE-CHANNELS|LiveChannelListTests.*(passed|failed|skipped)" ../swift-test-macos.log
+          if ! grep -q "LiveChannelListTests.*passed" ../swift-test-macos.log; then echo "The Channel list check didn't pass"; exit 1; fi
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -339,11 +346,15 @@ jobs:
           echo "The app shows Pairing code $code"
           sleep 2 # the QR code drawn
           xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-pairing.png
-          ref=$(curl -s "$POPSRADIO_LIVE_BASE/admin/channels?token=$POPSRADIO_LIVE_TOKEN" \
-            | jq -r --arg n "$POPSRADIO_LIVE_CHANNEL" '.list[] | select(.name == $n) | .ref')
-          if [ -z "$ref" ]; then echo "No Channel #$POPSRADIO_LIVE_CHANNEL to add the Radio to"; exit 1; fi
+          refs=$(curl -s "$POPSRADIO_LIVE_BASE/admin/channels?token=$POPSRADIO_LIVE_TOKEN" | jq -c '.list')
+          ref=$(echo "$refs" | jq -r --arg n "$POPSRADIO_LIVE_CHANNEL" '.[] | select(.name == $n) | .ref')
+          ref2=$(echo "$refs" | jq -r '.[] | select(.name == "ios-308") | .ref')
+          if [ -z "$ref" ] || [ -z "$ref2" ]; then echo "No Channels #$POPSRADIO_LIVE_CHANNEL and #ios-308 to add the Radio to"; exit 1; fi
+          echo "REF_FIRST=$ref" >> "$GITHUB_ENV"
+          echo "REF_SECOND=$ref2" >> "$GITHUB_ENV"
+          # Added with two Channels (#308), #ios-299 first, as the Account orders them.
           status=$(curl -s -o build/claim.json -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
-            --data "{\"code\":\"$code\",\"name\":\"Pop's iPhone\",\"channels\":[\"$ref\"]}" \
+            --data "{\"code\":\"$code\",\"name\":\"Pop's iPhone\",\"channels\":[\"$ref\",\"$ref2\"]}" \
             "$POPSRADIO_LIVE_BASE/admin/radios?token=$POPSRADIO_LIVE_TOKEN")
           echo "POST /admin/radios with code $code: HTTP $status"; cat build/claim.json; echo
           if [ "$status" != "201" ]; then exit 1; fi
@@ -351,10 +362,62 @@ jobs:
             grep -q "^PAIRING paired Pop's iPhone$" build/app-pairing.log && break
             sleep 1
           done
-          cat build/app-pairing.log
           grep -q "^PAIRING paired Pop's iPhone$" build/app-pairing.log
+          # Then it fetches its list and joins its first Channel by reference (#308).
+          for i in $(seq 1 20); do
+            grep -q "^PopsRadio: CHANNELS joined #ios-299 ($ref)" build/app-pairing.log && break
+            sleep 1
+          done
+          cat build/app-pairing.log
+          grep -q "^PopsRadio: CHANNELS joined #ios-299 ($ref) of #ios-299, #ios-308$" build/app-pairing.log
           sleep 1
           xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-paired.png
+
+      # A paired iPhone follows its Channel list (#308): an Admin reorders and renames its
+      # Channels, then archives the one it's on, through the admin API. Each change reaches
+      # the app as `channels` on its connection; the debug build logs what it did.
+      - name: Follow the Channel list, with screenshots of two Channels and the list
+        run: |
+          admin() { curl -s -o build/admin.json -w '%{http_code}' -X "$1" -H 'Content-Type: application/json' \
+            --data "$3" "$POPSRADIO_LIVE_BASE/admin$2?token=$POPSRADIO_LIVE_TOKEN"; }
+          # Waits up to 20 s for a line in the app's log.
+          seen() { for i in $(seq 1 40); do grep -qF "$2" "$1" && return 0; sleep 0.5; done; echo "Not seen: $2"; cat "$1"; return 1; }
+
+          # A new order: the picker changes, and the app stays on its Channel.
+          order=$(curl -s "$POPSRADIO_LIVE_BASE/admin/channels?token=$POPSRADIO_LIVE_TOKEN" \
+            | jq -c --arg a "$REF_FIRST" --arg b "$REF_SECOND" '[.list[].ref | select(. != $b)] as $r
+                | {refs: ($r | (index($a)) as $i | .[:$i] + [$b] + .[$i:])}')
+          echo "PUT /admin/channels/order: HTTP $(admin PUT /channels/order "$order")"
+          seen build/app-pairing.log "PopsRadio: CHANNELS list #ios-308, #ios-299; on #ios-299"
+
+          # A rename: the new name, on the same connection.
+          echo "PATCH rename to kitchen: HTTP $(admin PATCH "/channels/$REF_FIRST" '{"name":"kitchen"}')"
+          seen build/app-pairing.log "PopsRadio: CHANNELS list #ios-308, #kitchen; on #kitchen"
+          sleep 1
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-renamed.png
+          if grep -c "CHANNELS joined" build/app-pairing.log | grep -qv '^1$'; then echo "It joined again"; exit 1; fi
+
+          # The whole list, from a fresh start: it joins #kitchen, the Channel it was last on,
+          # though #ios-308 is now first.
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE SIMCTL_CHILD_POPSRADIO_SHOW_CHANNELS=1 \
+            xcrun simctl launch --stderr="$PWD/build/app-channels.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          seen build/app-channels.log "PopsRadio: CHANNELS joined #kitchen ($REF_FIRST) of #ios-308, #kitchen"
+          sleep 2
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-channel-list.png
+
+          # Archived under it: off it, and onto the first Channel left.
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+            xcrun simctl launch --stderr="$PWD/build/app-archive.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          seen build/app-archive.log "PopsRadio: CHANNELS joined #kitchen"
+          echo "PATCH archive #kitchen: HTTP $(admin PATCH "/channels/$REF_FIRST" '{"archived":true}')"
+          seen build/app-archive.log "PopsRadio: CHANNELS joined #ios-308 ($REF_SECOND) of #ios-308"
+          sleep 1
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-channel-2.png
+          echo "--- after the pairing"; grep "CHANNELS" build/app-pairing.log
+          echo "--- a fresh start"; grep "CHANNELS" build/app-channels.log
+          echo "--- the archive"; grep "CHANNELS" build/app-archive.log
 
       - name: wrangler dev log
         if: always()
@@ -373,6 +436,11 @@ jobs:
             ios/build/pops-radio-pairing.png
             ios/build/pops-radio-paired.png
             ios/build/app-pairing.log
+            ios/build/pops-radio-renamed.png
+            ios/build/pops-radio-channel-list.png
+            ios/build/pops-radio-channel-2.png
+            ios/build/app-channels.log
+            ios/build/app-archive.log
             ios/build/xcodebuild-test.log
             ios/build/second-member.log
             ios/build/pops-radio-talking.png
