@@ -1,10 +1,12 @@
 // The Portal on a phone (#420): nothing is wider than the screen, so the page never
 // scrolls sideways, at 320, 375 and 430 px, on every tab, the region form, a Radio's
-// Channels editor and the Start page.
+// Channels editor, the Start page, and My Channels for a Person with no role.
 //   node --test portal/phone.test.mjs
 // It serves the repo with a fake /portal/api of test data (no service needed) and drives
 // headless Chrome over the DevTools protocol, so it needs Chrome or Chromium: $CHROME, or
 // one on the PATH. Without one it skips, except in CI, where it fails.
+// The fake API copies the service's answers' shapes by hand (service/README.md): enough
+// to draw the page, not a check of the API.
 // PORTAL_SHOTS=<folder> also saves full-page screenshots at 375 px there.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -61,7 +63,9 @@ function api(method, path) {
     "/portal/api/accounts": { who: ME, steward: true, list: [
       { account: "acct-1", name: "The Featherstonehaugh-Wilberforces", role: "owner" },
       { account: "acct-2", name: "Grandma's place", role: "admin" },
+      { account: "acct-3", name: "The neighbours down the long gravel road", role: "none" },
     ] },
+    "/portal/api/me": { who: ME, role: "none", channels: live, radios: RADIOS },
     "/portal/api/channels": { list: CHANNELS },
     "/portal/api/radios": { list: RADIOS },
     "/portal/api/people": { list: PEOPLE },
@@ -84,9 +88,9 @@ function serve() {
       res.writeHead(status, { "Content-Type": "application/json" });
       return res.end(JSON.stringify(body));
     }
-    let path = normalize(decodeURIComponent(url.pathname));
-    if (path.endsWith("/")) path += "index.html";
     try {
+      let path = normalize(decodeURIComponent(url.pathname)); // the leading / keeps .. inside the repo
+      if (path.endsWith("/")) path += "index.html";
       const body = await readFile(join(ROOT, path));
       res.writeHead(200, { "Content-Type": TYPES[extname(path)] ?? "application/octet-stream" });
       res.end(body);
@@ -115,6 +119,22 @@ async function launch(bin) {
     "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
     "--no-default-browser-check", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "about:blank",
   ], { stdio: ["ignore", "ignore", "pipe"], detached: true }); // its own group, so closing ends its helpers too
+  const kill = async () => {
+    proc.stderr.destroy();
+    try {
+      process.kill(-proc.pid, "SIGKILL");
+    } catch {} // gone already
+    await rm(profile, { recursive: true, force: true, maxRetries: 5 });
+  };
+  try {
+    return await connect(proc, kill);
+  } catch (e) {
+    await kill();
+    throw e;
+  }
+}
+
+async function connect(proc, kill) {
   const wsUrl = await new Promise((resolve, reject) => {
     let err = "";
     const timer = setTimeout(() => reject(new Error(`Chrome didn't start:\n${err}`)), 30000);
@@ -129,22 +149,47 @@ async function launch(bin) {
   await new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = reject)));
   let id = 0;
   const pending = new Map();
+  // Chrome gone mid-run: every call waiting on it fails, rather than hang.
+  ws.onclose = () => {
+    for (const p of pending.values()) p.reject(new Error("Chrome closed the DevTools connection"));
+    pending.clear();
+  };
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
     const p = pending.get(m.id);
     if (!p) return;
     pending.delete(m.id);
+    clearTimeout(p.timer);
     m.error ? p.reject(new Error(m.error.message)) : p.resolve(m.result);
   };
+  // Every call answers within 30 s or fails, so a stuck page fails the test rather than hang it.
   const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
-    pending.set(++id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params, ...(sessionId && { sessionId }) }));
+    const n = ++id;
+    const timer = setTimeout(() => pending.delete(n) && reject(new Error(`Chrome didn't answer ${method} within 30 s`)), 30000);
+    pending.set(n, { resolve, reject, timer });
+    ws.send(JSON.stringify({ id: n, method, params, ...(sessionId && { sessionId }) }));
   });
   const { targetId } = await send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   const page = (method, params) => send(method, params, sessionId);
+  await page("Page.enable");
+  let loaded = null;
+  ws.addEventListener("message", (e) => {
+    const m = JSON.parse(e.data);
+    if (m.method === "Page.loadEventFired" && m.sessionId === sessionId) loaded?.();
+  });
   return {
     page,
+    /** Opens `url` and waits for its load event, so nothing is asked of the page it left. */
+    async open(url) {
+      let timer;
+      const done = new Promise((resolve, reject) => {
+        loaded = resolve;
+        timer = setTimeout(() => reject(new Error(`${url} didn't load`)), 15000);
+      });
+      await page("Page.navigate", { url });
+      await done.finally(() => clearTimeout(timer));
+    },
     /** The value of `expression` in the page, awaited. */
     async eval(expression) {
       const r = await page("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
@@ -153,21 +198,17 @@ async function launch(bin) {
     },
     async close() {
       ws.close();
-      proc.stderr.destroy();
-      try {
-        process.kill(-proc.pid, "SIGKILL");
-      } catch {} // gone already
-      await rm(profile, { recursive: true, force: true });
+      await kill();
     },
   };
 }
 
-/** Waits in the page until `condition` holds, then a moment for layout. */
+/** Waits in the page until `condition` holds. No animation frames: a headless page may not draw any, and measuring lays the page out anyway. */
 const until = (condition) => `new Promise((resolve, reject) => {
   const t0 = Date.now();
   (function check() {
-    if (${condition}) return requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
-    if (Date.now() - t0 > 15000) return reject(new Error("Timed out waiting for: " + ${JSON.stringify(condition)}));
+    if (${condition}) return resolve(true);
+    if (Date.now() - t0 > 15000) return reject(new Error("Timed out at " + innerWidth + " px on " + location.href + " waiting for: " + ${JSON.stringify(condition)} + ". The page says: " + (document.getElementById("status")?.textContent ?? "") + " " + JSON.stringify([...document.querySelectorAll("main > [id], #manage")].filter((e) => !e.hidden).map((e) => e.id))));
     setTimeout(check, 50);
   })();
 })`;
@@ -182,21 +223,21 @@ const measure = (w) => `(() => {
     if (!e.getClientRects().length) return false;
     return e.getBoundingClientRect().right > w + 0.5;
   }).map((e) => e.tagName.toLowerCase() + (e.id ? "#" + e.id : "") + (e.className && typeof e.className === "string" ? "." + e.className.trim().split(/\\s+/).join(".") : ""));
-  return { scrollWidth: document.documentElement.scrollWidth, innerWidth: w, out: out.slice(0, 8) };
+  return { scrollWidth: document.documentElement.scrollWidth, out: out.slice(0, 8) };
 })()`;
 
 const chrome = findChrome();
 if (!chrome && process.env.CI) throw new Error("No Chrome or Chromium for the Portal's phone check: set $CHROME");
 
-test("the Portal fits a phone's screen: nothing scrolls sideways", { skip: !chrome && "no Chrome or Chromium on this machine" }, async (t) => {
+test("the Portal fits a phone's screen: nothing scrolls sideways", { skip: !chrome && "no Chrome or Chromium on this machine", timeout: 120000 }, async (t) => {
   const server = await serve();
-  const base = `http://127.0.0.1:${server.address().port}`;
-  const browser = await launch(chrome);
-  t.after(async () => {
-    await browser.close();
+  t.after(() => {
     server.closeAllConnections();
     server.close();
   });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const browser = await launch(chrome);
+  t.after(() => browser.close());
   if (SHOTS) await mkdir(SHOTS, { recursive: true });
 
   for (const width of WIDTHS) {
@@ -205,8 +246,7 @@ test("the Portal fits a phone's screen: nothing scrolls sideways", { skip: !chro
     /** Checks the page as it is now; `what` names it. */
     const fits = async (what) => {
       const m = await browser.eval(measure(width));
-      assert.ok(m.scrollWidth <= width && m.scrollWidth <= m.innerWidth,
-        `${what} at ${width} px is ${m.scrollWidth} px wide (innerWidth ${m.innerWidth}). Past the edge: ${m.out.join(", ")}`);
+      assert.ok(m.scrollWidth <= width, `${what} at ${width} px is ${m.scrollWidth} px wide. Past the edge: ${m.out.join(", ")}`);
       if (SHOTS && width === 375) {
         const height = await browser.eval("document.documentElement.scrollHeight");
         const shot = await browser.page("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: 0, y: 0, width, height, scale: 1 } });
@@ -215,7 +255,8 @@ test("the Portal fits a phone's screen: nothing scrolls sideways", { skip: !chro
     };
 
     // The Account's page, with every tab's data drawn.
-    await browser.page("Page.navigate", { url: `${base}/portal/` });
+    await browser.eval(`localStorage.removeItem("portal.account")`).catch(() => {}); // about:blank has none
+    await browser.open(`${base}/portal/`);
     await browser.eval(until(`document.querySelector("#live li") && document.querySelector("#radios li") && document.querySelector("#people-list li") && !document.getElementById("region-bar").hidden`));
     const tabs = await browser.eval(`[...document.querySelectorAll('[role="tab"]')].map((b) => b.id)`);
     assert.ok(tabs.length >= 4, "the tabs are there");
@@ -238,10 +279,16 @@ test("the Portal fits a phone's screen: nothing scrolls sideways", { skip: !chro
     await fits("region form");
 
     // The Start page: an Invite to start a new Account, accepted, asking for its name and region.
-    await browser.page("Page.navigate", { url: `${base}/portal/?invite=test-token` });
+    await browser.open(`${base}/portal/?invite=test-token`);
     await browser.eval(until(`!document.getElementById("new-invite").hidden`));
     await browser.eval(`document.getElementById("start-accept").click()`);
     await browser.eval(until(`!document.getElementById("start-form").hidden`));
     await fits("start");
+
+    // My Channels: what a Person with no role in the Account sees.
+    await browser.eval(`localStorage.setItem("portal.account", "acct-3")`);
+    await browser.open(`${base}/portal/`);
+    await browser.eval(until(`document.querySelector("#my-radios li")`));
+    await fits("my channels");
   }
 });
