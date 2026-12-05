@@ -50,6 +50,7 @@ class RadioService : Service() {
     override fun onCreate() {
         super.onCreate()
         running = true
+        leftBehind = false // its own notification takes the CLOSED one's place
         radio = PhoneRadio.get(this)
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel(NOTIFICATION_CHANNEL_ID, "On the Channel", NotificationManager.IMPORTANCE_LOW))
@@ -133,7 +134,7 @@ class RadioService : Service() {
     private fun update() {
         if (letGo) return
         val now = radio.notification()
-        if (radio.isClosed && radio.client == null) { closed(now); return }
+        if (now.closed) { closed(now); return }
         if (now == said) return
         Log.i(TAG, "Notification: ${now.title}, ${now.text} [${now.talk}] [Leave]")
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(now))
@@ -147,6 +148,7 @@ class RadioService : Service() {
      */
     private fun closed(n: RadioNotification) {
         letGo = true
+        leftBehind = true
         Log.i(TAG, "Notification: ${n.title}, ${n.text}, and the service lets go")
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(n))
         stopForeground(STOP_FOREGROUND_DETACH)
@@ -207,8 +209,13 @@ class RadioService : Service() {
 
         /** Takes away the CLOSED notification a closed Account left (#465): the person left, or it's no longer closed and on no Channel. */
         fun clearClosed(context: Context) {
-            if (!running) context.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION)
+            if (!leftBehind) return
+            leftBehind = false
+            context.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION)
         }
+
+        /** A CLOSED notification is left behind, with the service let go (#465). Main thread. */
+        private var leftBehind = false
 
         /** The microphone was just allowed: the service may now say it uses it. */
         fun micAllowed(context: Context) {
