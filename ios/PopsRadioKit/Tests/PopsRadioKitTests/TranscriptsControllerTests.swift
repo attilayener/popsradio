@@ -72,21 +72,21 @@ final class TranscriptsControllerTests: XCTestCase {
 
     // MARK: - The list
 
-    func testTheTranscriptsListReplacesWhatWasShownNewestFirst() {
+    func testTheTranscriptsListReplacesWhatWasShownOldestFirst() {
         let c = controller()
         c.heard(.transcript(tr(9, "Old news", at: 50)))
         c.heard(.transcripts([tr(1, "First", at: 100), tr(2, "Second", at: 200)]))
-        XCTAssertEqual(c.list.map(\.text), ["Second", "First"])
+        XCTAssertEqual(c.list.map(\.text), ["First", "Second"], "oldest at the top, newest at the bottom (#408)")
         c.heard(.transcripts([]))
         XCTAssertEqual(c.list, [], "an empty list clears it")
     }
 
-    func testANewTranscriptGoesOnTop() {
+    func testANewTranscriptGoesAtTheBottom() {
         let c = controller()
         c.heard(.transcripts([tr(1, "First", at: 100)]))
         let before = changes
         c.heard(.transcript(tr(2, "Second", at: 200, who: 3, name: "Pop")))
-        XCTAssertEqual(c.list.map(\.text), ["Second", "First"])
+        XCTAssertEqual(c.list.map(\.text), ["First", "Second"])
         XCTAssertGreaterThan(changes, before)
         XCTAssertTrue(logs.contains("Transcript heard: Pop, spurt 2: Second"), "\(logs)")
     }
@@ -116,7 +116,7 @@ final class TranscriptsControllerTests: XCTestCase {
         http.queue(TranscriptsFakeHTTP.json(200, #"{"list":[{"who":1,"spurt":3,"text":"Three","at":300},{"who":1,"spurt":4,"text":"Four","at":400}]}"#),
                    TranscriptsFakeHTTP.json(200, #"{"list":[]}"#))
         await c.loadOlder()?.value
-        XCTAssertEqual(c.list.map(\.text), ["Six", "Five", "Four", "Three"])
+        XCTAssertEqual(c.list.map(\.text), ["Three", "Four", "Five", "Six"], "older ones go in at the top")
         XCTAssertEqual(queryOf(http.sent[0].url)["before"], "500")
         await c.loadOlder()?.value
         XCTAssertEqual(queryOf(http.sent[1].url)["before"], "300")
@@ -298,6 +298,43 @@ final class TranscriptsControllerTests: XCTestCase {
         XCTAssertNil(c.pausedUntil, "cleared at resumes")
         XCTAssertEqual(time.sleeps.reduce(0, +), 540, accuracy: 0.01, "10 minutes by the service's clock is 9 by ours here")
         XCTAssertGreaterThan(changes, before + 1, "the line goes when it clears")
+    }
+
+    // MARK: - The lines on the screen, in order (#408)
+
+    func testThePausedLineSitsBelowTheNewestTranscriptWithOlderOnesAboveIt() {
+        let c = controller()
+        let utc = TimeZone(identifier: "UTC")!
+        c.heard(.transcripts([tr(1, "First", at: t0 - 300_000), tr(2, "Second", at: t0 - 200_000)]))
+        c.heard(.transcript(tr(3, "Third", at: t0 - 100_000)))
+        c.heard(.paused(resumes: t0 + 3_600_000))
+        XCTAssertEqual(c.lines(timeZone: utc).map(\.words),
+                       ["First", "Second", "Third", "Transcripts paused until 22:14"])
+        XCTAssertEqual(c.lines(timeZone: utc).last?.id, TranscriptsLine.pausedID)
+        c.heard(.paused(resumes: nil))
+        XCTAssertEqual(c.lines(timeZone: utc).map(\.words), ["First", "Second", "Third"], "the line goes quietly")
+    }
+
+    func testThePausedLineShowsWithNoTranscripts() {
+        let c = controller()
+        c.heard(.paused(resumes: t0 + 3_600_000))
+        XCTAssertEqual(c.lines(timeZone: TimeZone(identifier: "UTC")!).map(\.words), ["Transcripts paused until 22:14"])
+    }
+
+    func testANewTranscriptWhilePausedGoesAboveTheLine() {
+        let c = controller()
+        c.heard(.transcripts([tr(1, "First", at: 100)]))
+        c.heard(.paused(resumes: t0 + 3_600_000))
+        c.heard(.transcript(tr(2, "Second", at: 200)))
+        XCTAssertEqual(c.lines(timeZone: TimeZone(identifier: "UTC")!).map(\.words),
+                       ["First", "Second", "Transcripts paused until 22:14"])
+    }
+
+    func testEachLineHasItsOwnId() {
+        let c = controller()
+        c.heard(.transcripts([tr(1, "Timed", at: 100), tr(2, "Untimed", at: nil, who: 4)]))
+        c.heard(.paused(resumes: t0 + 3_600_000))
+        XCTAssertEqual(c.lines().map(\.id), ["100", "4-2", TranscriptsLine.pausedID])
     }
 
     func testAPausedThatHasAlreadyPassedIsNotShown() {

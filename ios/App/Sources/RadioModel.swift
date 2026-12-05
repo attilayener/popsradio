@@ -34,9 +34,10 @@ final class RadioModel: ObservableObject {
     @Published private(set) var current: ListedChannel?
     /// Why the Channel list couldn't be fetched, while it matters.
     @Published private(set) var listProblem: String?
-    /// The Channel's Transcripts, newest first (#304).
+    /// The Transcripts list top to bottom (#304, #408): oldest first, then the paused line
+    /// below the newest while the Account's Transcripts are paused.
     @Published private(set) var transcripts: [TranscriptRow] = []
-    /// "Transcripts paused until 13:00" where the newest Transcript sits, or nil.
+    /// "Transcripts paused until 13:00", the last of `transcripts` while it shows, or nil.
     @Published private(set) var pausedLine: String?
     /// The Channel is Private (#305): the chip is filled.
     @Published private(set) var isPrivate = false
@@ -241,7 +242,7 @@ final class RadioModel: ObservableObject {
         #endif
     }
 
-    /// The list has been scrolled to its end: fetch the Transcripts before the oldest.
+    /// The list has been scrolled to its top: fetch the Transcripts before the oldest.
     func loadOlderTranscripts() {
         transcriptsController.loadOlder()
     }
@@ -304,9 +305,14 @@ final class RadioModel: ObservableObject {
         members = session?.members ?? []
         talk = talkController?.screen
         listeningTo = screen == .ready ? playback.talker.map(name(of:)) : nil
-        transcripts = transcriptsController.list.map { t in
-            TranscriptRow(id: t.at.map { "\($0)" } ?? "\(t.who)-\(t.spurt)", name: t.name ?? name(of: t.who),
-                          time: transcriptsController.said(t), text: t.text.isEmpty ? "(nothing heard)" : t.text)
+        transcripts = transcriptsController.lines().map { line in
+            switch line {
+            case .transcript(let t):
+                return TranscriptRow(id: line.id, name: t.name ?? name(of: t.who), time: transcriptsController.said(t),
+                                     text: t.text.isEmpty ? "(nothing heard)" : t.text)
+            case .paused(let words):
+                return TranscriptRow(id: line.id, name: nil, time: nil, text: words)
+            }
         }
         let line = transcriptsController.pausedLine()
         if line != pausedLine, let line { AppLog.line(line) }
@@ -317,11 +323,11 @@ final class RadioModel: ObservableObject {
     }
 }
 
-/// One Transcript as the screen shows it.
+/// One line of the Transcripts list as the screen shows it: a Transcript, or the paused line.
 struct TranscriptRow: Identifiable, Equatable {
     let id: String
-    /// The Talker's name at the time.
-    let name: String
+    /// The Talker's name at the time; nil for the paused line.
+    let name: String?
     /// "7:51", "Yesterday 7:51", "Tue 3 Dec 7:51".
     let time: String?
     let text: String
