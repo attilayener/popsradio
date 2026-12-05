@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en-NZ">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pop's Radio: install it on an Android phone</title>
+<meta name="description" content="Put Pop's Radio on your Android phone: download the app, allow it to install, and ask an Admin to add your phone as a Radio.">
+<link rel="icon" type="image/svg+xml" href="images/favicon.svg">
+<link rel="apple-touch-icon" href="images/apple-touch-icon.png">
+<link rel="canonical" href="https://popsradio.chrisbarlow.nz/android.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Pop's Radio">
+<meta property="og:title" content="Pop's Radio: install it on an Android phone">
+<meta property="og:description" content="Put Pop's Radio on your Android phone, and talk to the family's Radios.">
+<meta property="og:url" content="https://popsradio.chrisbarlow.nz/android.html">
+<meta property="og:image" content="https://popsradio.chrisbarlow.nz/images/social-preview.jpg">
+<meta property="og:locale" content="en_NZ">
+<script>
+/* Apply saved look before the page draws, so it doesn't flash. */
+(function () {
+  var r = document.documentElement;
+  try {
+    var t = localStorage.getItem("wt-theme"), z = localStorage.getItem("wt-size");
+    if (t) r.dataset.theme = t;
+    if (z) r.dataset.size = z;
+  } catch (e) {}
+})();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Fraunces:ital,opsz,wght@0,9..144,600;0,9..144,800;1,9..144,600&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
+<!-- The Android install page (#431). The APK is on GitHub Releases, made by
+     .github/workflows/android-phone-release.yml. android-page/page.js points the button at the
+     newest android-phone-v<n>; without it, the plain link is the latest Release's APK.
+     ?v=: bump when android.css or the scripts change. -->
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="android-page/android.css?v=431-review">
+<script type="module" src="android-page/page.js?v=431-review"></script>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="mark" href="./"><svg viewBox="0 0 64 64" aria-hidden="true"><g class="cap"><path d="M13 44V20a4 4 0 0 1 4-4h30a4 4 0 0 1 4 4v24z" fill="#ea6a1f"/><path d="M13 36h38v8H13z" fill="#b84d10"/></g><rect x="4" y="42" width="56" height="14" rx="2" fill="#1d1d1d"/></svg>Pop's Radio</a>
+    <div class="controls">
+      <div class="seg" role="group" aria-label="Light or dark">
+        <button type="button" id="themeBtn" aria-label="Switch to dark"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path id="themeIcon" d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg> <span id="themeLbl">Dark</span></button>
+      </div>
+      <div class="seg" role="group" aria-label="Text size">
+        <button type="button" data-set-size="0" aria-label="Normal text">A</button>
+        <button type="button" data-set-size="1" aria-label="Large text" class="a2">A</button>
+        <button type="button" data-set-size="2" aria-label="Largest text" class="a3">A</button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="wrap install">
+
+<span class="tag">Android phone</span>
+<h1>Pop's Radio on your Android phone.</h1>
+<p class="lede">Hold to talk, let go to listen, from your own phone. Your phone becomes a Radio on the family's Channels, beside Pop's. It stays on the Channel with the screen off, and a headset's button can talk.</p>
+
+<section class="never" aria-labelledby="never-title">
+  <h2 id="never-title">Never install this on a Rabbit R1</h2>
+  <p>This app is for an ordinary Android phone. A Rabbit R1 has its own Pop's Radio app, and this one would replace it. The R1 would then need adding again, and wouldn't work with its wheel and side button.</p>
+</section>
+
+<section class="get" aria-label="Download">
+  <p class="on-computer">Open this page on the phone: <code>popsradio.chrisbarlow.nz/android.html</code></p>
+  <a id="download" class="btn primary" href="https://github.com/cgbarlow/popsradio/releases/latest/download/pops-radio-phone.apk">Download Pop's Radio</a>
+  <p id="version" class="small muted" aria-live="polite">The newest version, from GitHub.</p>
+  <p class="small muted">For Android 10 or newer. About 10 MB.</p>
+</section>
+
+<h2>Installing it</h2>
+<p>Pop's Radio isn't in the Play Store yet, so your phone asks you to allow it, once. These steps are for Chrome; other browsers ask the same way.</p>
+<ol class="how">
+  <li><b>Tap Download Pop's Radio,</b> above. If Chrome says the file might be harmful, tap <b>Download anyway</b>.</li>
+  <li><b>Open the download:</b> tap <b>Open</b> when it finishes, or find <code>pops-radio-phone.apk</code> in your Downloads.</li>
+  <li><b>Allow Chrome to install apps.</b> The first time, the phone says it isn't allowed to install unknown apps from this source. Tap <b>Settings</b>, turn on <b>Allow from this source</b>, then go back.</li>
+  <li><b>Tap Install.</b> If Google Play Protect says it doesn't know the app, tap <b>More details</b>, then <b>Install anyway</b>.</li>
+  <li><b>Open Pop's Radio.</b> It shows a Pairing code. Ask an Admin to add this Radio, in the Portal, with that code. Then it joins your first Channel.</li>
+  <li><b>The first time you hold to talk,</b> allow the microphone. Allow notifications too: the notification is how it stays on the Channel with the screen off.</li>
+</ol>
+<p>Once it's installed, you can turn <b>Allow from this source</b> off again: in Settings, search for <q>Install unknown apps</q>, and choose Chrome.</p>
+
+<h2>Updating it</h2>
+<ul>
+  <li>Come back to this page, download it again, and install it over the old one. It keeps your phone's place as a Radio.</li>
+  <li>If the phone says the app conflicts with one already installed, you have a test version on it. Uninstall Pop's Radio first, then install this one. Your phone then needs adding again, with its new Pairing code.</li>
+</ul>
+
+<h2>Questions</h2>
+<ul>
+  <li><b>Is it safe?</b> It's built from <a href="https://github.com/cgbarlow/popsradio">Pop's Radio's own code</a>, on GitHub, and signed with our key. Download it only from this page.</li>
+  <li><b>An iPhone?</b> The iPhone app comes separately.</li>
+  <li><b>Not an alarm.</b> Pop's Radio is not an emergency alarm. In an emergency, call 111, or your own country's number.</li>
+</ul>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>A family project in New Zealand. Free to build for your own family.</p>
+    <p>This page doesn't count visits. It asks GitHub for the newest version, and the download comes from GitHub.</p>
+  </div>
+</footer>
+</body>
+</html>
