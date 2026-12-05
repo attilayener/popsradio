@@ -36,8 +36,9 @@ function socket() {
     deserializeAttachment() {
       return this.attachment ?? null;
     },
-    close() {
+    close(code, reason) {
       this.readyState = 3;
+      this.closedWith = [code, reason];
     },
   };
 }

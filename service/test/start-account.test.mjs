@@ -31,6 +31,7 @@ async function invited(b, answers = {}) {
   await b.steward(`/applications/${id}`, { method: "PATCH", body: { status: "approved" } });
   const made = await call(b, `/portal/api/beta/applications/${id}/invite`, { method: "POST", as: STEWARD });
   assert.equal(made.code, 201);
+  await b.w.env.DIRECTORY.get().firstAccount(); // the first Account has moved in, as it has on any running service
   return { id, token: tokenOf(made.body.link) };
 }
 
@@ -57,7 +58,7 @@ test("accepting a good Invite makes a new Account: its own register, the Person 
 
   // Pat's Accounts are the new one, as its Owner, named.
   const mine = await call(b, "/portal/api/accounts", { as: PAT });
-  assert.deepEqual(mine.body.list, [{ account: body.account, name: "The Examples", role: "owner" }]);
+  assert.deepEqual(mine.body.list, [{ account: body.account, name: "The Examples", role: "owner", suspended: false }]);
   // Its register is a new object, first got in its region.
   assert.equal(b.w.hints.get(body.account), "weur");
   const reg = b.w.register(body.account);
@@ -211,4 +212,27 @@ test("an Invite into an existing Account is accepted as before, and needs no nam
   const r = await call(b, "/portal/api/invites/accept", { method: "POST", as: "nan@example.com", body: { token: tokenOf(made.body.link) } });
   assert.equal(r.code, 200);
   assert.equal(r.body.account, FIRST);
+});
+
+test("an Invite into a suspended Account (#343) is refused, 403 as its routes answer, writes nothing, and stays unused", async () => {
+  const b = beta();
+  const invite = async (email, role) => tokenOf((await call(b, "/portal/api/invites", { method: "POST", as: "chris@example.com", body: { email, role, channels: [] } })).body.link);
+  const nan = await invite("nan@example.com", "none");
+  const ada = await invite("ada@example.com", "owner");
+  assert.equal((await call(b, `/portal/api/beta/accounts/${encodeURIComponent(FIRST)}/suspend`, { method: "POST", as: STEWARD })).code, 200);
+  const before = { ...state(b), changes: b.w.register(FIRST).changes(500) };
+
+  const refused = await call(b, "/portal/api/invites/accept", { method: "POST", as: "nan@example.com", body: { token: nan } });
+  assert.equal(refused.code, 403);
+  const theirs = await call(b, "/portal/api/me", { as: "chris@example.com" });
+  assert.equal(theirs.code, 403);
+  assert.match(refused.body.error, /isn't open/, "a Person with no role is told only that it isn't open, as on its routes");
+  const owner = await call(b, "/portal/api/invites/accept", { method: "POST", as: "ada@example.com", body: { token: ada } });
+  assert.equal(owner.code, 403);
+  assert.deepEqual(owner.body, theirs.body, "an Owner's Invite is told what an Owner is");
+  assert.deepEqual({ ...state(b), changes: b.w.register(FIRST).changes(500) }, before, "nothing is written; the Invites stay unused");
+
+  // Restored, the same links work.
+  assert.equal((await call(b, `/portal/api/beta/accounts/${encodeURIComponent(FIRST)}/restore`, { method: "POST", as: STEWARD })).code, 200);
+  assert.equal((await call(b, "/portal/api/invites/accept", { method: "POST", as: "nan@example.com", body: { token: nan } })).code, 200);
 });

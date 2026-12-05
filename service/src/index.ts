@@ -96,6 +96,10 @@ export const ROUTES: Route[] = [
     { path: `${base}/record`, methods: ["GET"], handle: stewardApi },
     // A Steward sets an Account's daily quota of transcribed minutes (#342).
     { path: `${base}/accounts/:account/quota`, methods: ["PUT"], handle: stewardApi },
+    // The Accounts view (#343): usage counts, and suspending and restoring an Account.
+    { path: `${base}/accounts`, methods: ["GET"], handle: stewardApi },
+    { path: `${base}/accounts/:account/suspend`, methods: ["POST"], handle: stewardApi },
+    { path: `${base}/accounts/:account/restore`, methods: ["POST"], handle: stewardApi },
   ]),
 ];
 

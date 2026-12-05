@@ -48,6 +48,20 @@ export async function accessToken(claims) {
   return `${head}.${b64url(new Uint8Array(sig))}`;
 }
 
+/** ctx.storage.transactionSync, on Node's SQLite: `fn` whole, or rolled back if it throws (#336). */
+function transaction(s, fn) {
+  s.exec("SAVEPOINT tx");
+  try {
+    const r = fn();
+    s.exec("RELEASE tx");
+    return r;
+  } catch (e) {
+    s.exec("ROLLBACK TO tx");
+    s.exec("RELEASE tx");
+    throw e;
+  }
+}
+
 /** The id the stand-in namespace gives the object named `name`, as `idFromName(name).toString()` would. */
 export const idOf = (name) => `id(${name})`;
 /** The first Account's id: its register is the object today's one Account has always had. */
@@ -102,12 +116,13 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
     },
     DIRECTORY: {
       idFromName: (name) => (assert.equal(name, "directory"), name),
-      get: () => (dir ??= new Directory({ storage: { sql: sql("directory"), setAlarm: async (at) => void (alarms.directory = at) } }, env)),
+      get: () => (dir ??= new Directory({ storage: { sql: sql("directory"), setAlarm: async (at) => void (alarms.directory = at), transactionSync: (fn) => transaction(sql("directory"), fn) } }, env)),
     },
     CHANNEL: {
       idFromName: (name) => name,
       get: (object, options) => (hints.has(object) || hints.set(object, options?.locationHint ?? null), {
         place: async (region) => void channelCalls.push(["place", object, region]),
+        suspend: async (on) => void channelCalls.push(["suspend", object, on]),
         fetch: async (request) => (channelCalls.push(["join", object, new URL(request.url).searchParams.get("name")]), new Response(`joined ${object}`)),
         transcripts: async (before) => (transcripts.get(object) ?? []).filter((t) => t.at < before),
         isPrivate: async () => false,

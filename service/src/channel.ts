@@ -69,6 +69,8 @@ const TRANSCRIPTS_PAGE = 20;
 const CLOSED_KEY = "closed";
 // The register's number for the last archive change applied (#256).
 const CHANGE_KEY = "archive-change";
+// Set while the Channel's Account is suspended (#343): it refuses joins as if archived.
+const SUSPENDED_KEY = "suspended";
 // What a join hears while it is set: the same answers the Worker gives.
 const CLOSED_ANSWER = { archived: "The Channel is archived\n", deleted: "No such Channel\n" };
 const TRANSCRIPT_PREFIX = "transcript:";
@@ -116,7 +118,7 @@ export class Channel extends DurableObject<Env> {
     const paused = params.has("paused") ? Number(params.get("paused")) : null;
     const agreed = agree(request.headers.get("Sec-WebSocket-Protocol"));
     if (!agreed) return new Response(`${NO_VERSION}\n`, { status: 400 });
-    const closed = await this.ctx.storage.get<"archived" | "deleted">(CLOSED_KEY);
+    const closed = (await this.ctx.storage.get<"archived" | "deleted">(CLOSED_KEY)) ?? ((await this.ctx.storage.get(SUSPENDED_KEY)) ? "archived" : undefined);
     if (closed) return new Response(CLOSED_ANSWER[closed], { status: radio ? 404 : 400 });
     await this.dropSilent(); // so joined never lists a Member that's gone
     const isPrivate = await this.isPrivate();
@@ -262,9 +264,19 @@ export class Channel extends DurableObject<Env> {
     else await this.ctx.storage.delete(CLOSED_KEY);
   }
 
-  /** Closes every Member and refuses joins and Transcripts, archived or deleted. */
-  private async closeAll(reason: "archived" | "deleted"): Promise<void> {
-    await this.ctx.storage.put(CLOSED_KEY, reason);
+  /**
+   * Its Account is suspended (#343), or restored. Suspended, it closes every Member as an
+   * archived Channel does (the protocol has no answer of its own for a suspended Account)
+   * and refuses joins until restored. Its archived or deleted state is its own, and stays.
+   */
+  async suspend(on: boolean): Promise<void> {
+    if (!on) return void (await this.ctx.storage.delete(SUSPENDED_KEY));
+    await this.ctx.storage.put(SUSPENDED_KEY, true);
+    await this.closeSockets("archived");
+  }
+
+  /** Closes every Member's connection with status 1000 and `reason`, and lets each go. */
+  private async closeSockets(reason: string): Promise<void> {
     for (const ws of this.openSockets()) {
       await this.onLeave(ws);
       try {
@@ -273,6 +285,12 @@ export class Channel extends DurableObject<Env> {
         // already closed
       }
     }
+  }
+
+  /** Closes every Member and refuses joins and Transcripts, archived or deleted. */
+  private async closeAll(reason: "archived" | "deleted"): Promise<void> {
+    await this.ctx.storage.put(CLOSED_KEY, reason);
+    await this.closeSockets(reason);
   }
 
   /**

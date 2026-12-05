@@ -58,10 +58,31 @@
 //   GET  /beta/record?limit=N         {"list": [{"at", "by", "action", "application"}, …]}: the
 //                                     Steward record, newest first; N 1 to 500, default 50. A
 //                                     `set quota` entry has "account", "minutes" and "from" in
-//                                     place of "application". A `joined` entry (#336), by
+//                                     place of "application"; a `suspended` or `restored` entry
+//                                     has "account" (#343). A `joined` entry (#336), by
 //                                     `applicant`, has "account" too: the Account they started
 //   PUT  /beta/accounts/<id>/quota    {"minutes"}: sets an Account's daily quota of transcribed
 //                                     minutes (#342; see src/quota.ts)
+//
+// The Accounts view (#343, ADR 0002): every Account's usage counts, and nothing else of it.
+//
+//   GET  /beta/accounts               {"list": [AccountUsage, …]}, oldest first
+//   POST /beta/accounts/<id>/suspend  → AccountUsage: suspended. 409 if it is already
+//   POST /beta/accounts/<id>/restore  → AccountUsage: open again. 409 unless it's suspended
+//
+// An AccountUsage is {"account", "created", "suspended", "radios", "channels", "archived",
+// "persons", "today": {"turns", "seconds"}, "week": {"turns", "seconds"}, "quota": Quota}:
+// its id, when the directory first had it, and counts only (src/account.ts, usage()).
+// `turns` are the Turns transcribed (with a Channel or without), the only Turns the
+// service counts; `week` is the last 7 UTC days, today's included. Never a Channel's or
+// a Radio's name, a Person's email, the Account's name, or a Transcript.
+//
+// Suspended (#343), every Channel of the Account is closed to its Radios as if archived:
+// their connections are closed with 1000 `archived`, and joins, /transcribe and
+// /transcripts get the protocol's `The Channel is archived` answers, until a Steward
+// restores it. The Portal refuses its Persons, 403 (src/admin.ts). Suspending or restoring
+// writes one entry in the Steward record and one in the Account's record of changes; a
+// refused one writes none.
 //
 // An Invite here (#333, spec #327 "Invites") is {"id", "email", "role", "by", "made",
 // "expires", "state"}: one use, 7 days, to start a new Account as its Owner; "state" is
@@ -83,6 +104,7 @@ import { identify, hasTestToken } from "./identity.ts";
 import { allowedOrigin } from "./transcribe.ts";
 import { directory, registerOf } from "./which-account.ts";
 import { goodMinutes, MAX_MINUTES, tellPaused } from "./quota.ts";
+import type { Usage } from "./account.ts";
 import { INVITE_DAYS, now } from "./clock.ts";
 import { hashOf, newId, newToken } from "./random.ts";
 import { humanCheckOf, siteKey } from "./turnstile.ts";
@@ -139,7 +161,8 @@ export type ApplicationAction = "applied" | "noted" | "approved" | "declined" | 
  */
 export type RecordEntry =
   | { at: string; by: string; action: ApplicationAction; application: string; account?: string }
-  | { at: string; by: string; action: "set quota"; account: string; minutes: number; from: number };
+  | { at: string; by: string; action: "set quota"; account: string; minutes: number; from: number }
+  | { at: string; by: string; action: "suspended" | "restored"; account: string };
 
 /** A Steward's private note on an Application: who wrote it, when, and what. */
 export interface Note {
@@ -321,6 +344,9 @@ export const STEWARD_ROUTES: readonly StewardRoute[] = [
   { method: "POST", path: new RegExp(`^/applications/${ID}/invite/resend$`), run: resend },
   { method: "GET", path: /^\/record$/, run: record },
   { method: "PUT", path: /^\/accounts\/([^/]+)\/quota$/, run: setQuota },
+  { method: "GET", path: /^\/accounts$/, run: listAccounts },
+  { method: "POST", path: /^\/accounts\/([^/]+)\/suspend$/, run: (c, m) => suspend(c, m, true) },
+  { method: "POST", path: /^\/accounts\/([^/]+)\/restore$/, run: (c, m) => suspend(c, m, false) },
 ];
 
 const NO_APPLICATION = () => json({ error: "No such Application" }, 404);
@@ -391,17 +417,9 @@ export async function stewardApi(request: Request, env: Env, url: URL): Promise<
  * Radios are told if that paused or resumed its Transcripts. The same quota writes nothing.
  */
 async function setQuota(c: StewardCtx, [, encoded]: RegExpExecArray): Promise<Response> {
-  let account: string;
-  try {
-    account = decodeURIComponent(encoded);
-  } catch {
-    return json({ error: "No such Account" }, 404);
-  }
+  const account = await accountNamed(c, encoded);
+  if (account === null) return NO_ACCOUNT();
   const dir = directory(c.env);
-  // TEMPORARY(hack day): the local Steward reaches the first Account only, by its id or as `first`.
-  if (c.local && account === "first") account = await dir.firstAccount();
-  const reaches = c.local ? account === (await dir.firstAccount()) : await dir.hasAccount(account);
-  if (!reaches) return json({ error: "No such Account" }, 404);
   const b = await body(c.request);
   if (!goodMinutes(b?.minutes)) return json({ error: `Give minutes: a whole number from 0 to ${MAX_MINUTES}` }, 400);
   const reg = registerOf(c.env, account);
@@ -410,6 +428,68 @@ async function setQuota(c: StewardCtx, [, encoded]: RegExpExecArray): Promise<Re
   if (set.from !== set.quota.minutes) await dir.noteQuota(t, c.by, account, set.quota.minutes, set.from);
   if (set.tell !== undefined) await tellPaused(c.env, reg, set.tell);
   return json(set.quota);
+}
+
+const NO_ACCOUNT = () => json({ error: "No such Account" }, 404);
+
+/**
+ * The Account a Steward route names, by its URL-encoded id; null for none. TEMPORARY(hack
+ * day): the local Steward reaches the first Account only, by its id or as `first`.
+ */
+async function accountNamed(c: StewardCtx, encoded: string): Promise<string | null> {
+  let account: string;
+  try {
+    account = decodeURIComponent(encoded);
+  } catch {
+    return null;
+  }
+  const dir = directory(c.env);
+  if (c.local && account === "first") account = await dir.firstAccount();
+  const reaches = c.local ? account === (await dir.firstAccount()) : await dir.hasAccount(account);
+  return reaches ? account : null;
+}
+
+/** An Account's usage counts as the Accounts view shows them (#343). */
+async function usageOf(env: Env, id: string, created: number): Promise<{ account: string; created: string } & Usage> {
+  return { account: id, created: new Date(created).toISOString(), ...(await registerOf(env, id).usage(now(env))) };
+}
+
+/** Every Account's usage counts, oldest first (#343). TEMPORARY(hack day): the local Steward's, the first Account's only. */
+async function listAccounts(c: StewardCtx): Promise<Response> {
+  const dir = directory(c.env);
+  let all = await dir.accounts();
+  if (c.local) {
+    const first = await dir.firstAccount();
+    all = all.filter((a) => a.id === first);
+  }
+  return json({ list: await Promise.all(all.map((a) => usageOf(c.env, a.id, a.created))) });
+}
+
+/**
+ * A Steward suspends an Account, or restores it (#343): the register first, with its entry
+ * in the record of changes, then the Steward record's, then every Channel's object, which
+ * closes its Members and refuses joins while suspended. 409, writing nothing, if it is so
+ * already; its Channels' objects are told again all the same, in case one missed it.
+ */
+async function suspend(c: StewardCtx, [, encoded]: RegExpExecArray, on: boolean): Promise<Response> {
+  const account = await accountNamed(c, encoded);
+  if (account === null) return NO_ACCOUNT();
+  const done = await registerOf(c.env, account).setSuspended(on, c.by);
+  const dir = directory(c.env);
+  if (done.changed) await dir.noteSuspended(now(c.env), c.by, account, on);
+  await Promise.all(
+    done.objects.map(async (object) => {
+      try {
+        await c.env.CHANNEL.get(c.env.CHANNEL.idFromName(object)).suspend(on);
+      } catch (e) {
+        // The register refuses its joins all the same; only a connection open now stays on.
+        console.error(on ? "not suspended" : "not restored", object, e);
+      }
+    }),
+  );
+  if (!done.changed) return json({ error: on ? "It's suspended already" : "It isn't suspended" }, 409);
+  const created = (await dir.accounts()).find((a) => a.id === account)?.created ?? 0;
+  return json(await usageOf(c.env, account, created));
 }
 
 /** The Steward record, newest first: `limit` entries, 50 unless it says, 500 at most. */

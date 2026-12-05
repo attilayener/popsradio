@@ -30,10 +30,15 @@
 //
 // It also keeps the Account's daily quota of transcribed minutes and today's use (#342,
 // RFC 0007; see src/quota.ts): the quota in `settings` once a Steward sets one, and the
-// ms of audio transcribed on the current UTC day in `usage`, one row, replaced each day.
+// ms of audio transcribed on each UTC day in `usage`, with how many Turns: the last 7 days'
+// only, for the Steward's Accounts view (#343), which shows today's and the week's.
+//
+// And whether a Steward has suspended the Account (#343, ADR 0002), in `settings`. While
+// it is, every Channel resolves as archived, so its Radios' joins and Transcripts meet
+// the protocol's archived answers; the Portal refuses its Persons (src/admin.ts).
 
 import { DurableObject } from "cloudflare:workers";
-import { dayOf, DEFAULT_MINUTES, nextMidnight, type Quota } from "./quota.ts";
+import { DAY_MS, dayOf, DEFAULT_MINUTES, nextMidnight, type Quota } from "./quota.ts";
 import { Radios, type CodeEntry, type MemberEntry, type PairAnswer, type PairedRadio, type RadioAction, type RadioEdit, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
 
 export interface ChannelEntry {
@@ -71,6 +76,8 @@ export type Action =
   | "changed Person Channels"
   | "quota changed"
   | "created Account"
+  | "suspended"
+  | "restored"
   | RadioAction
   | InviteAction;
 
@@ -124,6 +131,8 @@ export interface PersonEntry {
  *
  * `created Account` (#336) is an Account's first entry, by the Person who started it from
  * their Invite, its first Owner: `ref` null, `name` the Account's name, and `region` its region.
+ *
+ * `suspended` and `restored` (#343), by the Steward who did it, have `ref` and `name` null.
  */
 export interface ChangeEntry {
   at: string; // ISO time
@@ -270,6 +279,10 @@ export class Account extends DurableObject<Env> {
     }
     // Today's use of the quota (#342): the UTC day, by its first ms, and the ms of audio transcribed on it.
     this.sql.exec("CREATE TABLE IF NOT EXISTS usage (day INTEGER PRIMARY KEY, ms INTEGER NOT NULL)");
+    // How many Turns were transcribed each day (#343): added to a table made before it.
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(usage)").toArray().some((c) => c.name === "turns")) {
+      this.sql.exec("ALTER TABLE usage ADD COLUMN turns INTEGER NOT NULL DEFAULT 0");
+    }
     // Each name once only, so a deleted `family` stays deleted.
     this.sql.exec("CREATE TABLE IF NOT EXISTS moves (name TEXT PRIMARY KEY)");
     // The Account's own settings (its region) and its Persons with their roles (#334).
@@ -638,18 +651,18 @@ export class Account extends DurableObject<Env> {
       .map((r) => r.ref);
   }
 
-  /** A Channel name, resolved within the Account. */
+  /** A Channel name, resolved within the Account. Every Channel is archived while the Account is suspended (#343). */
   resolve(name: string): Resolved {
     const row = this.byName(name);
     if (!row) return "unknown";
-    return row.archived ? "archived" : { object: row.object, ref: row.ref };
+    return row.archived || this.suspended() ? "archived" : { object: row.object, ref: row.ref };
   }
 
-  /** A Channel's reference, as a Radio joins by (RFC 0004): its object and name, or why there is none. */
+  /** A Channel's reference, as a Radio joins by (RFC 0004): its object and name, or why there is none. Archived while suspended, as resolve(). */
   resolveRef(ref: string): { object: string; ref: string; name: string } | "unknown" | "archived" {
     const row = this.byRef(ref);
     if (!row) return "unknown";
-    return row.archived ? "archived" : { object: row.object, ref: row.ref, name: row.name };
+    return row.archived || this.suspended() ? "archived" : { object: row.object, ref: row.ref, name: row.name };
   }
 
   /** Every Channel, archived ones included, in order. */
@@ -753,14 +766,14 @@ export class Account extends DurableObject<Env> {
   }
 
   /**
-   * Counts `ms` of transcribed audio against the UTC day `now` falls on (#342). Returns when
-   * Transcripts resume if this Turn took the Account to its quota, so its Radios must be
-   * told; otherwise null. Earlier days' use is forgotten.
+   * Counts one Turn of `ms` of transcribed audio against the UTC day `now` falls on (#342).
+   * Returns when Transcripts resume if this Turn took the Account to its quota, so its
+   * Radios must be told; otherwise null. Use before the last 7 days is forgotten (#343).
    */
   useTranscribed(ms: number, now: number): number | null {
     const wasPaused = this.quota(now).paused;
-    this.sql.exec("DELETE FROM usage WHERE day <> ?", dayOf(now));
-    this.sql.exec("INSERT INTO usage (day, ms) VALUES (?, ?) ON CONFLICT (day) DO UPDATE SET ms = ms + excluded.ms", dayOf(now), ms);
+    this.sql.exec("DELETE FROM usage WHERE day < ?", weekOf(now));
+    this.sql.exec("INSERT INTO usage (day, ms, turns) VALUES (?, ?, 1) ON CONFLICT (day) DO UPDATE SET ms = ms + excluded.ms, turns = turns + 1", dayOf(now), ms);
     const q = this.quota(now);
     return q.paused && !wasPaused ? q.resumes : null;
   }
@@ -778,6 +791,52 @@ export class Account extends DurableObject<Env> {
     const quota = this.quota(now);
     const tell = quota.paused === before.paused ? undefined : quota.paused ? quota.resumes : null;
     return { quota, from: before.minutes, ...(tell !== undefined && { tell }) };
+  }
+
+  /** Whether a Steward has suspended the Account (#343). */
+  suspended(): boolean {
+    return this.sql.exec("SELECT 1 FROM settings WHERE key = 'suspended'").toArray().length > 0;
+  }
+
+  /**
+   * A Steward suspends the Account, or restores it (#343), with one `suspended` or
+   * `restored` entry; `changed` false if it was so already, which writes nothing. And the
+   * objects of all its Channels, for the caller to close or open: suspended, each refuses
+   * joins itself too, so none the Worker let through just before gets on. They're given
+   * either way, so asking again puts right an object that missed the first time.
+   */
+  setSuspended(on: boolean, by: string): { changed: boolean; objects: string[] } {
+    const changed = on !== this.suspended();
+    if (changed) {
+      if (on) this.sql.exec("INSERT INTO settings (key, value) VALUES ('suspended', '1')");
+      else this.sql.exec("DELETE FROM settings WHERE key = 'suspended'");
+      this.record(by, on ? "suspended" : "restored", {});
+    }
+    return { changed, objects: this.sql.exec<Row>("SELECT object FROM channels").toArray().map((r) => r.object) };
+  }
+
+  /**
+   * The Account's usage counts at `now`, for the Steward's Accounts view (#343): how many
+   * paired Radios, Channels in use and archived, and Persons; Turns transcribed and their
+   * seconds today and over the last 7 UTC days (today's included); the quota; and whether
+   * it is suspended. Counts only: never a name, an email or a Transcript (ADR 0002).
+   */
+  usage(now: number): Usage {
+    const count = (q: string) => this.sql.exec<{ n: number }>(q).one().n;
+    const used = (from: number) => {
+      const r = this.sql.exec<{ turns: number; ms: number }>("SELECT COALESCE(SUM(turns), 0) AS turns, COALESCE(SUM(ms), 0) AS ms FROM usage WHERE day >= ? AND day <= ?", from, dayOf(now)).one();
+      return { turns: r.turns, seconds: Math.round(r.ms / 1000) };
+    };
+    return {
+      suspended: this.suspended(),
+      radios: this.radios.list().length,
+      channels: count("SELECT COUNT(*) AS n FROM channels WHERE archived = 0"),
+      archived: count("SELECT COUNT(*) AS n FROM channels WHERE archived <> 0"),
+      persons: count("SELECT COUNT(*) AS n FROM people"),
+      today: used(dayOf(now)),
+      week: used(weekOf(now)),
+      quota: this.quota(now),
+    };
   }
 
   /** The newest `limit` entries in the record of changes, newest first. */
@@ -820,6 +879,21 @@ export class Account extends DurableObject<Env> {
   private byRef(ref: string): Row | undefined {
     return this.sql.exec<Row>("SELECT * FROM channels WHERE ref = ?", ref).toArray()[0];
   }
+}
+
+/** The first ms of the oldest of the last 7 UTC days at `now`, today's included (#343). */
+const weekOf = (now: number): number => dayOf(now) - 6 * DAY_MS;
+
+/** An Account's usage counts (#343), as Account.usage() gives them. */
+export interface Usage {
+  suspended: boolean;
+  radios: number;
+  channels: number;
+  archived: number;
+  persons: number;
+  today: { turns: number; seconds: number };
+  week: { turns: number; seconds: number };
+  quota: Quota;
 }
 
 /** An opaque reference: 128 random bits as 32 hex digits. */

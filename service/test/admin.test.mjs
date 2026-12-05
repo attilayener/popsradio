@@ -46,6 +46,8 @@ function envWith() {
         if (method === "pairedRadios") return [];
         // Its region (#336): none here, so a new Channel's object isn't placed.
         if (method === "region") return null;
+        // Not suspended by a Steward (#343).
+        if (method === "suspended") return false;
         calls.push([method, ...args]);
         if (method === "changes") return [{ at: "2026-12-05T01:02:03.000Z", admin: "chris@example.com", action: "created", ref: "a".repeat(32), name: "kitchen" }];
         if (method === "reorder") return [];

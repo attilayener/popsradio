@@ -150,7 +150,7 @@ async function twoAccounts() {
 function state(w) {
   const account = (id) => {
     const r = w.register(id);
-    return { list: r.list(), changes: r.changes(500), people: r.people(), region: r.region(), radios: r.listRadios(), quota: r.quota(Date.now()) };
+    return { list: r.list(), changes: r.changes(500), people: r.people(), region: r.region(), radios: r.listRadios(), quota: r.quota(Date.now()), suspended: r.suspended() };
   };
   const dir = w.directorySql();
   const table = (t) => dir.exec(`SELECT * FROM ${t} ORDER BY rowid`).toArray();
@@ -280,6 +280,20 @@ const stewardRoutes = (base) => ({
     aimed: (t) => [{ path: `${base}/accounts/${encodeURIComponent(t.ref)}/quota`, method: "PUT", body: { minutes: 0 } }],
     refused: { owner: 404, admin: 404, person: 404, "service token": 404, "radio key": 404, "test token": 404 },
   },
+  // The Accounts view (#343). No credential of A's is a Steward, so the list is 404 on the
+  // Portal; the local Steward lists the first Account only, so its answer holds nothing of
+  // B's. Suspending or restoring B is as setting its quota: 404 to everyone.
+  [`GET ${base}/accounts`]: { implicit: () => [{ path: `${base}/accounts` }] },
+  ...Object.fromEntries(
+    ["suspend", "restore"].map((what) => [
+      `POST ${base}/accounts/:account/${what}`,
+      {
+        on: "accounts",
+        aimed: (t) => [{ path: `${base}/accounts/${encodeURIComponent(t.ref)}/${what}`, method: "POST" }],
+        refused: { owner: 404, admin: 404, person: 404, "service token": 404, "radio key": 404, "test token": 404 },
+      },
+    ]),
+  ),
 });
 
 export const CASES = {

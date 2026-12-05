@@ -10,7 +10,7 @@
 //   GET    /accounts                {"who", "steward", "list": [{"account", "name", "role"}, …]} the Accounts
 //                                   the Person is in, oldest first, with their role in each, and whether
 //                                   they're a Steward (#331). Not in an Account: any Person, and a Person
-//                                   in none gets an empty list
+//                                   in none gets an empty list. An Owner's entries also say "suspended" (#343)
 //
 // Every other route acts in one Account (#334, #337): the one the request names in its
 // Pops-Account header (the Account's id, from /accounts), or, with none named, the one
@@ -19,6 +19,10 @@
 // register is asked. Then each route checks the Person's role in that Account, deny by
 // default (spec #327, "Roles"): a route with no role rule is refused, 403, as is a role
 // the rule doesn't name. A refused request writes nothing.
+//
+// While a Steward has the Account suspended (#343, src/beta.ts), every route in it is
+// refused, 403, whatever the role: an Owner's answer says so, {"error", "suspended": true};
+// anyone else's only that the Account isn't open. Restored, they work again.
 //
 //   GET    /channels                {"list": [Channel, …]} in order, archived ones included     Owner, Admin
 //   POST   /channels                {"name"} → 201 Channel, last in the order; 409 if taken      Owner, Admin
@@ -46,8 +50,9 @@
 //   POST   /invites/accept          {"token"} → {"account", "role", "channels"}: the Account is
 //                                   now among theirs. 403 if the Invite is for another email;
 //                                   404 for no such Invite; 410 if it has expired, been used or
-//                                   been revoked, saying which; 409 if they're in the Account.
-//                                   An Invite to start a new Account (#333, #336) takes
+//                                   been revoked, saying which; 409 if they're in the Account;
+//                                   403, as its routes answer, while the Account is suspended
+//                                   (#343), the Invite left unused. An Invite to start a new Account (#333, #336) takes
 //                                   {"token", "name", "region"} → 201 {"account", "name", "region",
 //                                   "role": "owner", "channels": []}: a new Account, its own
 //                                   register, with them its Owner. 400 for a name not 1 to 60
@@ -308,13 +313,18 @@ export async function portalApi(request: Request, env: Env, url: URL, routes: re
   return serve(routes, { request, env, url, ...seat, reg: registerOf(env, seat.account), by: who.who }, path);
 }
 
-/** The route for `path`, if `c.role` may use it. */
-function serve(routes: readonly Route[], c: Ctx, path: string): Promise<Response> | Response {
+/** What a Person is told in a suspended Account (#343): an Owner, why; anyone else, only that it isn't open. */
+export const SUSPENDED = "This Account is suspended by Pop's Radio's Stewards: its Radios can't join its Channels, and nothing in it can be changed. Ask them to restore it";
+export const NOT_OPEN = "This Account isn't open just now. Ask its Owner";
+
+/** The route for `path`, if `c.role` may use it, and the Account isn't suspended (#343). */
+async function serve(routes: readonly Route[], c: Ctx, path: string): Promise<Response> {
   const here = routes.filter((r) => r.path.test(path));
   if (here.length === 0) return json({ error: "No such admin route" }, 404);
   const route = here.find((r) => r.method === c.request.method);
   if (!route) return json({ error: `Only ${here.map((r) => r.method).join(" or ")}` }, 405);
   if (!route.roles?.includes(c.role)) return json({ error: "Your role in this Account can't do that" }, 403);
+  if (await c.reg.suspended()) return json(c.role === "owner" ? { error: SUSPENDED, suspended: true } : { error: NOT_OPEN }, 403);
   const run = () => route.run(c, route.path.exec(path)!);
   // A change may alter a paired Radio's Channel list, which it then hears (#207). A GET changes nothing.
   return c.request.method === "GET" ? run() : changed(c.env, c.account, run);
@@ -329,7 +339,8 @@ async function accounts(env: Env, who: string, steward: boolean): Promise<Respon
     (await directory(env).accountsOf(who)).map(async ({ account }) => {
       const reg = registerOf(env, account);
       const role = await reg.roleOf(who);
-      return role === null ? null : { account, name: await reg.name(), role };
+      if (role === null) return null;
+      return { account, name: await reg.name(), role, ...(role === "owner" && { suspended: await reg.suspended() }) };
     }),
   );
   return json({ who: who.toLowerCase(), steward, list: list.filter((a) => a !== null) });
@@ -792,6 +803,8 @@ async function accept(request: Request, env: Env, who: string): Promise<Response
   if (found.account === null) return startAccount(env, who, hash, b, t);
   const reg = registerOf(env, found.account);
   if ((await reg.roleOf(who)) !== null) return refused("in already");
+  // Into a suspended Account (#343): refused as its routes are, by the role the Invite gives, and the Invite stays unused.
+  if (await reg.suspended()) return json(found.role === "owner" ? { error: SUSPENDED, suspended: true } : { error: NOT_OPEN }, 403);
   const used = await dir.useInvite(hash, who, t);
   if (typeof used === "string") return used === "unknown" ? json({ error: "No such Invite" }, 404) : json({ error: SPENT[used] + ASK }, 410);
   const done = await reg.add(who, used.role, await reg.stillHere(used.channels), who.toLowerCase(), "invite used");

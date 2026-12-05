@@ -27,7 +27,7 @@
 
 <main class="wrap portal">
   <h1>Beta</h1>
-  <p class="muted">Applications to the beta, newest first. Open one to read it in full, add notes, approve or decline it, and invite an approved applicant to start an Account. Only Stewards see this.</p>
+  <p class="muted">Applications to the beta, newest first: open one to read it in full, add notes, approve or decline it, and invite an approved applicant to start an Account. Then every Account's usage, its quota, and suspending it. Only Stewards see this.</p>
 
   <p id="status" class="status" role="status" aria-live="polite" hidden></p>
 
@@ -74,6 +74,12 @@
     </div>
     <ol id="applications" class="channels applications" aria-label="Applications"></ol>
     <p id="none" class="muted" hidden></p>
+
+    <!-- The Accounts view (#343): usage counts only, the daily quota, suspend and restore. -->
+    <h2>Accounts</h2>
+    <p class="small muted">Each Account's counts, oldest first: never its Channels, Transcripts, Radios' names or Persons. Today is the UTC day, when quotas start again. Turns are the ones transcribed.</p>
+    <ol id="accounts" class="channels accounts" aria-label="Accounts"></ol>
+    <p id="accounts-note" class="muted" hidden></p>
 
     <h2>Steward record</h2>
     <p class="small muted">What Stewards did, and Applications made, newest first. It names Applications by id, so it keeps nothing of an applicant's once theirs is erased.</p>
