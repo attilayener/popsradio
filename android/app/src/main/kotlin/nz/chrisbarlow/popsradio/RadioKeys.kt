@@ -48,13 +48,14 @@ class RadioKeys(context: Context) : RadioLink.Keys {
 
     private fun load(): RadioKey? = try {
         when (prefs.getString(KIND, null)) {
-            KEYSTORE_KIND -> (store.getEntry(ED_ALIAS, null) as? KeyStore.PrivateKeyEntry)?.let { KeystoreKey(it.privateKey, rawPublic(it.certificate.publicKey.encoded)) }
+            // Key and certificate apart: getEntry refuses an Ed25519 key (its key says EdDSA, its certificate Ed25519).
+            KEYSTORE_KIND -> (store.getKey(ED_ALIAS, null) as? PrivateKey)?.let { KeystoreKey(it, rawPublic(store.getCertificate(ED_ALIAS).publicKey.encoded)) }
             WRAPPED_KIND -> prefs.getString(SEED, null)?.let { SoftRadioKey(unwrap(it)) }
             else -> null
         }?.also { Log.i(TAG, "Radio key ${it.pub}, kept ${prefs.getString(KIND, null)}") }
     } catch (e: Exception) {
-        Log.w(TAG, "Couldn't load the Radio key (${e.message}): making a new one")
-        null
+        // Not a new key: that would unpair the Radio over what may be a passing fault. The next request tries again.
+        throw IllegalStateException("couldn't load the Radio key: ${e.message}", e)
     }
 
     private fun make(): RadioKey {

@@ -53,7 +53,7 @@ class RadioLink(
 
     sealed interface Listed {
         /** The Channels, in the Portal's order. [changed] is false for a 304. */
-        data class List(val radio: String, val list: kotlin.collections.List<Channel>, val changed: Boolean) : Listed
+        data class Got(val radio: String, val list: List<Channel>, val changed: Boolean) : Listed
         /** 403 Not paired, or paired with no Channels. */
         data object Pairing : Listed
         data object Removed : Listed
@@ -70,11 +70,11 @@ class RadioLink(
     private val wss = https.replaceFirst(Regex("^http"), "ws")
 
     private var etag: String? = null
-    private var last: Listed.List? = null
+    private var last: Listed.Got? = null
 
     /** `POST /radio/pair`: register the key, or ask whether an Admin has added it. */
-    fun pair(): Pair {
-        val a = request("POST", "$https/radio/pair", PAIR_BODY) ?: return Pair.Problem(unreached)
+    @Synchronized fun pair(): Pair {
+        val a = request("POST", "$https/radio/pair", PAIR_BODY)
         if (a.status == 200) {
             val j = json(a.body)
             when (j?.optString("state")) {
@@ -96,7 +96,7 @@ class RadioLink(
     /** `GET /radio/channels`, with the last `ETag` in `If-None-Match`. */
     @Synchronized fun channels(): Listed {
         val headers = etag?.let { mapOf("If-None-Match" to it) } ?: emptyMap()
-        val a = request("GET", "$https/radio/channels", null, headers) ?: return Listed.Problem(unreached)
+        val a = request("GET", "$https/radio/channels", null, headers)
         return when (a.status) {
             200 -> {
                 val j = json(a.body) ?: return Listed.Problem("a 200 that isn't a Channel list")
@@ -109,7 +109,7 @@ class RadioLink(
                 }
                 if (list.isEmpty()) { forget(); return Listed.Pairing }
                 etag = a.headers["etag"]
-                Listed.List(j.optString("radio"), list, changed = true).also { last = it }
+                Listed.Got(j.optString("radio"), list, changed = true).also { last = it }
             }
             304 -> last?.copy(changed = false) ?: run { etag = null; Listed.Problem("304 with no list kept") }
             403 -> { forget(); Listed.Pairing }
@@ -141,24 +141,21 @@ class RadioLink(
     }
 
     /** The key was refused with 410 somewhere else (a join): make a new one. */
-    fun removed() { forget(); keys.renew() }
+    @Synchronized fun removed() { forget(); keys.renew() }
 
     private fun forget() { etag = null; last = null }
 
-    private var unreached = ""
-
-    /** A signed request, or null if no answer came. On 401 Clock it tries once more; on 410 it makes a new key. */
-    private fun request(method: String, url: String, body: ByteArray?, headers: Map<String, String> = emptyMap()): HttpAnswer? {
+    /** A signed request; status 0 if no answer came, with why as its body. On 401 Clock it tries once more; on 410 it makes a new key. */
+    private fun request(method: String, url: String, body: ByteArray?, headers: Map<String, String> = emptyMap()): HttpAnswer {
         for (attempt in 0..1) {
             val a = try {
                 http.request(method, sign(method, url, body), body, headers)
             } catch (e: Exception) {
-                unreached = "can't reach the Channel service (${e.message ?: e.javaClass.simpleName})"
-                return null
+                return HttpAnswer(0, e.message ?: e.javaClass.simpleName)
             }
             val before = offset
             learnDate(a.headers["date"])
-            if (a.status == 401 && error(a) == "clock" && attempt == 0 && offset != before) continue
+            if (a.status == 401 && words(a) == "clock" && attempt == 0 && offset != before) continue
             if (a.status == 410) keys.renew()
             return a
         }
@@ -168,11 +165,12 @@ class RadioLink(
     private fun json(body: String?) = body?.let { runCatching { JSONObject(it) }.getOrNull() }
 
     /** The words of an error answer, `{"error":"Not paired"}`, lower case: the spec writes `Clock`, the service `clock`. */
-    private fun error(a: HttpAnswer) = json(a.body)?.optString("error")?.lowercase()?.ifEmpty { null } ?: a.body?.trim()?.lowercase()
+    private fun words(a: HttpAnswer) = json(a.body)?.optString("error")?.lowercase()?.ifEmpty { null } ?: a.body?.trim()?.lowercase()
 
     private fun problem(a: HttpAnswer): String = when {
-        a.status == 401 && error(a) == "clock" -> "this Radio's clock is more than 5 minutes out"
-        else -> error(a)?.let { "${a.status} $it" } ?: "HTTP ${a.status}"
+        a.status == 0 -> "can't reach the Channel service (${a.body})"
+        a.status == 401 && words(a) == "clock" -> "this Radio's clock is more than 5 minutes out"
+        else -> words(a)?.let { "${a.status} $it" } ?: "HTTP ${a.status}"
     }
 
     private fun retryMs(a: HttpAnswer, otherwise: Long) =

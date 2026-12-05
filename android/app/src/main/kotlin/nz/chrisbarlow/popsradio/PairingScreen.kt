@@ -13,11 +13,6 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import java.util.concurrent.TimeUnit
 
 /**
  * The pairing screen (#208, RFC 0003): what an R1 with no Channels shows, never added or
@@ -99,23 +94,5 @@ class PairingScreen(context: Context) : LinearLayout(context) {
             val px = IntArray(m.width * m.height) { if (m[it % m.width, it / m.width]) Color.BLACK else Color.WHITE }
             return Bitmap.createBitmap(px, m.width, m.height, Bitmap.Config.ARGB_8888)
         }
-    }
-}
-
-/** The HTTP under [RadioLink], through OkHttp. Blocking. */
-class OkHttpLink : RadioLink.Http {
-    private val http = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
-
-    override fun request(method: String, url: String, body: ByteArray?, headers: Map<String, String>): RadioLink.HttpAnswer {
-        val b = Request.Builder().url(url)
-        headers.forEach { (k, v) -> b.header(k, v) }
-        b.method(method, body?.toRequestBody(if (method == "POST") JSON else null))
-        http.newCall(b.build()).execute().use { r ->
-            return RadioLink.HttpAnswer(r.code, r.body.string(), r.headers.associate { (k, v) -> k.lowercase() to v })
-        }
-    }
-
-    private companion object {
-        val JSON = "application/json".toMediaType()
     }
 }

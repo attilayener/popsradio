@@ -94,7 +94,7 @@ class RadioLinkTest {
 
     @Test fun theListComesInThePortalsOrder() {
         val s = Service(answer(200, listJson, "ETag" to "\"7\""))
-        assertEquals(RadioLink.Listed.List("Kitchen R1", listed, changed = true), link(s).channels())
+        assertEquals(RadioLink.Listed.Got("Kitchen R1", listed, changed = true), link(s).channels())
         assertEquals("GET", s.asked.single().first)
         assertTrue(s.asked.single().second.startsWith("https://h/radio/channels?key="))
         assertNull(s.asked.single().third["If-None-Match"])
@@ -104,13 +104,13 @@ class RadioLinkTest {
         val s = Service(answer(200, listJson, "ETag" to "\"7\""), answer(304, null, "ETag" to "\"7\""))
         val l = link(s)
         l.channels()
-        assertEquals(RadioLink.Listed.List("Kitchen R1", listed, changed = false), l.channels())
+        assertEquals(RadioLink.Listed.Got("Kitchen R1", listed, changed = false), l.channels())
         assertEquals("\"7\"", s.asked[1].third["If-None-Match"])
     }
 
     @Test fun badEntriesAreLeftOut() {
         val json = """{"radio":"R","list":[{"ref":"ok_1-A","name":"a"},{"ref":"bad ref","name":"b"},{"name":"c"},{"ref":"x","name":5}]}"""
-        assertEquals(RadioLink.Listed.List("R", listOf(Channel("ok_1-A", "a")), changed = true), link(Service(answer(200, json))).channels())
+        assertEquals(RadioLink.Listed.Got("R", listOf(Channel("ok_1-A", "a")), changed = true), link(Service(answer(200, json))).channels())
     }
 
     @Test fun anEmptyListMeansThePairingScreen() =

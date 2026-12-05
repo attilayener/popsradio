@@ -147,7 +147,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         // RadioService runs exactly while the radio is on the Channel. Started here, in front,
         // because Android only lets a service keep the microphone if it began that way.
         // The Channel list says where to be, or that it's the pairing screen (RFC 0004: fetched at start).
-        if (client?.live != true) fetchList("starting")
+        if (client?.live != true) fetchList("starting") else radioService(true) // in case it couldn't start while asleep
         wake()
         fullScreen()
         ticker.post(tick)
@@ -190,11 +190,26 @@ class MainActivity : Activity(), ChannelClient.Events {
         ticker.removeCallbacks(pollTick); ticker.removeCallbacks(listTick)
         client?.stop()
         client = null
-        stopService(Intent(this, RadioService::class.java))
-        serviceOn = false
+        radioService(false)
     }
 
     private var serviceOn = false
+
+    /**
+     * RadioService on or off. Android lets it start (and keep the microphone) only while the radio
+     * screen is in front; a join with the screen asleep, which only follows the pairing screen, which
+     * stops asking while asleep, is logged rather than crashing.
+     */
+    private fun radioService(on: Boolean) {
+        if (on == serviceOn) return
+        val i = Intent(this, RadioService::class.java)
+        if (!on) { stopService(i); serviceOn = false; return }
+        try {
+            startForegroundService(i); serviceOn = true
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "Couldn't start the radio service from the background: ${e.message}")
+        }
+    }
 
     /**
      * Reads the adb extras and remembers them. Says whether the Channel service changed, which
@@ -252,7 +267,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         hidePairing()
         // RadioService runs while the radio is on a Channel. Started while the radio screen is in
         // front, because Android only lets a service keep the microphone if it began that way.
-        if (!serviceOn) { startForegroundService(Intent(this, RadioService::class.java)); serviceOn = true }
+        radioService(true)
         // The last Channel's words and names don't belong on this one (#116). A rejoin of the
         // same Channel, for a new microphone, keeps them.
         if (transcripts.channel(to)) known.clear()
@@ -276,7 +291,14 @@ class MainActivity : Activity(), ChannelClient.Events {
     private fun <T> ask(work: () -> T, then: (T) -> Unit) {
         val asked = gen
         net.execute {
-            val answer = work()
+            val answer = try {
+                work()
+            } catch (e: Exception) {
+                // Such as the Keystore failing: start again from the Channel list, after a while.
+                Log.w(TAG, "Couldn't ask the Channel service: ${e.message}")
+                ticker.post { if (asked == gen) { ticker.removeCallbacks(listTick); ticker.postDelayed(listTick, listBackoff.next()) } }
+                return@execute
+            }
             ticker.post { if (asked == gen) then(answer) }
         }
     }
@@ -293,7 +315,7 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     private fun onList(got: RadioLink.Listed) {
         when (got) {
-            is RadioLink.Listed.List -> {
+            is RadioLink.Listed.Got -> {
                 listBackoff.reset()
                 if (got.changed) Log.i(TAG, "Channel list for ${got.radio}: ${got.list.joinToString { "#${it.name}" }}")
                 channels = got.list; radioName = got.radio
@@ -317,10 +339,12 @@ class MainActivity : Activity(), ChannelClient.Events {
     private fun showPairing() {
         if (client != null) Log.i(TAG, "No Channels: the pairing screen")
         client?.stop(); client = null
-        if (serviceOn) { stopService(Intent(this, RadioService::class.java)); serviceOn = false }
+        radioService(false)
+        ticker.removeCallbacks(listTick) // the pairing screen's own asking finds out when it's added
         channels = emptyList(); ref = null
         if (pairing.visibility != View.VISIBLE) { pairing.waiting(); pairing.visibility = View.VISIBLE }
-        poll()
+        // Not while the screen is off (RFC 0003): onStart asks again when it comes back.
+        if (getSystemService(PowerManager::class.java).isInteractive) poll()
     }
 
     private fun hidePairing() {

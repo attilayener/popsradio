@@ -98,7 +98,15 @@ class ChannelClient(
         Thread {
             try {
                 // By reference, signed over the WAV (#208). TEMPORARY(hack day): the shared test token too.
-                val words = Transcriber.post(link.transcribeUrl(token, ref, t.who, t.spurt, t.wav), t.wav)
+                val post = { Transcriber.post(link.transcribeUrl(token, ref, t.who, t.spurt, t.wav), t.wav) }
+                val words = try {
+                    post()
+                } catch (e: Transcriber.Refused) {
+                    if (!e.clock) throw e
+                    // RFC 0003 "Clocks": take the service's time from this answer and try once more, signed afresh.
+                    link.learnDate(e.date)
+                    post()
+                }
                 Log.i(TAG, "Transcribed our Turn ${t.spurt} (${"%.1f".format(t.seconds)} s): $words")
             } catch (e: Transcriber.Refused) {
                 Log.w(TAG, "Transcribing our Turn ${t.spurt} was refused: ${e.message}")
