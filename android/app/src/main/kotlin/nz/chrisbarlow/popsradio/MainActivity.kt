@@ -19,9 +19,9 @@ import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
-import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
