@@ -32,8 +32,10 @@ CH2=android-429-b
 NAME=${NAME:-"Pop's phone"}
 
 fail() { echo "FAILED: $*"; echo "--- the app"; cat "$log" || true; exit 1; }
-# Waits up to $1 s for the app's log to have a line matching $2.
-seen() { for _ in $(seq 1 $(( $1 * 2 ))); do grep -qE "$2" "$log" && return 0; sleep 0.5; done; return 1; }
+# Waits up to $1 s for the app's log to have a line matching $2, after the last `mark`.
+from=1
+mark() { from=$(( $(wc -l < "$log") + 1 )); }
+seen() { for _ in $(seq 1 $(( $1 * 2 ))); do tail -n +"$from" "$log" | grep -qE "$2" && return 0; sleep 0.5; done; return 1; }
 admin() { curl -s -o "$OUT/admin.json" -w '%{http_code}' -X "$1" -H 'Content-Type: application/json' \
   ${3:+--data "$3"} "$BASE/admin$2?token=$TOKEN"; }
 shot() { adb exec-out screencap -p > "$OUT/$1.png"; echo "Screenshot $1.png"; }
@@ -49,7 +51,15 @@ ref1=$(echo "$refs" | jq -r --arg n "$CH1" '.list[] | select(.name == $n) | .ref
 ref2=$(echo "$refs" | jq -r --arg n "$CH2" '.list[] | select(.name == $n) | .ref')
 BASE=$BASE TOKEN=$TOKEN nohup node "$here/ios/ci/second-member.mjs" "$CH1" Nana > "$OUT/nana.log" 2>&1 &
 nana=$!
-trap 'kill $nana 2>/dev/null || true; kill $logcat 2>/dev/null || true' EXIT
+logcat=""
+cleanup() {
+  kill "$nana" 2>/dev/null || true
+  [ -z "$logcat" ] || kill "$logcat" 2>/dev/null || true
+  # Step 5's settings, put back even if it failed.
+  adb shell wm density reset > /dev/null 2>&1 || true
+  adb shell settings put system font_scale 1.0 > /dev/null 2>&1 || true
+}
+trap cleanup EXIT
 
 # 1. Pairing. -g grants the microphone, so no dialog covers the screen; the test tone is used anyway.
 adb install -r -g "$APK"
@@ -79,13 +89,15 @@ tone() { (cd "$here/service" && BASE=$BASE TOKEN=$TOKEN node test/tone-talker.mj
 tone 3 > "$OUT/tone-talker.log" 2>&1 || { cat "$OUT/tone-talker.log"; fail "the tone talker's Turn failed"; }
 seen 10 "Heard a Turn from [0-9]+, spurt 0: 150 Frames, seq 0 to 149, codec 0$" || fail "the app didn't hear all 150 Frames"
 grep -E "Heard a Turn from" "$log"
+mark
 tone 8 > "$OUT/tone-talker-2.log" 2>&1 &
 talker=$!
 seen 10 "Screen: LISTENING$" || fail "no LISTENING"
+mark # READY from here on is the Turn's end
 sleep 2
 shot listening
 wait $talker || true
-seen 10 "Screen: READY$" || fail "no READY after the Turn"
+seen 10 "Screen: READY$" || fail "no READY after the Turn" || fail "no READY after the Turn"
 
 # 3. The app's own Turn: the talk button held 3 s, found on screen by its words.
 adb shell uiautomator dump /sdcard/ui.xml > /dev/null
@@ -94,6 +106,7 @@ bounds=$(adb shell cat /sdcard/ui.xml | grep -oE 'text="HOLD TO TALK"[^>]*bounds
 read -r x1 y1 x2 y2 <<< "$(echo "$bounds" | tr -c '0-9' ' ')"
 x=$(( (x1 + x2) / 2 )); y=$(( (y1 + y2) / 2 ))
 echo "HOLD TO TALK at $bounds: holding ($x, $y) for 3 s"
+mark
 down=$(date +%s%N)
 adb shell input motionevent DOWN "$x" "$y"
 seen 5 "Screen: TALKING$" || { adb shell input motionevent UP "$x" "$y"; fail "no TALKING"; }

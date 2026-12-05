@@ -15,8 +15,9 @@ class ToneSource(sendCodec: () -> Int) : FrameSource {
     @Volatile private var pacer: Thread? = null
 
     override fun start() {
+        endPacer()
         capture.start()
-        pacer = Thread({
+        val t = Thread({
             val samples = ShortArray(MicSource.SAMPLES)
             val t0 = SystemClock.elapsedRealtime()
             var n = 0
@@ -27,20 +28,30 @@ class ToneSource(sendCodec: () -> Int) : FrameSource {
                 val wait = t0 + n * FrameHeader.FRAME_MS - SystemClock.elapsedRealtime()
                 if (wait > 0) try { Thread.sleep(wait) } catch (_: InterruptedException) { return@Thread }
             }
-        }, "tone").apply { start() }
+        }, "tone")
+        pacer = t // before it starts, so its first look finds itself
+        t.start()
     }
 
     override fun drain(): List<SourceFrame> = capture.drain()
 
     override fun stop() {
-        pacer?.interrupt(); pacer = null
+        endPacer()
         capture.stop()
     }
 
     override fun discard() = capture.discard()
 
     override fun close() {
-        pacer?.interrupt(); pacer = null
+        endPacer()
         capture.release()
+    }
+
+    /** Stops the tone thread and waits for it, so it never adds to the next press's capture. */
+    private fun endPacer() {
+        val t = pacer ?: return
+        pacer = null
+        t.interrupt()
+        t.join(100)
     }
 }

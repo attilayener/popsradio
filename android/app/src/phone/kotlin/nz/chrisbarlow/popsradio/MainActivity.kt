@@ -186,6 +186,8 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     /** Joins the Channel [to], by its reference, leaving the one it was on. */
     private fun join(to: String) {
+        // Moved while the button is down (the Channel list changed): that press ends with the old Channel.
+        if (buttonDown) { buttonDown = false; onChannel.released() }
         client?.stop()
         ref = to
         hidePairing()
@@ -205,7 +207,7 @@ class MainActivity : Activity(), ChannelClient.Events {
             OpenAtPress(m)
         }
         // TEMPORARY(hack day): the shared test token, baked in from secrets.properties.
-        client = ChannelClient(link, BuildConfig.TEST_TOKEN, to, channel, this, source, SinkFanOut(PlaybackSink(), counter))
+        client = ChannelClient(link, BuildConfig.TEST_TOKEN, to, channel, this, source, SinkFanOut(PlaybackSink(), heardTurns))
             .also { it.start() }
         refresh()
     }
@@ -670,7 +672,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     }
 
     /** Counts each heard Turn's Frames for the log. Sink calls come on the network thread. */
-    private val counter = object : FrameSink {
+    private val heardTurns = object : FrameSink {
         private val heard = HeardTurns()
         override fun frame(header: FrameHeader, audio: ByteArray) = heard.frame(header)
         override fun ended(who: Int) { heard.ended(who)?.let { Log.i(TAG, it) } }
