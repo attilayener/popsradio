@@ -25,7 +25,9 @@
 #    a second ends the Turn; Nana counts its Frames.
 # 5. A swipe left moves it to the second Channel.
 # 6. A screenshot at twice the font size on a screen 320 dp wide.
-# 7. Leave, from the Channel list: the service stops.
+# 7. The Account closed (#465): CLOSED with its line, the notification saying so; restored,
+#    back on its Channel. Screenshots: closed, closed-notification.
+# 8. Leave, from the Channel list: the service stops.
 set -euo pipefail
 
 : "${BASE:?}" "${TOKEN:?}" "${APK:?}" "${EMU_BASE:?}" "${OUT:?}"
@@ -57,7 +59,10 @@ ref2=$(echo "$refs" | jq -r --arg n "$CH2" '.list[] | select(.name == $n) | .ref
 BASE=$BASE TOKEN=$TOKEN nohup node "$here/ios/ci/second-member.mjs" "$CH1" Nana > "$OUT/nana.log" 2>&1 &
 nana=$!
 logcat=""
+suspended=""
 cleanup() {
+  # Step 7's suspension, undone even if it failed.
+  [ -z "$suspended" ] || admin POST /beta/accounts/first/restore > /dev/null || true
   kill "$nana" 2>/dev/null || true
   [ -z "$logcat" ] || kill "$logcat" 2>/dev/null || true
   # Step 5's settings, put back even if it failed.
@@ -205,7 +210,40 @@ adb shell wm density reset
 adb shell settings put system font_scale 1.0
 sleep 3
 
-# 7. Leave, from the Channel list under the Channel's name: off the Channel, the service stopped.
+# 7. The Account closed (#465, RFC 0008): a Steward suspends it through the admin API's local
+#    twin. The connection closes with `closed`: CLOSED, its line where the newest Transcript
+#    sits, the service let go and its notification saying CLOSED. A press only buzzes, since the
+#    wait isn't over. Restored, it's back on #$CH2 at the next check, a minute after the close.
+mark
+status=$(admin POST /beta/accounts/first/suspend)
+[ "$status" = 200 ] || { cat "$OUT/admin.json"; fail "couldn't suspend the Account: HTTP $status"; }
+suspended=yes
+seen 15 "The Account is closed \(closed with \`closed\`\): checking again in 60 s$" || fail "the app didn't see the Account close"
+seen 5 "Screen: CLOSED$" || fail "no CLOSED"
+seen 5 "Notification: #$CH2, CLOSED\. This Account isn't open just now\. Ask its Owner\., and the service lets go$" || fail "the notification didn't say CLOSED"
+seen 5 "Radio service: off$" || fail "the service didn't let go"
+adb shell uiautomator dump /sdcard/ui.xml > /dev/null
+adb shell cat /sdcard/ui.xml | grep -qF "text=\"This Account isn't open just now. Ask its Owner.\"" || fail "no closed line on the screen"
+sleep 1
+shot closed
+adb shell cmd statusbar expand-notifications
+sleep 2
+shot closed-notification
+adb shell cmd statusbar collapse
+sleep 1
+mark
+adb shell input swipe "$x" "$y" "$x" "$y" 300 # a press of the talk button
+sleep 2
+tail -n +"$from" "$log" | grep -q "Fetching the Channel list" && fail "a press fetched the list before Retry-After"
+status=$(admin POST /beta/accounts/first/restore)
+[ "$status" = 200 ] || { cat "$OUT/admin.json"; fail "couldn't restore the Account: HTTP $status"; }
+suspended=""
+seen 75 "The Account is open again$" || fail "it didn't see the Account open again"
+seen 15 "On #$CH2 as $NAME, with 1 on$" || fail "it isn't back on #$CH2"
+echo "Closed, then open again:"
+grep -E "Account is (closed|open)|Not fetching|Screen: CLOSED|lets go" "$log" | tail -n 8
+
+# 8. Leave, from the Channel list under the Channel's name: off the Channel, the service stopped.
 mark
 tap() {
   adb shell uiautomator dump /sdcard/ui.xml > /dev/null

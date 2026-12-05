@@ -211,9 +211,11 @@ jobs:
       # talk button by touch, reaches the scripted Member Nana. With the screen off (#430), its
       # foreground service keeps it on: a scripted Member's Turn is heard and played (the log
       # counts the Frames), and a headset button's press-to-talk reaches Nana. A swipe changes
-      # Channel, and Leave stops the service.
+      # Channel. A Steward suspends the Account (#465): CLOSED with its line, the service let go
+      # and its notification saying CLOSED; restored, it's back on its Channel. Leave stops the
+      # service.
       # Screenshots of pairing, READY, LISTENING, TALKING, the Transcripts, the notification,
-      # large text and the Channel list.
+      # large text, CLOSED and its notification, and the Channel list.
       - name: The phone app on a Channel
         uses: reactivecircus/android-emulator-runner@v2
         env:

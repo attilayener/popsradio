@@ -49,6 +49,7 @@ import java.time.LocalDate
  * - **Talking:** a big HOLD TO TALK button, with every state's word and colour ([RadioState]),
  *   the Members' names and the Radio sounds. The microphone is asked for at the first press.
  * - **Transcripts:** newest first, the paused line where the newest sits, and the Private chip.
+ * - **A closed Account:** CLOSED, with its line where the newest Transcript sits (#465).
  *
  * A debug build can be pointed at another Channel service, such as `wrangler dev`, and can send
  * a test tone in place of the microphone (CI's emulator has none). Both are remembered:
@@ -78,7 +79,7 @@ class MainActivity : Activity(), PhoneRadio.Screen {
     private val ticker = Handler(Looper.getMainLooper())
     private var drawnOn: LocalDate? = null
     private var chipShows: Boolean? = null
-    private var pausedShows: String? = null
+    private var lineShows: String? = null // the closed or paused line last drawn (#465, #371)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -359,7 +360,8 @@ class MainActivity : Activity(), PhoneRadio.Screen {
 
     private fun pressed() {
         if (radio.buttonDown) return
-        if (!radio.mayTalk()) { askForMicrophone(); return }
+        // Closed, a press only buzzes and checks again (#465): it needn't ask for the microphone.
+        if (!radio.mayTalk() && !radio.isClosed) { askForMicrophone(); return }
         radio.pressed()
     }
 
@@ -491,19 +493,18 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         }
     }
 
-    private fun pausedLine() = radio.client?.let { it.paused.line(it.serviceNow()) }
-
-    /** The list again, the paused line where the newest sits: at most 21 short rows. */
+    /** The list again, the closed or paused line where the newest sits: at most 21 short rows. */
     private fun showTranscripts() {
         transcriptRows.removeAllViews()
         drawnOn = LocalDate.now()
-        pausedShows = pausedLine()
-        pausedShows?.let { transcriptRows.addView(pausedRow(it)) }
+        lineShows = radio.steadyLine()
+        lineShows?.let { transcriptRows.addView(steadyRow(it)) }
         radio.transcripts.items.forEachIndexed { i, t -> transcriptRows.addView(transcriptRow(t, newest = i == 0)) }
-        transcriptScroll.visibility = if (radio.transcripts.items.isEmpty() && pausedShows == null) View.GONE else View.VISIBLE
+        transcriptScroll.visibility = if (radio.transcripts.items.isEmpty() && lineShows == null) View.GONE else View.VISIBLE
     }
 
-    private fun pausedRow(line: String) = TextView(this).apply {
+    /** The closed or paused line: plain, in the older Transcripts' ink, with no colour of its own. */
+    private fun steadyRow(line: String) = TextView(this).apply {
         text = line
         textSize = 16f
         setTypeface(typeface, Typeface.ITALIC)
@@ -532,8 +533,8 @@ class MainActivity : Activity(), PhoneRadio.Screen {
     private val tick = object : Runnable {
         override fun run() {
             showMode()
-            // Past midnight ("Yesterday 7:51"), or the paused line came or went (#371).
-            if (drawnOn != LocalDate.now() || pausedLine() != pausedShows) showTranscripts()
+            // Past midnight ("Yesterday 7:51"), or the closed or paused line came or went (#465, #371).
+            if (drawnOn != LocalDate.now() || radio.steadyLine() != lineShows) showTranscripts()
             ticker.postDelayed(this, 1_000)
         }
     }
