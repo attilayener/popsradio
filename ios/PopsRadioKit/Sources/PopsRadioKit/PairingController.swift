@@ -234,8 +234,8 @@ public final class PairingController {
         return nil
     }
 
-    /// `wss://host` as `https://host`, and `ws://` as `http://`.
-    static func httpBase(_ service: URL) -> String {
+    /// `wss://host` as `https://host`, and `ws://` as `http://`. Transcripts (#304) ask the same way.
+    nonisolated static func httpBase(_ service: URL) -> String {
         var c = URLComponents(url: service, resolvingAgainstBaseURL: false) ?? URLComponents()
         switch c.scheme?.lowercased() {
         case "ws": c.scheme = "http"
