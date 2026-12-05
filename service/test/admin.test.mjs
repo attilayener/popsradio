@@ -44,6 +44,8 @@ function envWith() {
         if (method === "roleOf") return "owner";
         // The paired Radios a change might tell (#207): none here.
         if (method === "pairedRadios") return [];
+        // Its region (#336): none here, so a new Channel's object isn't placed.
+        if (method === "region") return null;
         // Not suspended by a Steward (#343).
         if (method === "suspended") return false;
         calls.push([method, ...args]);

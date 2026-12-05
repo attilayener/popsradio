@@ -15,6 +15,7 @@ import { testRadio } from "./pair-radio.mjs";
 
 const { ROUTES } = await import("../src/index.ts");
 const { signIn } = await import("../src/sign-in.ts");
+const { hashOf } = await import("../src/random.ts");
 
 const B = "id(bea)";
 const B_INVITE = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1";
@@ -606,4 +607,60 @@ test("signing a Radio in (#320) reaches only an Account the Person is in, and ne
   const list = await (await call("/radio/channels")).json();
   assert.deepEqual(list.list.map((c) => c.name), ["garden"]);
   assert.equal((await call(`/ref/${ctx.a.kitchen.ref}/ws`, UPGRADE)).status, 404);
+});
+
+/**
+ * A third Account, C, started the only way a new Account starts (#336): an Invite to start
+ * a new Account, accepted. Its Owner, Cat, sees nothing of A or B on any Portal route:
+ * aimed at their things, every answer is as for things in no Account and changes nothing;
+ * naming A or B in the Pops-Account header is 404; and what C's own routes answer holds
+ * nothing of A's or B's.
+ */
+test("a third Account, started from an Invite, sees nothing of A or B, and changes nothing of theirs", async () => {
+  const ctx = await twoAccounts();
+  const { w } = ctx;
+  const CAT = { as: "cat@example.com" };
+  const token = "a-new-account-invite-token-for-cat";
+  await w.env.DIRECTORY.get().makeInvite({ id: "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1", hash: await hashOf(token), account: null, email: CAT.as, role: "owner", channels: [], by: "steve@example.com" }, Date.now());
+  const started = await w.call("/portal/api/invites/accept", { method: "POST", as: CAT.as, body: { token, name: "Cat's lot", region: "weur" } });
+  assert.equal(started.status, 201);
+  const C = (await started.json()).account;
+  assert.ok(![FIRST, B].includes(C), "C is a new Account");
+  assert.equal(w.hints.get(C), "weur", "C's register is made in its region");
+  assert.equal((await w.call("/portal/api/channels", { method: "POST", as: CAT.as, body: { name: "patio" } })).status, 201, "C has a Channel of its own");
+
+  // What only A or B has.
+  const secrets = [...ctx.secrets, "kitchen", ctx.a.kitchen.ref, ctx.a.radio, "chris@example.com", "ada@example.com", "pat@example.com", "Dinner's at six", "Kitchen R1", FIRST];
+  const portal = Object.entries(CASES).filter(([route]) => route.split(" ")[1].startsWith("/portal/api/") && !isSteward(route.split(" ")[1]));
+  for (const [route, c] of portal) {
+    const before = state(w);
+    if (c.aimed) {
+      const [targets, nowhere] = { people: [ctx.people, ctx.nobody], invites: [ctx.invites, ctx.noInvite], radios: [ctx.radios, ctx.nowhereRadio] }[c.on] ?? [ctx.targets, ctx.nowhere];
+      // A's things as well as B's: to C, both are another Account's.
+      const theirs = { people: [{ who: "chris@example.com" }, { who: "pat@example.com" }], radios: [{ name: "Kitchen R1", ref: ctx.a.radio, code: "ZZZZZZ" }], invites: [] }[c.on] ?? [{ ref: ctx.a.kitchen.ref, name: "kitchen" }];
+      for (const target of [...targets, ...theirs]) {
+        target.name ??= target.who;
+        for (const [i, req] of c.aimed(target, ctx).entries()) {
+          const atThem = await answer(await w.call(req.path, { ...req, ...CAT }));
+          const there = c.aimed(nowhere, ctx)[i];
+          const atNowhere = await answer(await w.call(there.path, { ...there, ...CAT }));
+          assert.equal(atThem, atNowhere, `${route} #${i} at ${target.name}: as for one in no Account`);
+        }
+      }
+      assert.deepEqual(state(w), before, `${route} aimed at A or B changed something`);
+    } else {
+      for (const req of c.implicit(ctx)) {
+        const r = await w.call(req.path, { ...req, ...CAT });
+        const text = await r.text();
+        for (const s of secrets) assert.ok(!text.toLowerCase().includes(s.toLowerCase()), `${route} answered C's Owner with ${s}: ${text}`);
+        if (NO_ACCOUNT.includes(req.path)) continue;
+        for (const other of [FIRST, B]) {
+          const named = await w.call(req.path, { ...req, ...CAT, headers: { ...req.headers, "Pops-Account": other } });
+          assert.equal(named.status, 404, `${route} naming ${other}`);
+        }
+      }
+      const after = state(w);
+      assert.deepEqual([after.A, after.B], [before.A, before.B], `${route} changed A or B`);
+    }
+  }
 });

@@ -2,11 +2,11 @@
 // full with its notes, the Accounts with their usage counts, and the Steward record, and
 // wires a Steward's notes, decisions, quotas and suspensions. The logic is in beta.js,
 // where the tests can reach it.
-import { betaApi, statusText, placeText, groupText, emptyText, recordText } from "./beta.js?v=343-accounts";
-import { filtered, statusChoices, countryChoices, answerRows, decisions, decisionText, decidedText, noteProblem, idFromHash } from "./beta.js?v=343-accounts";
-import { inviteActions, inviteActionText, inviteStateText, invitedText, revokedText, revokeInviteWarning, INVITED_NOTE } from "./beta.js?v=343-accounts";
-import { accountTitle, usageRows, accountStatus, quotaProblem, quotaMinutes, accountActions, suspendWarning, suspendedText, restoredText, quotaSetText, MAX_QUOTA } from "./beta.js?v=343-accounts";
-import { whenText } from "./portal.js?v=333-invite";
+import { betaApi, statusText, placeText, groupText, emptyText, recordText } from "./beta.js?v=336-start";
+import { filtered, statusChoices, countryChoices, answerRows, decisions, decisionText, decidedText, noteProblem, idFromHash } from "./beta.js?v=336-start";
+import { inviteActions, inviteActionText, inviteStateText, invitedText, revokedText, revokeInviteWarning, INVITED_NOTE } from "./beta.js?v=336-start";
+import { accountTitle, usageRows, accountStatus, quotaProblem, quotaMinutes, accountActions, suspendWarning, suspendedText, restoredText, quotaSetText, MAX_QUOTA } from "./beta.js?v=336-start";
+import { whenText } from "./portal.js?v=336-start";
 
 const api = betaApi();
 const $ = (id) => document.getElementById(id);

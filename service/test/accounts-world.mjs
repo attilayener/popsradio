@@ -48,6 +48,20 @@ export async function accessToken(claims) {
   return `${head}.${b64url(new Uint8Array(sig))}`;
 }
 
+/** ctx.storage.transactionSync, on Node's SQLite: `fn` whole, or rolled back if it throws (#336). */
+function transaction(s, fn) {
+  s.exec("SAVEPOINT tx");
+  try {
+    const r = fn();
+    s.exec("RELEASE tx");
+    return r;
+  } catch (e) {
+    s.exec("ROLLBACK TO tx");
+    s.exec("RELEASE tx");
+    throw e;
+  }
+}
+
 /** The id the stand-in namespace gives the object named `name`, as `idFromName(name).toString()` would. */
 export const idOf = (name) => `id(${name})`;
 /** The first Account's id: its register is the object today's one Account has always had. */
@@ -58,7 +72,7 @@ export const FIRST = idOf("account");
  * storage by id, and `transcripts` each Channel object's kept Transcripts by its name;
  * pass in another world's to carry them over.
  */
-export function world(vars = {}, { stores = new Map(), transcripts = new Map(), channelCalls = [] } = {}) {
+export function world(vars = {}, { stores = new Map(), transcripts = new Map(), channelCalls = [], hints = new Map(), made = { n: 0 } } = {}) {
   const sql = (id) => {
     if (!stores.has(id)) stores.set(id, sqlStorage());
     return stores.get(id);
@@ -90,19 +104,25 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
     ACCOUNT: {
       idFromName: (name) => ({ toString: () => idOf(name) }),
       idFromString: (id) => id,
-      get(id) {
+      /** A new Account's id (#336): a new object's, never one that exists. */
+      newUniqueId: () => ({ toString: () => idOf(`unique-${++made.n}`) }),
+      get(id, options) {
         assert.equal(typeof id, "string", "a register is reached by its Account's id");
+        // The location hint each object was first got with (#336): only the first get() places it.
+        if (!hints.has(id)) hints.set(id, options?.locationHint ?? null);
         if (!registers.has(id)) registers.set(id, new Account({ storage: { sql: sql(id) } }, env));
         return registers.get(id);
       },
     },
     DIRECTORY: {
       idFromName: (name) => (assert.equal(name, "directory"), name),
-      get: () => (dir ??= new Directory({ storage: { sql: sql("directory"), setAlarm: async (at) => void (alarms.directory = at) } }, env)),
+      get: () => (dir ??= new Directory({ storage: { sql: sql("directory"), setAlarm: async (at) => void (alarms.directory = at), transactionSync: (fn) => transaction(sql("directory"), fn) } }, env)),
     },
     CHANNEL: {
       idFromName: (name) => name,
-      get: (object) => ({
+      get: (object, options) => (hints.has(object) || hints.set(object, options?.locationHint ?? null), {
+        place: async (region) => void channelCalls.push(["place", object, region]),
+        suspend: async (on) => void channelCalls.push(["suspend", object, on]),
         fetch: async (request) => (channelCalls.push(["join", object, new URL(request.url).searchParams.get("name")]), new Response(`joined ${object}`)),
         transcripts: async (before) => (transcripts.get(object) ?? []).filter((t) => t.at < before),
         isPrivate: async () => false,
@@ -117,14 +137,17 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
   };
 
   /** The Worker's answer to `path`, as the test token, a Person (`as` an email) or a service token (`as` `service:<id>`). */
-  async function call(path, { method = "GET", body, rawBody, as, token, headers = {} } = {}) {
+  async function call(path, { method = "GET", body, rawBody, as, token, headers = {}, cf } = {}) {
     const h = { ...headers };
     if (as) h["Cf-Access-Jwt-Assertion"] = await accessToken(as.startsWith("service:") ? { common_name: as.slice(8) } : { email: as });
     if (body !== undefined) h["Content-Type"] = "application/json";
     const url = new URL(`https://pops-api.chrisbarlow.nz${path}`);
     if (token) url.searchParams.set("token", token);
     const sent = rawBody ?? (body !== undefined ? JSON.stringify(body) : undefined);
-    return worker.fetch(new Request(url, { method, headers: h, ...(sent !== undefined && { body: sent }), ...(sent instanceof ReadableStream && { duplex: "half" }) }), env);
+    const request = new Request(url, { method, headers: h, ...(sent !== undefined && { body: sent }), ...(sent instanceof ReadableStream && { duplex: "half" }) });
+    // Where Cloudflare says the request came from (#336: an Account's default region).
+    if (cf) Object.defineProperty(request, "cf", { value: cf });
+    return worker.fetch(request, env);
   }
 
   /** Joins a Channel by name as the test token, as a Radio does; the object it reached, or the refusal. */
@@ -142,6 +165,8 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
     stores,
     transcripts,
     channelCalls,
+    /** The location hint each object (an Account's register, a Channel's object) was first got with, or null for none (#336). */
+    hints,
     outbox,
     clock,
     turnstile,
@@ -162,6 +187,6 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
       sql("directory").exec("INSERT INTO persons (who, account, role) VALUES (?, ?, ?)", who.toLowerCase(), account, role);
     },
     /** A fresh service over the same storage, as after a deploy. */
-    restart: (more = {}) => world({ ...vars, ...more }, { stores, transcripts, channelCalls }),
+    restart: (more = {}) => world({ ...vars, ...more }, { stores, transcripts, channelCalls, hints, made }),
   };
 }
