@@ -1,0 +1,268 @@
+import Foundation
+
+/// One Radio's connection to one Channel, joined by name (#299): it connects, stays on
+/// with pings, rejoins after a drop with backoff, and keeps the Members list.
+///
+/// Pure logic over two seams, a `WebSocketConnector` and a `SessionClock`, so `swift test`
+/// drives it with fakes. Call it, and deliver its events and timers, on one queue (the
+/// main queue in the app).
+///
+/// `start()` and `stop()` are the only controls, so Apple's Push to Talk framework can
+/// drive them later (#294, #310) the way the app's foreground and background do now.
+/// The Floor and audio (#300, #301) sit on top: `onMessage` and `onFrame` hear the rest
+/// of the wire, and `send(_:)` talks back.
+public final class ChannelSession {
+    public enum State: Equatable, Sendable {
+        /// Not started, or stopped (the app left the foreground).
+        case stopped
+        /// A WebSocket is opening, or open and waiting for `joined`.
+        case connecting
+        /// On the Channel.
+        case joined
+        /// Off the Channel, waiting to try again.
+        case reconnecting
+        /// Off for good: reconnecting won't mend it, so a person must (new settings, then `start()`).
+        case closed(Refusal)
+    }
+
+    /// Why a session gave up.
+    public enum Refusal: Equatable, Sendable {
+        /// HTTP 401: the shared test token is wrong.
+        case wrongToken
+        /// HTTP 400 or 404 before the upgrade: no Channel of that name, archived, or a bad name.
+        case noSuchChannel
+        /// The service closed the connection because an Admin archived or deleted the Channel.
+        case channelGone
+    }
+
+    /// What the screen shows (docs/client-behaviour.md, "States and sounds").
+    public enum Screen: Equatable, Sendable {
+        /// Grey `#555555`.
+        case connecting
+        /// The Channel's own states; READY (`#4A4A4A`) until #300 adds the Floor's.
+        case ready
+        case closed(Refusal)
+    }
+
+    public private(set) var state: State = .stopped
+
+    /// READY while joined, and for up to 2 s after a drop while it rejoins; else CONNECTING.
+    public var screen: Screen {
+        switch state {
+        case .joined: return .ready
+        case .closed(let why): return .closed(why)
+        default: return grace == nil ? .connecting : .ready
+        }
+    }
+
+    /// This Radio's sender id, while joined.
+    public private(set) var you: UInt16?
+
+    /// Who is on the Channel, this Radio included, by sender id. During a short drop, the last
+    /// ones seen; otherwise empty while off.
+    public var members: [Member] {
+        onChannel.sorted().compactMap { id in names[id].map { Member(id: id, name: $0) } }
+    }
+
+    public var channel: String { address.channel }
+
+    /// Called after anything above changes.
+    public var onChange: (() -> Void)?
+    /// Every message from the service, after the session has acted on it: `joined`, `member`,
+    /// `granted`, `talking`, `end` and the rest. Not `pong`.
+    public var onMessage: ((ServiceMessage) -> Void)?
+    /// Each Frame heard, already checked by `Frame.decode`.
+    public var onFrame: ((Frame) -> Void)?
+
+    /// The first wait before reconnecting, and the longest (docs/protocol.md "Reconnecting").
+    public static let firstWait: TimeInterval = 1
+    public static let longestWait: TimeInterval = 30
+    /// How long a drop keeps the screen before it shows CONNECTING (docs/client-behaviour.md, #112).
+    public static let dropGrace: TimeInterval = 2
+    /// Ping this often, and treat the link as down with no pong this long after (docs/protocol.md
+    /// "Keeping the Connection Alive").
+    public static let pingEvery: TimeInterval = 30
+    public static let pongWithin: TimeInterval = 10
+
+    private let address: ChannelAddress
+    private let connector: WebSocketConnector
+    private let clock: SessionClock
+    private let jitter: () -> Double
+    private var socket: WebSocketConnection?
+    /// Counts sockets, so a late event from an old one is known and ignored.
+    private var generation = 0
+    private var agreement = Subprotocol.check(selected: nil)
+    private var wait = firstWait
+    private var retry: SessionTimer?
+    private var ping: SessionTimer?
+    private var pongDue: SessionTimer?
+    /// Set while a short drop keeps the screen.
+    private var grace: SessionTimer?
+    private var onChannel: Set<UInt16> = []
+    private var names: [UInt16: String] = [:]
+
+    /// `jitter` gives the random part of each wait, from 0 up to 1 (seconds).
+    public init(address: ChannelAddress, connector: WebSocketConnector, clock: SessionClock,
+                jitter: @escaping () -> Double = { Double.random(in: 0..<1) }) {
+        self.address = address
+        self.connector = connector
+        self.clock = clock
+        self.jitter = jitter
+    }
+
+    /// The last name this Radio saw for a sender id, even after it went off the Channel.
+    public func name(of id: UInt16) -> String? { names[id] }
+
+    /// Come on the Channel, from stopped or closed. While it's already trying, nothing changes.
+    public func start() {
+        switch state {
+        case .stopped, .closed: break
+        default: return
+        }
+        wait = Self.firstWait
+        connect()
+    }
+
+    /// Leave the Channel: close the WebSocket and stop every timer. CONNECTING at once on the next `start()`.
+    public func stop() {
+        let old = socket
+        stopListening()
+        endGrace()
+        old?.close(code: 1000, reason: "bye")
+        state = .stopped
+        changed()
+    }
+
+    /// Send a control message, if connected. Returns false when there's no WebSocket to send it on.
+    @discardableResult
+    public func send(_ message: RadioMessage) -> Bool {
+        guard let socket else { return false }
+        socket.send(text: message.text)
+        return true
+    }
+
+    /// Send a Frame, if joined. Returns false when it wasn't sent (off the Channel, or too big).
+    @discardableResult
+    public func send(_ frame: Frame) -> Bool {
+        guard state == .joined, let socket, let bytes = frame.encoded() else { return false }
+        socket.send(data: bytes)
+        return true
+    }
+
+    private func connect() {
+        generation += 1
+        let mine = generation
+        state = .connecting
+        agreement = Subprotocol.check(selected: nil)
+        socket = connector.open(address.url, protocols: Subprotocol.offered) { [weak self] event in
+            guard let self, self.generation == mine else { return }
+            self.handle(event)
+        }
+        changed()
+    }
+
+    /// Off the Channel: close the socket (with `code`) and try again after the wait, which doubles each time.
+    private func reconnect(closing code: UInt16 = 1000, _ reason: String = "reconnecting") {
+        let old = socket
+        let wasJoined = state == .joined
+        let delay = wait + jitter()
+        wait = min(wait * 2, Self.longestWait)
+        stopListening()
+        old?.close(code: code, reason: reason)
+        // Only a drop from the Channel starts the grace: a failed rejoin doesn't extend it.
+        if wasJoined {
+            grace = clock.after(Self.dropGrace) { [weak self] in self?.endGrace(); self?.changed() }
+        } else if grace == nil {
+            onChannel = []
+        }
+        state = .reconnecting
+        retry = clock.after(delay) { [weak self] in self?.connect() }
+        changed()
+    }
+
+    private func give(up why: Refusal) {
+        let old = socket
+        stopListening()
+        endGrace()
+        old?.close(code: 1000, reason: "bye")
+        state = .closed(why)
+        changed()
+    }
+
+    /// Forgets the socket and its timers; its late events are no longer listened to.
+    private func stopListening() {
+        generation += 1
+        socket = nil
+        you = nil
+        for t in [ping, pongDue, retry] { t?.cancel() }
+        ping = nil
+        pongDue = nil
+        retry = nil
+    }
+
+    private func endGrace() {
+        grace?.cancel()
+        grace = nil
+        onChannel = []
+    }
+
+    private func sendPing() {
+        send(.ping)
+        pongDue = clock.after(Self.pongWithin) { [weak self] in self?.reconnect(closing: 1000, "no pong") }
+        ping = clock.after(Self.pingEvery) { [weak self] in self?.sendPing() }
+    }
+
+    private func handle(_ event: WebSocketEvent) {
+        switch event {
+        case .opened(let selected):
+            agreement = Subprotocol.check(selected: selected)
+            if case .failed = agreement {
+                // Fail the connection (RFC 6455 4.1): it was never on the Channel.
+                return reconnect(closing: 1002, "subprotocol")
+            }
+            ping = clock.after(Self.pingEvery) { [weak self] in self?.sendPing() }
+        case .text(let text):
+            handle(ServiceMessage.decode(text))
+        case .binary(let data):
+            if let frame = Frame.decode(data) { onFrame?(frame) }
+        case .closed(_, let reason):
+            if reason == "archived" || reason == "deleted" { give(up: .channelGone) } else { reconnect() }
+        case .failed(let status, _):
+            switch status {
+            case 401: give(up: .wrongToken)
+            case 400, 404: give(up: .noSuchChannel)
+            default: reconnect() // no answer, 409 Channel full, a 5xx: try again
+            }
+        }
+    }
+
+    private func handle(_ message: ServiceMessage) {
+        switch message {
+        case .joined(let joined):
+            if let failure = Subprotocol.check(joined: joined, against: agreement) {
+                // A service fault, not something to work round (docs/protocol.md "When they disagree").
+                return reconnect(closing: failure.closeCode, failure.reason)
+            }
+            wait = Self.firstWait // only a good join resets it, so a faulty service isn't hammered
+            endGrace()
+            you = joined.you
+            onChannel = Set(joined.members.map(\.id))
+            for m in joined.members { names[m.id] = m.name }
+            state = .joined
+            changed()
+        case .member(let m, let present):
+            names[m.id] = m.name
+            if present { onChannel.insert(m.id) } else { onChannel.remove(m.id) }
+            changed()
+        case .pong:
+            pongDue?.cancel()
+            pongDue = nil
+            return
+        default:
+            break
+        }
+        onMessage?(message)
+    }
+
+    private func changed() { onChange?() }
+}
