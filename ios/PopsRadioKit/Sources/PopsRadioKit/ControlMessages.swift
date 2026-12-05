@@ -18,10 +18,11 @@ public struct Member: Hashable, Sendable, Codable {
 
 /// `joined`: sent straight after the Radio connects.
 public struct Joined: Hashable, Sendable {
-    /// The connection's version, or nil if it wasn't an integer: `Subprotocol.check(joined:)` decides what that means.
+    /// The connection's version, or nil if it wasn't an integer.
     public var v: Int?
-    /// This Radio's sender id.
-    public var you: UInt16
+    /// This Radio's sender id, or nil if it wasn't one. `Subprotocol.check(joined:against:)` fails
+    /// a `joined` with the wrong `v` or no `you`, so a bad `joined` is still seen and closed on.
+    public var you: UInt16?
     /// The Members on the Channel now, this Radio included. Entries that aren't a Member are skipped.
     public var members: [Member]
     /// Who holds the Floor, or nil for nobody.
@@ -29,7 +30,7 @@ public struct Joined: Hashable, Sendable {
     /// The Channel's mode: true for Private, false for Transcribe.
     public var isPrivate: Bool
 
-    public init(v: Int?, you: UInt16, members: [Member], talking: UInt16?, isPrivate: Bool) {
+    public init(v: Int?, you: UInt16?, members: [Member], talking: UInt16?, isPrivate: Bool) {
         self.v = v
         self.you = you
         self.members = members
@@ -42,20 +43,28 @@ public struct Joined: Hashable, Sendable {
 public struct Transcript: Hashable, Sendable, Codable {
     /// The Talker's sender id.
     public var who: UInt16
-    /// The Talker's name at the time.
-    public var name: String
+    /// The Talker's name at the time, or nil if it came without one.
+    public var name: String?
     /// The Turn's `spurt`.
     public var spurt: UInt16
     public var text: String
-    /// When the Turn ended, in milliseconds since 1970. Unique within a Channel.
-    public var at: Int64
+    /// When the Turn ended, in milliseconds since 1970 (unique within a Channel), or nil if it came without one.
+    public var at: Int64?
 
-    public init(who: UInt16, name: String, spurt: UInt16, text: String, at: Int64) {
+    public init(who: UInt16, name: String?, spurt: UInt16, text: String, at: Int64?) {
         self.who = who
         self.name = name
         self.spurt = spurt
         self.text = text
         self.at = at
+    }
+
+    /// Needs `who`, `spurt` and `text`, as on the R1: a `name` or `at` that isn't one is none.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(who: try c.decode(UInt16.self, forKey: .who), name: try? c.decode(String.self, forKey: .name),
+                  spurt: try c.decode(UInt16.self, forKey: .spurt), text: try c.decode(String.self, forKey: .text),
+                  at: try? c.decode(Int64.self, forKey: .at))
     }
 }
 
@@ -114,8 +123,9 @@ public enum ServiceMessage: Hashable, Sendable {
     case transcript(Transcript)
     /// The Channel's last Transcripts, oldest first. Entries that aren't a Transcript are skipped.
     case transcripts([Transcript])
-    /// The Channel's mode changed: `on` is Private. `who` flipped it.
-    case privateMode(on: Bool, who: UInt16, name: String)
+    /// The Channel's mode changed: `on` is Private. `who` (`name`) flipped it, if it said.
+    /// Only `on` is needed, as on the R1: a mode change is never lost for want of a name.
+    case privateMode(on: Bool, who: UInt16?, name: String?)
     /// This Radio's Channel list changed: fetch it again.
     case channels
     /// The Account's Transcripts are paused until `resumes` (ms since 1970), or have resumed early (nil).
@@ -224,10 +234,9 @@ extension ServiceMessage: Codable {
         case "joined":
             self = .joined(Joined(
                 v: try? c.decode(Int.self, forKey: .v),
-                you: try c.decode(UInt16.self, forKey: .you),
-                members: ((try? c.decodeIfPresent([Lossy<Member>].self, forKey: .members)) ?? nil)?
-                    .compactMap(\.value) ?? [],
-                talking: (try? c.decodeIfPresent(UInt16.self, forKey: .talking)) ?? nil,
+                you: try? c.decode(UInt16.self, forKey: .you),
+                members: (try? c.decode([Lossy<Member>].self, forKey: .members))?.compactMap(\.value) ?? [],
+                talking: try? c.decode(UInt16.self, forKey: .talking),
                 isPrivate: (try? c.decode(Bool.self, forKey: .private)) ?? false))
         case "member":
             self = .member(try Member(from: decoder), present: try c.decode(Bool.self, forKey: .present))
@@ -246,8 +255,8 @@ extension ServiceMessage: Codable {
         case "transcripts":
             self = .transcripts(try c.decode([Lossy<Transcript>].self, forKey: .list).compactMap(\.value))
         case "private":
-            self = .privateMode(on: try c.decode(Bool.self, forKey: .on), who: try who(),
-                                name: try c.decode(String.self, forKey: .name))
+            self = .privateMode(on: try c.decode(Bool.self, forKey: .on), who: try? who(),
+                                name: try? c.decode(String.self, forKey: .name))
         case "channels":
             self = .channels
         case "paused":
@@ -269,7 +278,7 @@ extension ServiceMessage: Codable {
         switch self {
         case .joined(let j):
             try c.encodeIfPresent(j.v, forKey: .v)
-            try c.encode(j.you, forKey: .you)
+            try c.encodeIfPresent(j.you, forKey: .you)
             try c.encode(j.members, forKey: .members)
             try c.encode(j.talking, forKey: .talking) // null for nobody, as the spec shows
             try c.encode(j.isPrivate, forKey: .private)
@@ -287,8 +296,8 @@ extension ServiceMessage: Codable {
             try c.encode(list, forKey: .list)
         case .privateMode(let on, let who, let name):
             try c.encode(on, forKey: .on)
-            try c.encode(who, forKey: .who)
-            try c.encode(name, forKey: .name)
+            try c.encodeIfPresent(who, forKey: .who)
+            try c.encodeIfPresent(name, forKey: .name)
         case .paused(let resumes):
             try c.encode(resumes != nil, forKey: .on)
             try c.encodeIfPresent(resumes, forKey: .resumes)
@@ -298,7 +307,8 @@ extension ServiceMessage: Codable {
     }
 }
 
-extension RadioMessage: Codable {
+/// Decoding only, for tests: `text` is how a Radio message is written.
+extension RadioMessage: Decodable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
         switch try c.decode(String.self, forKey: .t) {
@@ -308,18 +318,6 @@ extension RadioMessage: Codable {
         case "ping": self = .ping
         case let t:
             throw DecodingError.dataCorruptedError(forKey: .t, in: c, debugDescription: "not a Radio message: \(t)")
-        }
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: Key.self)
-        switch self {
-        case .floor: try c.encode("floor", forKey: .t)
-        case .end: try c.encode("end", forKey: .t)
-        case .privateMode(let on):
-            try c.encode("private", forKey: .t)
-            try c.encode(on, forKey: .on)
-        case .ping: try c.encode("ping", forKey: .t)
         }
     }
 }

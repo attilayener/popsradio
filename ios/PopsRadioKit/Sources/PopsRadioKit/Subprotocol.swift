@@ -4,9 +4,12 @@
 /// `check(joined:against:)`, and closes with `protocolError` and reconnects on a failure.
 public enum Subprotocol {
     /// What this Radio sends in `Sec-WebSocket-Protocol`, newest first.
-    public static let offered = ["overline.v\(Overline.version)"]
+    public static let offered = [prefix + String(Overline.version)]
 
-    public static let header = "Sec-WebSocket-Protocol"
+    private static let prefix = "overline.v"
+
+    /// The HTTP header that carries the offer and the service's selection.
+    public static let headerName = "Sec-WebSocket-Protocol"
 
     /// The WebSocket close code for a protocol error, used when `joined`'s `v` disagrees.
     public static let protocolError: UInt16 = 1002
@@ -28,10 +31,10 @@ public enum Subprotocol {
     /// No answer is not a failure: `joined`'s `v` then says the version, and it must be ours.
     public static func check(selected: String?) -> Agreement {
         guard let selected else { return .agreed(version: Int(Overline.version), selected: nil) }
-        guard offered.contains(selected) else {
+        guard offered.contains(selected), let version = Int(selected.dropFirst(prefix.count)) else {
             return .failed("the service selected \"\(selected)\", but this Radio offered \(offered.joined(separator: ", "))")
         }
-        return .agreed(version: Int(selected.dropFirst("overline.v".count))!, selected: selected)
+        return .agreed(version: version, selected: selected)
     }
 
     /// Nil if `joined`'s `v` is the agreed version; otherwise close with 1002, log, and reconnect with backoff.
@@ -45,7 +48,11 @@ public enum Subprotocol {
         return nil
     }
 
+    /// `check(joinedVersion:against:)`, and a `joined` without this Radio's sender id is a
+    /// service fault too: the Radio can't take part without it, so it closes the same way.
     public static func check(joined: Joined, against agreement: Agreement) -> Failure? {
-        check(joinedVersion: joined.v, against: agreement)
+        if let failure = check(joinedVersion: joined.v, against: agreement) { return failure }
+        guard joined.you != nil else { return Failure(closeCode: protocolError, reason: "joined has no sender id in you") }
+        return nil
     }
 }

@@ -150,8 +150,9 @@ final class ControlMessageTests: XCTestCase {
             #"{"t":"end","reason":"end"}"#,
             #"{"t":"member","id":3,"name":"Bob"}"#,
             #"{"t":"member","id":3,"present":true}"#,
-            #"{"t":"joined","v":1,"members":[]}"#,
             #"{"t":"transcript","who":1,"name":"Alice","spurt":12,"at":1}"#,
+            #"{"t":"transcript","name":"Alice","spurt":12,"text":"Hi","at":1}"#,
+            #"{"t":"transcript","who":1,"name":"Alice","text":"Hi","at":1}"#,
             #"{"t":"transcripts"}"#,
             #"{"t":"transcripts","list":{}}"#,
             #"{"t":"private","who":3,"name":"Bob"}"#,
@@ -182,6 +183,24 @@ final class ControlMessageTests: XCTestCase {
               case .joined(let odd) = ServiceMessage.decode(#"{"t":"joined","v":"1","you":3}"#) else { return XCTFail() }
         XCTAssertNil(none.v)
         XCTAssertNil(odd.v)
+    }
+
+    func testAModeChangeNeedsOnlyOn() {
+        // As the R1: losing a flip to Private for want of a name would leave the mode stale.
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"private","on":true}"#), .privateMode(on: true, who: nil, name: nil))
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"private","on":false,"who":"x","name":7}"#),
+                       .privateMode(on: false, who: nil, name: nil))
+    }
+
+    func testATranscriptNeedsOnlyWhoSpurtAndText() {
+        // As the R1: a missing or odd name or at is none, not a lost Transcript.
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"transcript","who":1,"spurt":12,"text":"Hi","name":null,"at":"soon"}"#),
+                       .transcript(Transcript(who: 1, name: nil, spurt: 12, text: "Hi", at: nil)))
+    }
+
+    func testJoinedWithoutYouIsLeftToTheSubprotocolCheck() {
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"joined","v":1,"members":[]}"#),
+                       .joined(Joined(v: 1, you: nil, members: [], talking: nil, isPrivate: false)))
     }
 
     func testTranscriptsSkipsMalformedEntries() {

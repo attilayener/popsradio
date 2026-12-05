@@ -6,7 +6,7 @@ import XCTest
 final class SubprotocolTests: XCTestCase {
     func testOffersOverlineV1() {
         XCTAssertEqual(Subprotocol.offered, ["overline.v1"])
-        XCTAssertEqual(Subprotocol.header, "Sec-WebSocket-Protocol")
+        XCTAssertEqual(Subprotocol.headerName, "Sec-WebSocket-Protocol")
     }
 
     func testTheServiceSelectingWhatWasOfferedAgreesThatVersion() {
@@ -51,5 +51,22 @@ final class SubprotocolTests: XCTestCase {
     func testChecksAJoinedMessageAsItCameOffTheWire() throws {
         guard case .joined(let joined) = ServiceMessage.decode(#"{"t":"joined","v":2,"you":1}"#) else { return XCTFail() }
         XCTAssertNotNil(Subprotocol.check(joined: joined, against: Subprotocol.check(selected: "overline.v1")))
+    }
+
+    func testAJoinedWithTheWrongVersionAndNoYouIsStillCaught() {
+        // Not dropped as malformed before the version is checked.
+        guard case .joined(let joined) = ServiceMessage.decode(#"{"t":"joined","v":2}"#) else { return XCTFail() }
+        XCTAssertEqual(Subprotocol.check(joined: joined, against: Subprotocol.check(selected: "overline.v1"))?.closeCode, 1002)
+    }
+
+    func testAJoinedWithoutYouClosesWithProtocolError() throws {
+        guard case .joined(let joined) = ServiceMessage.decode(#"{"t":"joined","v":1,"you":"me"}"#) else { return XCTFail() }
+        let failure = try XCTUnwrap(Subprotocol.check(joined: joined, against: Subprotocol.check(selected: "overline.v1")))
+        XCTAssertEqual(failure.closeCode, 1002)
+    }
+
+    func testAGoodJoinedPasses() {
+        guard case .joined(let joined) = ServiceMessage.decode(#"{"t":"joined","v":1,"you":3}"#) else { return XCTFail() }
+        XCTAssertNil(Subprotocol.check(joined: joined, against: Subprotocol.check(selected: "overline.v1")))
     }
 }
