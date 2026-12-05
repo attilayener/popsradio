@@ -135,6 +135,37 @@ test("a Person in two Accounts is asked to choose, binding nothing; then signs i
   assert.deepEqual(await names(await s.list(radio)), ["garden"]);
 });
 
+test("a closed Account is refused 423 Account closed with Retry-After, binding nothing; choose still lists it (#447)", async () => {
+  const s = await setUp();
+  const written = () => ({ keys: s.w.directorySql().exec("SELECT * FROM radio_keys ORDER BY rowid").toArray(), a: s.w.register(FIRST).listRadios(), b: s.w.register(B).listRadios() });
+  const closed = (r) => `${r.status} ${r.headers.get("Retry-After")} ${JSON.stringify(r.body)}`;
+  const CLOSED = '423 60 {"error":"Account closed"}';
+  s.w.register(FIRST).setSuspended(true, "stew@example.com");
+
+  // Pat's only Account is closed: with no `account`, and naming it.
+  const before = written();
+  const radio = await testRadio();
+  assert.equal(closed(await s.signIn(radio)), CLOSED);
+  assert.equal(closed(await s.signIn(radio, { body: { alg: "Ed25519", model: "browser", account: FIRST } })), CLOSED);
+  assert.deepEqual(written(), before, "nothing is bound");
+
+  // In two Accounts, choose still lists the closed one; choosing it is 423, the open one signs in.
+  assert.equal((await s.portal("/people", "POST", { who: PAT, role: "none", channels: [s.garden.ref] }, "bea@example.com", B)).status, 201);
+  const choose = await s.signIn(radio);
+  assert.deepEqual(choose.body, { state: "choose", accounts: [{ id: FIRST, name: FIRST }, { id: B, name: "The Bea Hive" }] });
+  assert.equal(closed(await s.signIn(radio, { body: { alg: "Ed25519", model: "browser", account: FIRST } })), CLOSED);
+  assert.equal((await s.signIn(radio, { body: { alg: "Ed25519", model: "browser", account: B } })).status, 200);
+
+  // A key signed in already, whose Account then closes, is told so too; open again, it is signed in.
+  const mine = await testRadio();
+  s.w.register(FIRST).setSuspended(false, "stew@example.com");
+  assert.equal((await s.signIn(mine, { body: { alg: "Ed25519", model: "browser", account: FIRST } })).status, 200);
+  s.w.register(FIRST).setSuspended(true, "stew@example.com");
+  assert.equal(closed(await s.signIn(mine, { body: { alg: "Ed25519", model: "browser", account: FIRST } })), CLOSED);
+  s.w.register(FIRST).setSuspended(false, "stew@example.com");
+  assert.equal((await s.signIn(mine, { body: { alg: "Ed25519", model: "browser", account: FIRST } })).body.state, "signed-in");
+});
+
 test("each refusal gives its status and error, and writes nothing", async () => {
   const s = await setUp();
   const paired = await s.w.pair("Kitchen R1", [s.kitchen.ref]);

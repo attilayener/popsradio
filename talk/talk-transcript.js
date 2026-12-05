@@ -10,6 +10,7 @@
 // in `transcripts`, and the page asks /transcripts for older ones, 20 at a time.
 
 import { PCM_BYTES, SAMPLE_RATE } from "./talk-wire.js";
+import { AccountIsClosed } from "./talk-closed.js";
 
 /** 62 s of 20 ms Frames: the most /transcribe takes (a 60 s Turn, plus Pre-roll). */
 export const MAX_TURN_FRAMES = 3100;
@@ -84,6 +85,7 @@ export async function postTurn(url, wav, fetchImpl = globalThis.fetch) {
     const { error, resumes } = await r.json().catch(() => ({}));
     if (error === "Transcripts paused" && Number.isFinite(resumes)) throw new TranscriptsPaused(resumes);
   }
+  closedCheck(r); // never sent again: the Turn goes without a Transcript
   if (!r.ok) throw new Refused(r.status);
   const { text } = await r.json();
   return (text ?? "").trim();
@@ -114,6 +116,12 @@ export function olderTranscripts(base, token, channel, before, fetchImpl = globa
 /** The Transcripts from a /transcripts URL already made (by name, or signed by reference). */
 export async function fetchOlder(url, fetchImpl = globalThis.fetch) {
   const r = await fetchImpl(url);
+  closedCheck(r);
   if (!r.ok) throw new Refused(r.status);
   return keptList((await r.json()).list);
+}
+
+/** A 423 is the Account closed (RFC 0008): thrown with its Retry-After, so the page shows the line, not an error. */
+function closedCheck(r) {
+  if (r.status === 423) throw new AccountIsClosed(Number(r.headers?.get?.("retry-after")) || 0);
 }

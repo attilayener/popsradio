@@ -6,7 +6,8 @@
 //
 //   200 {"radio": <its name>, "list": [{"ref","name"}, …]} with an ETag
 //   304 unchanged; 400, 401, 403 `Not paired`, 410 `Removed` from the signature;
-//   429 more than one a second for a key, with Retry-After. Errors are {"error": …}.
+//   423 `Account closed` with Retry-After: 60 in place of the list while the Account is
+//   closed (#447); 429 more than one a second for a key, with Retry-After. Errors are {"error": …}.
 //
 // talk.html pairs and lists from the site (#284), so every answer carries the same CORS
 // as /radio/pair, refusals included, and exposes ETag, Date and Retry-After. If-None-Match
@@ -28,6 +29,7 @@ import { byKey, identify } from "./identity.ts";
 import type { PairedRadio } from "./radios.ts";
 import { accountOf, registerOf } from "./which-account.ts";
 import { allowedOrigin } from "./transcribe.ts";
+import { ACCOUNT_CLOSED, CLOSED_STATUS, RETRY_AFTER } from "./closed.ts";
 
 /** RFC 0004: at most one list a second per key. */
 const LIST_MS = 1000;
@@ -122,6 +124,8 @@ export async function radioChannels(request: Request, env: Env): Promise<Respons
   const account = await accountOf(signed.who, env);
   if (account === null) return json(request, { error: "Not paired" }, 403); // the key left its Account since the check
   const reg = registerOf(env, account);
+  // In place of the list, never 404 or `archived` (#447, RFC 0008): the Radio keeps its list and waits.
+  if (await reg.closed()) return json(request, { error: ACCOUNT_CLOSED }, CLOSED_STATUS, RETRY_AFTER);
   if (!(await reg.allowList(signed.who.key, LIST_MS))) return json(request, { error: "Too many" }, 429, { "Retry-After": "1" });
   const answer = listFor(signed.radio, await reg.list());
   const etag = await etagOf(answer);

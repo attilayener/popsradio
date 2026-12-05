@@ -10,7 +10,9 @@
 //       {"state":"choose","accounts":[{"id","name"},…]} for a Person in several Accounts
 //   400, 400 Bad name, 401 (signature, or Not signed in), 403 Not in an Account,
 //   403 Bad origin, 404 No such Account, 409 Already paired, 409 Name taken, 410 Removed,
-//   415, 429 Too many with Retry-After. No CORS: OPTIONS is 405.
+//   415, 423 Account closed with Retry-After: 60 for a closed Account, named or the Person's
+//   only one, binding nothing (#447; `choose` still lists it), 429 Too many with
+//   Retry-After. No CORS: OPTIONS is 405.
 //
 //   POST /radio/sign-out?key=…&ts=…&nonce=…&sig=…   {} on the service host, with /radio/pair's CORS
 //   200 {"state":"signed-out"}; 400, 401, 403 Not paired, 410 Removed from the signature;
@@ -35,6 +37,7 @@ import { byKey, identify, signingIn } from "./identity.ts";
 import { cors, ipHash, modelOf } from "./radio.ts";
 import { validName } from "./params.ts";
 import type { RadioEntry } from "./radios.ts";
+import { ACCOUNT_CLOSED, CLOSED_STATUS, RETRY_AFTER } from "./closed.ts";
 
 /** What signing a key in asks for: the Radio's key, the Person who signed in and the Account, and a Member name for it. */
 export interface SignIn {
@@ -168,13 +171,18 @@ export async function radioSignIn(request: Request, env: Env): Promise<Response>
   // A key in an Account already: its state and nonce are that Account's, as on every signed
   // request (410 Removed, 401 Replayed). The same Person's in the same Account is signed in
   // already, and changes nothing; any other is refused.
+  // A closed Account (#447, RFC 0008) is refused after the key's own state, binding nothing.
+  const closed = () => registerOf(env, account).closed();
+  const refused = () => answer({ error: ACCOUNT_CLOSED }, CLOSED_STATUS, RETRY_AFTER);
   const known = await dir.radioOfKey(s.key);
   if (known !== null) {
     const admitted = await registerOf(env, known.account).admit(s.key, s.nonce);
     if (!("radio" in admitted)) return answer({ error: admitted.error }, admitted.status);
+    if (await closed()) return refused();
     if (known.account !== account || admitted.person !== s.who) return answer({ error: "Already paired" }, 409);
     return answer({ state: "signed-in", radio: admitted.radio.name, person: s.who, account: await named(env, account) });
   }
+  if (await closed()) return refused();
 
   const done = await signIn(env, { key: s.key, who: s.who, account, name, model, signed: { nonce: s.nonce, ip: await ipHash(request) } });
   if (typeof done === "object" && "retryAfter" in done) return tooMany(done.retryAfter);

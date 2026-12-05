@@ -37,10 +37,18 @@
 //   closed the Channel), "removed" (an Admin removed this Radio: the list answers 410), or "refused" (the join closed before joined: a browser can't see
 //   why, and 403, 404 and 410 are all answered by the list). Only joined by reference.
 // radio.relabel(name): the Channel was renamed; only the label shown changes.
+//
+// A closed Account (RFC 0008, #449): a close with `closed`, or radio.accountClosed(ms) when the
+// page gets a 423, shows CLOSED (view().closed) until a join succeeds. gate: the page's
+// AccountClosed (talk-closed.js), shared with its Channel list, so nothing checks sooner than
+// Retry-After. Joined by name, the Radio checks by joining, every 60 s, and a press checks at
+// most once a minute. Joined by reference, it asks for the list instead (onListStale("closed"),
+// or "press"), and joins again when the page calls radio.reopen().
 
 import { channelUrl, backoffMs, readFrame, agreedVersion, SUBPROTOCOL, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js";
 import { Turn } from "./talk-turn.js";
 import { keptList } from "./talk-transcript.js";
+import { AccountClosed, CLOSED_WAIT_MS } from "./talk-closed.js";
 
 export const STATES = {
   CONNECTING: "CONNECTING",
@@ -50,6 +58,7 @@ export const STATES = {
   TALKING: "TALKING",
   WAIT: "WAIT",
   LISTENING: "LISTENING",
+  CLOSED: "CLOSED",
 };
 
 /** A drop keeps the screen it had for this long while the Radio rejoins (decided on #112). */
@@ -59,9 +68,10 @@ export class Radio {
   constructor({
     base, token, channel, name, source, sink = null, onChange = () => {},
     onSent = null, onTranscript = null, onTranscripts = null, onPrivate = null, WebSocketImpl = globalThis.WebSocket,
-    connectUrl = null, onListStale = null, now = () => Date.now(),
+    connectUrl = null, onListStale = null, now = () => Date.now(), gate = new AccountClosed(),
   }) {
-    Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, onTranscripts, onPrivate, WebSocketImpl, connectUrl, onListStale, now });
+    Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, onTranscripts, onPrivate, WebSocketImpl, connectUrl, onListStale, now, gate });
+    this.shut = gate.isClosed; // the Account is closed: CLOSED until a join succeeds
     this.private = false; // the Channel's mode, as the service last gave it
     this.paused = null; // when the Account's Transcripts resume, while they're paused
     this.ws = null;
@@ -89,7 +99,11 @@ export class Radio {
 
   start() {
     this.running = true;
-    this.#connect();
+    if (!this.shut) return this.#connect();
+    // Started while closed (left, and joined again): no check before the gate allows.
+    this.#refresh();
+    if (this.connectUrl) this.onListStale?.("closed"); // the page's list waits for the gate
+    else this.#timer("reconnect", this.gate.waitLeft(), () => this.#connect());
   }
 
   stop() {
@@ -113,7 +127,7 @@ export class Radio {
 
   /** The browser says the network is back: try now, not at the end of a long backoff. */
   networkUp() {
-    if (!this.running || this.ws) return;
+    if (!this.running || this.ws || this.gate.isClosed) return; // closed: the gate says when to check
     this.attempt = 0;
     this.#clearTimer("reconnect");
     this.#connect();
@@ -123,6 +137,12 @@ export class Radio {
   press() {
     if (this.buttonDown) return;
     this.buttonDown = true;
+    if (!this.you && this.shut) {
+      // Closed: the press went nowhere. It checks again, at most once a minute, for someone
+      // just told it's open (docs/client-behaviour.md "Account closed").
+      if (this.gate.pressChecks()) this.#check("press");
+      return this.#refresh();
+    }
     if (!this.you) {
       this.note = "Press again once connected";
       return this.#show(STATES.NOT_CONNECTED);
@@ -190,6 +210,46 @@ export class Radio {
     this.#refresh();
   }
 
+  /**
+   * The Account is closed (RFC 0008): a close with `closed` (60 s), or a 423 the page got, with
+   * its wait. Off the Channel, quietly, with no reason shown; the Channel name stays.
+   */
+  accountClosed(retryMs = CLOSED_WAIT_MS) {
+    const wait = this.gate.closed(retryMs);
+    this.shut = true;
+    const ws = this.ws;
+    if (ws) {
+      this.#teardown();
+      ws.close(1000);
+    }
+    this.signing = null;
+    this.#clearTimer("grace");
+    this.#clearTimer("reconnect");
+    this.note = "";
+    this.dropNote = "";
+    if (this.running) {
+      if (this.connectUrl) this.onListStale?.("closed"); // the page's list waits for the gate
+      else this.#timer("reconnect", wait, () => this.#connect());
+    }
+    this.#refresh();
+  }
+
+  /** The page's list came while closed: the Account is open, so join now. CLOSED until it does. */
+  reopen() {
+    if (!this.running || !this.shut || this.ws || this.signing) return;
+    this.attempt = 0;
+    this.#clearTimer("reconnect");
+    this.#connect();
+  }
+
+  /** A check while closed: by reference the page's list, by name a join. */
+  #check(why) {
+    if (this.connectUrl) return this.onListStale?.(why);
+    if (this.ws || this.signing) return;
+    this.#clearTimer("reconnect");
+    this.#connect();
+  }
+
   view() {
     const members = [...this.members].sort((a, b) => a[0] - b[0]).map(([id, name]) => ({ id, name, you: id === this.you }));
     return {
@@ -204,6 +264,7 @@ export class Radio {
       framesHeard: this.framesHeard,
       private: this.private,
       paused: this.paused,
+      closed: this.shut,
     };
   }
 
@@ -239,6 +300,7 @@ export class Radio {
     ws.onclose = (e) => {
       if (ws !== this.ws) return;
       const wasJoined = this.you !== 0;
+      if (e.reason === "closed") return this.accountClosed(); // RFC 0008: 60 s, since a close carries no Retry-After
       this.#dropped(e.code ? `closed (${e.code})` : "closed");
       if (!this.connectUrl) return;
       if (e.reason === "archived" || e.reason === "deleted" || e.reason === "removed") this.onListStale?.(e.reason);
@@ -249,7 +311,8 @@ export class Radio {
     this.#refresh();
   }
 
-  #dropped(why) {
+  /** Off the Channel: the connection, the Turn and the Members go. Says whether it was a Member. */
+  #teardown() {
     this.ws = null;
     this.#clearTimer("ping");
     this.#clearTimer("pong");
@@ -264,6 +327,20 @@ export class Radio {
     this.talker = null;
     this.waiting = false;
     this.sink?.end?.(null);
+    return wasMember;
+  }
+
+  #dropped(why) {
+    const wasMember = this.#teardown();
+    if (this.running && this.shut) {
+      // A join that failed while closed: no reason shown. By name the join was the check, so the
+      // next, a press's included, is a minute on (longer than the backoff's 30 s); by reference,
+      // once the page's list said it's open, it joins with the usual backoff.
+      this.note = "";
+      const wait = this.connectUrl ? backoffMs(this.attempt++) : this.gate.closed(CLOSED_WAIT_MS);
+      this.#timer("reconnect", wait, () => this.#connect());
+      return this.#refresh();
+    }
     if (!this.running) {
       this.note = why;
       return this.#refresh();
@@ -316,6 +393,8 @@ export class Radio {
       case "joined":
         if (m.v !== this.version) return this.#protocolError(`joined says v ${m.v} on ${SUBPROTOCOL}`);
         this.attempt = 0; // only a good joined resets the backoff, so a faulty service is retried ever more slowly
+        this.shut = false; // open again: the line goes, quietly
+        this.gate.opened();
         this.#clearTimer("grace");
         this.you = m.you;
         this.turn.sender = m.you;
@@ -428,6 +507,7 @@ export class Radio {
 
   #refresh() {
     if (!this.you) {
+      if (this.shut) return this.#show(STATES.CLOSED); // whatever the button does
       if (this._t_grace) return; // a short drop: the screen stays as it was
       // NOT CONNECTED is for a press with no connection, for as long as the button is down.
       const pressed = this.buttonDown && this.status === STATES.NOT_CONNECTED;

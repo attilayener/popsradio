@@ -7,8 +7,11 @@
 //   {"kind":"apns-ptt","token":null}                 clears it
 //
 //   200 {"state":"registered"} or {"state":"cleared"}; 400 Bad push; 400, 401, 403 Not
-//   paired, 410 Removed from the signature; 404 No such Channel for a ref not on the
-//   Radio's list; 429 Too many past 10 a minute from a key, with Retry-After.
+//   paired, 410 Removed from the signature; 423 Account closed with Retry-After: 60 while
+//   the Account is closed (#447); 404 No such Channel for a ref not on the Radio's list;
+//   429 Too many past 10 a minute from a key, with Retry-After.
+//
+// No push goes out while the Account is closed (#447): its register wakes no one.
 //
 // The token is kept with the Radio's record in its Account (src/radios.ts), one per Radio,
 // and forgotten when the Radio is removed or signed out, when its Channel leaves its list
@@ -23,6 +26,7 @@ import { byKey, identify } from "./identity.ts";
 import type { PushToken } from "./radios.ts";
 import { allowedOrigin } from "./transcribe.ts";
 import { accountOf, registerOf } from "./which-account.ts";
+import { ACCOUNT_CLOSED, CLOSED_STATUS, RETRY_AFTER } from "./closed.ts";
 
 /** An `apns-ptt` token: the bytes in lowercase hex, 2 to 400 characters. */
 const APNS_TOKEN_RE = /^[0-9a-f]{2,400}$/;
@@ -70,9 +74,11 @@ export async function radioPush(request: Request, env: Env): Promise<Response> {
   if ("error" in signed) return json(request, { error: signed.error }, signed.status);
   const account = await accountOf(signed.who, env);
   if (account === null) return json(request, { error: "Not paired" }, 403); // the key left its Account since the check
+  const reg = registerOf(env, account);
+  if (await reg.closed()) return json(request, { error: ACCOUNT_CLOSED }, CLOSED_STATUS, RETRY_AFTER);
   const push = parsePush(body);
   if (push === undefined) return json(request, { error: "Bad push" }, 400);
-  const done = await registerOf(env, account).registerPush(signed.radio.ref, signed.who.key, push);
+  const done = await reg.registerPush(signed.radio.ref, signed.who.key, push);
   if (typeof done === "object") return json(request, { error: "Too many" }, 429, { "Retry-After": String(done.retryAfter) });
   if (done === "no channel") return json(request, { error: "No such Channel" }, 404);
   if (done === "unknown") return json(request, { error: "Not paired" }, 403); // removed since the check
