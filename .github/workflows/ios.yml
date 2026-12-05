@@ -78,7 +78,8 @@ jobs:
           echo "::add-mask::$token"
           echo "TEST_TOKEN=$token" > .dev.vars
           echo "POPSRADIO_LIVE_TOKEN=$token" >> "$GITHUB_ENV"
-          nohup npx wrangler dev --local --port 8787 --ip 127.0.0.1 --var ADMIN_PLACEHOLDER:on > wrangler-dev.log 2>&1 &
+          # No Workers AI under --local: FAKE_TRANSCRIPT is every Turn's words (#304).
+          nohup npx wrangler dev --local --port 8787 --ip 127.0.0.1 --var "FAKE_TRANSCRIPT:Dinner's at six" --var ADMIN_PLACEHOLDER:on > wrangler-dev.log 2>&1 &
           for i in $(seq 1 90); do
             if [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/)" = "200" ]; then
               echo "wrangler dev is up after ${i} s"; break
@@ -91,15 +92,17 @@ jobs:
           if [ "$status" != "201" ]; then echo "couldn't make the Channel: HTTP $status"; cat wrangler-dev.log; exit 1; fi
           echo "POPSRADIO_LIVE_BASE=http://127.0.0.1:8787" >> "$GITHUB_ENV"
           echo "POPSRADIO_LIVE_CHANNEL=ios-299" >> "$GITHUB_ENV"
+          echo "POPSRADIO_LIVE_TRANSCRIPT=Dinner's at six" >> "$GITHUB_ENV"
           # A second Channel, for the paired app's Channel list (#308).
           status=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
             --data '{"name":"ios-308"}' "http://127.0.0.1:8787/admin/channels?token=$token")
           if [ "$status" != "201" ]; then echo "couldn't make the second Channel: HTTP $status"; cat wrangler-dev.log; exit 1; fi
 
       # With the POPSRADIO_LIVE_ variables set, LiveChannelTests join the local service for real,
-      # LivePairingTests pair a new key through it, claimed through the admin API (#307), and
+      # LivePairingTests pair a new key through it, claimed through the admin API (#307),
+      # LiveTranscriptsTests send a Turn's WAV and get FAKE_TRANSCRIPT's words back (#304), and
       # LiveChannelListTests pair one with two new Channels and follow its list (#308).
-      - name: PopsRadioKit on macOS, with the join, pairing and Channel list checks
+      - name: PopsRadioKit on macOS, with the join, pairing, Transcripts and Channel list checks
         working-directory: ios/PopsRadioKit
         shell: bash # -eo pipefail, so a failing swift test fails the step through tee
         run: |
@@ -108,6 +111,8 @@ jobs:
           if grep -q "LiveChannelTests.*skipped" ../swift-test-macos.log; then echo "The join checks were skipped"; exit 1; fi
           grep -E "LIVE-PAIRING|LivePairingTests.*(passed|failed|skipped)" ../swift-test-macos.log
           if ! grep -q "LivePairingTests.*passed" ../swift-test-macos.log; then echo "The pairing check didn't pass"; exit 1; fi
+          grep -E "LIVE-TRANSCRIPT|LiveTranscriptsTests.*(passed|failed|skipped)" ../swift-test-macos.log
+          if ! grep -q "LiveTranscriptsTests.*passed" ../swift-test-macos.log; then echo "The Transcripts check didn't pass"; exit 1; fi
           grep -E "LIVE-CHANNELS|LiveChannelListTests.*(passed|failed|skipped)" ../swift-test-macos.log
           if ! grep -q "LiveChannelListTests.*passed" ../swift-test-macos.log; then echo "The Channel list check didn't pass"; exit 1; fi
 
@@ -240,6 +245,48 @@ jobs:
           awk -v s="$seconds" 'BEGIN { exit !(s >= 2.6 && s <= 3.1) }' || { echo "Expected 2.6 to 3.1 s"; exit 1; }
           grep -q "Nana heard a Turn from id [0-9]*, spurt 0: [0-9]* Frames, seq 0 to [0-9]*, codec 0" build/second-member.log
 
+      # Transcripts (#304): the app's Turn above comes back from the service as a `transcript` with
+      # FAKE_TRANSCRIPT's words, and shows on screen. Nana sends two Turns' words too, as her Radio
+      # would, so the list has three or more. Then the Account's quota is set to 0, the service
+      # sends `paused`, and the app shows "Transcripts paused until ..."; the quota goes back after.
+      - name: The app's Turn comes back as its Transcript; Transcripts paused
+        shell: bash
+        run: |
+          for i in $(seq 1 30); do grep -q "^PopsRadio: Transcript heard: Pop, spurt 0: Dinner's at six$" build/app-turn.log && break; sleep 1; done
+          echo "--- the app"; grep "^PopsRadio: Transcript" build/app-turn.log || true
+          grep -q "^PopsRadio: Transcript sent: spurt 0, [0-9.]* s: Dinner's at six$" build/app-turn.log || { echo "The app's Turn got no words back"; exit 1; }
+          grep -q "^PopsRadio: Transcript heard: Pop, spurt 0: Dinner's at six$" build/app-turn.log || { echo "No transcript message for the app's Turn"; exit 1; }
+
+          nana=$(sed -n 's/^Nana heard {"t":"joined".*"you":\([0-9]*\).*/\1/p' build/second-member.log | head -1)
+          if [ -z "$nana" ]; then echo "No sender id for Nana"; exit 1; fi
+          node -e 'const n = 16000, b = Buffer.alloc(44 + 2 * n); b.write("RIFF", 0); b.writeUInt32LE(36 + 2 * n, 4); b.write("WAVEfmt ", 8);
+            b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(16000, 24); b.writeUInt32LE(32000, 28);
+            b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write("data", 36); b.writeUInt32LE(2 * n, 40); process.stdout.write(b)' > build/second.wav
+          for spurt in 0 1; do
+            status=$(curl -s -o build/nana-transcribe.json -w '%{http_code}' -X POST -H 'Content-Type: audio/wav' --data-binary @build/second.wav \
+              "$POPSRADIO_LIVE_BASE/transcribe?token=$POPSRADIO_LIVE_TOKEN&channel=$POPSRADIO_LIVE_CHANNEL&who=$nana&spurt=$spurt")
+            echo "Nana's Turn $spurt to /transcribe: HTTP $status $(cat build/nana-transcribe.json)"
+            if [ "$status" != 200 ]; then exit 1; fi
+            sleep 1
+          done
+          for i in $(seq 1 20); do [ "$(grep -c "^PopsRadio: Transcript heard: Nana" build/app-turn.log)" -ge 2 ] && break; sleep 0.5; done
+          grep "^PopsRadio: Transcript heard: Nana" build/app-turn.log || true
+          if [ "$(grep -c "^PopsRadio: Transcript heard: Nana" build/app-turn.log)" -lt 2 ]; then echo "The app didn't hear Nana's two Transcripts"; exit 1; fi
+          sleep 1
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-transcripts.png
+
+          quota() {
+            curl -s -X PUT -H 'Content-Type: application/json' --data "{\"minutes\":$1}" \
+              "$POPSRADIO_LIVE_BASE/admin/beta/accounts/first/quota?token=$POPSRADIO_LIVE_TOKEN"
+          }
+          # Back to the default 15 minutes (service/README.md) whatever happens below.
+          trap 'quota 15; echo' EXIT
+          quota 0; echo
+          for i in $(seq 1 20); do grep -q "^PopsRadio: Transcripts paused until " build/app-turn.log && break; sleep 0.5; done
+          sleep 1
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-paused.png
+          grep "^PopsRadio: Transcripts paused until " build/app-turn.log || { echo "The app didn't show Transcripts paused"; exit 1; }
+
       # The pairing screen (#307): the app again with no hack day settings, so it shows its
       # Pairing code; then an Admin adds it through the admin API, as #206's scripted test
       # does, and it shows it was added. The debug build writes PAIRING lines to stderr.
@@ -356,6 +403,8 @@ jobs:
             ios/build/xcodebuild-test.log
             ios/build/second-member.log
             ios/build/pops-radio-talking.png
+            ios/build/pops-radio-transcripts.png
+            ios/build/pops-radio-paused.png
             ios/build/recorder.log
             ios/build/app-turn.log
             ios/build/recordings/

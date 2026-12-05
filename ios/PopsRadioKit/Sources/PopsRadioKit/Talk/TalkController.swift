@@ -65,6 +65,10 @@ public final class TalkController {
     public var onChange: (() -> Void)?
     /// A line for the log: the microphone's start-up time, each Turn sent.
     public var onLog: ((String) -> Void)?
+    /// This Radio's own Turn as sent, Pre-roll included, once it ends: at our `end`, or at the
+    /// service's `end` for it, whichever comes first (#304, for its Transcript). Not after a
+    /// drop or a denial.
+    public var onTurn: ((OwnTurn) -> Void)?
 
     private let capture: AudioCapture
     private let sink: TalkSink
@@ -81,6 +85,9 @@ public final class TalkController {
     private var spurt: UInt16 = .max
     private var seq: UInt16 = 0
     private var sent = 0
+    /// The current Turn's samples as sent, and the sender id they went with, for `onTurn`.
+    private var turnSamples: [Int16] = []
+    private var turnWho: UInt16?
 
     /// `now` is a monotonic clock in seconds, for the start-up time.
     public init(capture: AudioCapture, sink: TalkSink, now: @escaping () -> TimeInterval) {
@@ -96,7 +103,10 @@ public final class TalkController {
     public func release() { handle(.up) }
 
     /// On the Channel, or off it.
-    public func linkChanged(up: Bool) { handle(up ? .linkUp : .linkDown) }
+    public func linkChanged(up: Bool) {
+        if !up { forgetTurn() }
+        handle(up ? .linkUp : .linkDown)
+    }
 
     /// A message from the service (`ChannelSession.onMessage`).
     public func heard(_ message: ServiceMessage) {
@@ -107,7 +117,10 @@ public final class TalkController {
         case .granted: handle(.granted)
         case .denied: handle(.denied)
         case .talking(let who) where who != sink.you: handle(.otherTalking)
-        case .end(let who, _): handle(who == sink.you ? .endMine : .endOther)
+        case .end(let who, _):
+            let mine = who == sink.you
+            handle(mine ? .endMine : .endOther)
+            if mine { handOverTurn() }
         default: break
         }
     }
@@ -121,6 +134,7 @@ public final class TalkController {
                 seq = 0
                 sent = 0
                 preRoll.clear()
+                forgetTurn()
                 sink.send(.floor)
             case .startCapture: startCapture()
             case .stopCapture: stopCapture()
@@ -130,6 +144,7 @@ public final class TalkController {
             case .sendEnd:
                 sink.send(.end)
                 onLog?(String(format: "Turn sent: spurt %d, %d Frames (%.2f s)", spurt, sent, Double(sent) * 0.02))
+                handOverTurn()
             default: break // the sounds aren't in yet
             }
         }
@@ -178,6 +193,26 @@ public final class TalkController {
         sink.send(Frame(header: FrameHeader(codec: .pcm16, sender: you, spurt: spurt, seq: seq), payload: payload))
         seq &+= 1
         sent += 1
+        // The Turn's audio as captured, for its Transcript: the PCM the Frame was made from.
+        turnWho = you
+        var i = payload.startIndex
+        while i + 1 < payload.endIndex && turnSamples.count < OwnTurn.maxSeconds * OwnTurn.sampleRate {
+            turnSamples.append(Int16(bitPattern: UInt16(payload[i]) | UInt16(payload[i + 1]) << 8))
+            i += 2
+        }
+    }
+
+    /// The Turn is over: hand it to `onTurn`, if anything went out. The other end finds nothing.
+    private func handOverTurn() {
+        guard let who = turnWho, !turnSamples.isEmpty else { return }
+        let turn = OwnTurn(who: who, spurt: spurt, samples: turnSamples)
+        forgetTurn()
+        onTurn?(turn)
+    }
+
+    private func forgetTurn() {
+        turnSamples = []
+        turnWho = nil
     }
 
     /// Codec 0's payload: signed 16-bit little-endian.

@@ -34,6 +34,10 @@ final class RadioModel: ObservableObject {
     @Published private(set) var current: ListedChannel?
     /// Why the Channel list couldn't be fetched, while it matters.
     @Published private(set) var listProblem: String?
+    /// The Channel's Transcripts, newest first (#304).
+    @Published private(set) var transcripts: [TranscriptRow] = []
+    /// "Transcripts paused until 13:00" where the newest Transcript sits, or nil.
+    @Published private(set) var pausedLine: String?
 
     let pairing: PairingModel
     /// Debug builds in CI: open the whole Channel list once there are two, for its screenshot.
@@ -51,6 +55,9 @@ final class RadioModel: ObservableObject {
     private var talkController: TalkController?
     private var inForeground = false
     private lazy var playback: Playback = makePlayback()
+    private lazy var transcriptsController: TranscriptsController = makeTranscripts()
+    /// The Channel the Transcripts shown are for.
+    private var transcriptsChannel: TranscriptsChannel?
     /// Debug builds in CI: hold the button once on the Channel, with a tone for the microphone.
     private let testTurn: TestTurn?
 
@@ -88,6 +95,7 @@ final class RadioModel: ObservableObject {
     /// New settings: save them, leave the Channel, and join again with them.
     func update(_ new: RadioSettings) {
         SettingsStore.save(new)
+        if new.channel != settings.channel || new.service != settings.service { transcriptsController.changedChannel() }
         settings = new
         talkController?.release()
         session?.stop()
@@ -169,6 +177,21 @@ final class RadioModel: ObservableObject {
             : ToneCapture(clock: DispatchSessionClock(), now: now) // the simulator has no microphone
         let t = TalkController(capture: capture, sink: s, now: now)
         t.onLog = { NSLog("PopsRadio: %@", $0) }
+        // Transcripts for this Channel (#304): by reference, signed, on a paired iPhone;
+        // TEMPORARY(hack day): by Channel name with the shared test token otherwise.
+        let token = settings.token.isEmpty ? nil : settings.token
+        let channel: TranscriptsChannel = s.ref.map { .reference($0) } ?? .name(settings.channel)
+        if channel != transcriptsChannel {
+            if transcriptsChannel != nil { transcriptsController.changedChannel() }
+            transcriptsChannel = channel
+        }
+        if case .reference = channel {
+            transcriptsController.service = TranscriptsService(service: service, channel: channel, token: token, signer: signer)
+        } else {
+            transcriptsController.service = TranscriptsService(service: settings.address.base, channel: channel,
+                                                               token: token, http: URLSessionServiceHTTP())
+        }
+        t.onTurn = { [weak self] turn in MainActor.assumeIsolated { _ = self?.transcriptsController.turnEnded(turn) } }
         // The connector, the clocks and the capture all deliver on the main queue.
         t.onChange = { [weak self] in MainActor.assumeIsolated { self?.refresh() } }
         s.onChange = { [weak self, weak s, weak t] in
@@ -181,6 +204,7 @@ final class RadioModel: ObservableObject {
             MainActor.assumeIsolated {
                 t?.heard(message)
                 self?.playback.heard(message)
+                self?.transcriptsController.heard(message)
                 if case .joined = message {
                     self?.joined()
                     self?.testTurn?.begin(press: { self?.press() }, release: { self?.release() })
@@ -199,6 +223,19 @@ final class RadioModel: ObservableObject {
             AppLog.line("CHANNELS joined #\(current.name) (\(current.ref)) of \(channels.map { "#\($0.name)" }.joined(separator: ", "))")
         }
         #endif
+    }
+
+    /// The list has been scrolled to its end: fetch the Transcripts before the oldest.
+    func loadOlderTranscripts() {
+        transcriptsController.loadOlder()
+    }
+
+    private func makeTranscripts() -> TranscriptsController {
+        // Sending a Turn's words finishes even if the app leaves the front as it goes.
+        let c = TranscriptsController(keepAlive: { BackgroundWork.begin($0) })
+        c.onLog = { AppLog.line($0) }
+        c.onChange = { [weak self] in self?.refresh() }
+        return c
     }
 
     private func makePlayback() -> Playback {
@@ -234,5 +271,22 @@ final class RadioModel: ObservableObject {
         members = session?.members ?? []
         talk = talkController?.screen
         listeningTo = screen == .ready ? playback.talker.map(name(of:)) : nil
+        transcripts = transcriptsController.list.map { t in
+            TranscriptRow(id: t.at.map { "\($0)" } ?? "\(t.who)-\(t.spurt)", name: t.name ?? name(of: t.who),
+                          time: transcriptsController.said(t), text: t.text.isEmpty ? "(nothing heard)" : t.text)
+        }
+        let line = transcriptsController.pausedLine()
+        if line != pausedLine, let line { AppLog.line(line) }
+        pausedLine = line
     }
+}
+
+/// One Transcript as the screen shows it.
+struct TranscriptRow: Identifiable, Equatable {
+    let id: String
+    /// The Talker's name at the time.
+    let name: String
+    /// "7:51", "Yesterday 7:51", "Tue 3 Dec 7:51".
+    let time: String?
+    let text: String
 }
