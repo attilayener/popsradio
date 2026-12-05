@@ -25,6 +25,7 @@ import { byKey, identify } from "./identity.ts";
 import { REF_RE } from "./params.ts";
 import { agree, NO_VERSION } from "./subprotocol.ts";
 import { accountOf, registerOf } from "./which-account.ts";
+import { addPaused } from "./quota.ts";
 
 const text = (body: string, status: number) => new Response(`${body}\n`, { status });
 
@@ -47,13 +48,16 @@ export async function joinByReference(request: Request, env: Env, url: URL): Pro
 
   const account = await accountOf(signed.who, env);
   if (account === null) return text("Not paired", 403); // the key left its Account since the check
-  const found = await registerOf(env, account).resolveRef(ref);
+  const reg = registerOf(env, account);
+  const found = await reg.resolveRef(ref);
   if (found === "unknown") return text("No such Channel", 404);
   if (found === "archived") return text("The Channel is archived", 404);
 
-  // The Channel's object reads the Member name and the Radio from the query it is given.
+  // The Channel's object reads the Member name and the Radio from the query it is given,
+  // and, while the Account's Transcripts are paused, when they resume (RFC 0007).
   const inner = new URL("https://channel/ws");
   inner.searchParams.set("name", radio.name);
   inner.searchParams.set("radio", radio.ref);
+  await addPaused(inner, reg, env);
   return env.CHANNEL.get(env.CHANNEL.idFromName(found.object)).fetch(new Request(inner, request));
 }

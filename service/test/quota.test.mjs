@@ -39,12 +39,19 @@ async function quotaWorld() {
   const setQuota = (account, minutes, as = STEWARD) => w.call(`/portal/api/beta/accounts/${encodeURIComponent(account)}/quota`, { method: "PUT", as, body: { minutes } });
   /** Today's use, as `as` sees it in the Portal. */
   const use = (as = "chris@example.com", account = FIRST) => w.call("/portal/api/quota", { as, headers: { "Pops-Account": account } });
-  /** A Member who joins `channel` by name through the Worker, as the test token: its socket. */
-  const join = async (channel, name = "Pop", account = FIRST) => {
+  /** A Member who joins the first Account's `channel` by name through the Worker, as the test token: its socket. */
+  const join = async (channel, name = "Pop") => {
     await w.call(`/channel/${channel}/ws?name=${name}`, { token: TOKEN, headers: WS });
-    return w.object(channel, account).sockets.at(-1);
+    return w.object(channel).sockets.at(-1);
   };
-  return { w, say, setQuota, use, join };
+  /** A Radio paired in B with its shed, joined by reference through the Worker: its socket. */
+  const joinShed = async () => {
+    const ref = w.register(B).resolve("shed").ref;
+    const radio = await w.pair("Shed R1", [ref], B);
+    await radio.call(`/ref/${ref}/ws`, { headers: WS });
+    return Object.assign(w.object("shed", B).sockets.at(-1), { radio, ref });
+  };
+  return { w, say, setQuota, use, join, joinShed };
 }
 
 const pausedMessages = (socket) => socket.sent.filter((m) => m.t === "paused");
@@ -63,11 +70,11 @@ test("under the quota a Turn is transcribed, and its seconds count towards today
 });
 
 test("the Turn that crosses the line is transcribed in full; then every Channel hears paused, and the next Turn is 429", async () => {
-  const { w, say, setQuota, use, join } = await quotaWorld();
+  const { w, say, setQuota, use, join, joinShed } = await quotaWorld();
   assert.equal((await setQuota(FIRST, 1)).status, 200);
   const pop = await join("kitchen");
   const gran = await join("garden", "Gran");
-  const bea = await join("shed", "Bea", B);
+  const bea = await joinShed();
   assert.equal((await say(40)).status, 200);
   assert.deepEqual(pausedMessages(pop), [], "still under the quota");
 
@@ -91,9 +98,9 @@ test("the Turn that crosses the line is transcribed in full; then every Channel 
 
   // Reading kept Transcripts isn't limited, and another Account is still transcribed.
   assert.equal((await w.call(`/transcripts?channel=kitchen&before=${MAX}`, { token: TOKEN })).status, 200);
-  const shedRadio = await w.pair("Shed R1", [w.register(B).resolve("shed").ref], B);
-  const theirs = await shedRadio.call(`/transcribe?ref=${w.register(B).resolve("shed").ref}&who=1&spurt=1`, { method: "POST", rawBody: wav(5), headers: AUDIO });
+  const theirs = await bea.radio.call(`/transcribe?ref=${bea.ref}&who=1&spurt=1`, { method: "POST", rawBody: wav(5), headers: AUDIO });
   assert.equal(theirs.status, 200);
+  assert.equal(bea.sent.at(-1).t, "transcript");
 });
 
 test("Retry-After is whole seconds to resumes, rounded up", async () => {
@@ -141,7 +148,7 @@ test("at 00:00 UTC transcription resumes, with no message: today's use starts ag
 });
 
 test("a Radio joining while paused hears joined, transcripts, then paused; not paused, no paused", async () => {
-  const { w, say, setQuota, join } = await quotaWorld();
+  const { w, setQuota, join, joinShed } = await quotaWorld();
   const before = await join("kitchen");
   assert.deepEqual(before.sent.map((m) => m.t), ["joined", "transcripts"]);
   await setQuota(FIRST, 0);
@@ -154,9 +161,8 @@ test("a Radio joining while paused hears joined, transcripts, then paused; not p
   await radio.call(`/ref/${ref}/ws`, { headers: WS });
   assert.deepEqual(w.object("garden").sockets.at(-1).sent.map((m) => m.t), ["joined", "transcripts", "paused"]);
   // Another Account's join hears nothing of it.
-  const bea = await join("shed", "Bea", B);
-  assert.ok(!bea.sent.some((m) => m.t === "paused"));
-  void say;
+  const bea = await joinShed();
+  assert.deepEqual(bea.sent.map((m) => m.t), ["joined", "transcripts"]);
 });
 
 test("a Steward sets an Account's quota: one entry in the Steward record and one in the Account's record of changes", async () => {
@@ -224,5 +230,8 @@ test("the local Steward (/admin/beta, hack day) reaches only the first Account",
   const put = (account) => w.call(`/admin/beta/accounts/${encodeURIComponent(account)}/quota`, { method: "PUT", token: TOKEN, body: { minutes: 5 } });
   assert.equal((await put(FIRST)).status, 200);
   assert.equal((await put(B)).status, 404);
+  const named = await w.call("/admin/beta/accounts/first/quota", { method: "PUT", token: TOKEN, body: { minutes: 6 } });
+  assert.equal((await named.json()).minutes, 6, "the first Account, as `first`, since a local check can't know its id");
+  assert.equal((await w.call("/portal/api/beta/accounts/first/quota", { method: "PUT", as: STEWARD, body: { minutes: 6 } })).status, 404, "only there");
   assert.equal(w.register(FIRST).changes(1)[0].admin, "local");
 });

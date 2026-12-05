@@ -15,6 +15,7 @@ const ACCEPT = "/portal/api/invites/accept"; // accepting an Invite: names no Ac
 export const ACCOUNT_HEADER = "Pops-Account";
 const RADIOS = "/portal/api/radios"; // the Account's Radios (#206)
 const ME = "/portal/api/me"; // a Person's own view: My Channels, and signing their Radios out (#339)
+const QUOTA = "/portal/api/quota"; // today's use of the daily quota of transcribed minutes (#342)
 const NAME_RE = /^[a-z0-9-]{1,32}$/;
 
 /** What the Admin is told when Access's sign-in has run out. */
@@ -94,7 +95,29 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account
     linkRadio: (ref, who, confirm = false) => call("PUT", `/${ref}/person`, confirm ? { who, confirm: true } : { who }, RADIOS),
     unlinkRadio: (ref) => call("DELETE", `/${ref}/person`, undefined, RADIOS),
     setPersonChannels: (who, channels) => call("PUT", `/${encodeURIComponent(who)}/channels`, { channels }, PEOPLE),
+    // Today's use of the quota (#342): {minutes, usedSeconds, paused, resumes}.
+    quota: () => call("GET", "", undefined, QUOTA),
   };
+}
+
+const minutesText = (n) => `${n} minute${n === 1 ? "" : "s"}`;
+
+/**
+ * Today's use of the Account's daily quota of transcribed minutes (#342), as one small
+ * line for Owners and Admins. Paused, it says until when in the browser's own time, as
+ * Radios do (RFC 0007): 00:00 UTC is 1:00 pm in New Zealand in summer.
+ */
+export function quotaText(q, now = new Date()) {
+  const used = Math.round(q.usedSeconds / 60);
+  if (!q.paused) {
+    if (used === 0 && q.usedSeconds > 0) return `Transcribed today: under a minute of ${q.minutes}`;
+    return `Transcribed today: ${used} of ${minutesText(q.minutes)}`;
+  }
+  const t = new Date(q.resumes);
+  const h = t.getHours();
+  const time = `${h % 12 || 12}:${String(t.getMinutes()).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`;
+  const tomorrow = t.toDateString() !== now.toDateString() ? " tomorrow" : "";
+  return `Transcripts paused until ${time}${tomorrow}: ${Math.min(used, q.minutes)} of ${minutesText(q.minutes)} used`;
 }
 
 // The Account switcher (#337): GET /portal/api/accounts gives {who, list}, each
@@ -356,6 +379,8 @@ export function changeParts(e) {
       return ["joined with an Invite", ...(ROLE_GIVEN[e.role] ? [" as", ROLE_GIVEN[e.role]] : [])];
     case "moved in":
       return ["moved the Account in"];
+    case "quota changed": // by a Steward (#342)
+      return [`set the daily Transcripts quota from ${e.from} to ${minutesText(e.minutes)}`];
     case "renamed":
       return ["renamed ", { name: e.from }, " to ", name];
     case "reordered": {
