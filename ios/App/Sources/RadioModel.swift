@@ -29,6 +29,9 @@ final class RadioModel: ObservableObject {
     @Published private(set) var talk: TalkScreen?
     /// The Talker's name while someone else's Turn is heard: LISTENING (#301).
     @Published private(set) var listeningTo: String?
+    /// What the screen shows, with its colour and word (#302): from the Channel, the Floor and
+    /// who is heard, in PopsRadioKit's one place for it.
+    @Published private(set) var state: RadioState = .connecting
     /// A paired iPhone's Channels in the Portal's order, and the one it's on (#308).
     @Published private(set) var channels: [ListedChannel] = []
     @Published private(set) var current: ListedChannel?
@@ -66,6 +69,8 @@ final class RadioModel: ObservableObject {
     private var transcriptsChannel: TranscriptsChannel?
     /// Debug builds in CI: hold the button once on the Channel, with a tone for the microphone.
     private let testTurn: TestTurn?
+    /// Debug builds in CI: one screen state shown in place of the real one, for its screenshot.
+    private let testState = TestTurn.stateFromEnvironment()
 
     init() {
         let loaded = SettingsStore.load()
@@ -87,6 +92,7 @@ final class RadioModel: ObservableObject {
         inForeground = true
         do { try MicrophoneCapture.activateSession() } catch { NSLog("PopsRadio: no audio session: %@", "\(error)") }
         begin()
+        testTurn?.beginOffline(press: { [weak self] in self?.press() }, release: { [weak self] in self?.release() })
     }
 
     func leftForeground() {
@@ -190,6 +196,9 @@ final class RadioModel: ObservableObject {
             : ToneCapture(clock: DispatchSessionClock(), now: now) // the simulator has no microphone
         let t = TalkController(capture: capture, sink: s, now: now, sendCodec: settings.sendCodec)
         t.onLog = { NSLog("PopsRadio: %@", $0) }
+        // The chirp, the busy tone and the buzz (#302), mixed over whatever plays. Under Apple's
+        // Push to Talk (#310), `soundsUnderPushToTalk` will skip the chirp.
+        t.onSound = { [weak self] sound in MainActor.assumeIsolated { self?.playback.play(sound) } }
         // Transcripts for this Channel (#304): by reference, signed, on a paired iPhone;
         // TEMPORARY(hack day): by Channel name with the shared test token otherwise.
         let token = settings.token.isEmpty ? nil : settings.token
@@ -253,6 +262,7 @@ final class RadioModel: ObservableObject {
             AppLog.line("Private: \(j.isPrivate ? "on" : "off") on joining")
         case .privateMode(let on, _, _):
             playback.play(Chime.samples(private: on))
+            ScreenAwake.brighten() // a dimmed screen brightens for the change
             if let line = transcriptsController.privateLine() { AppLog.line(line) }
             DispatchQueue.main.asyncAfter(deadline: .now() + ChannelMode.lineSeconds + 0.05) { [weak self] in
                 MainActor.assumeIsolated { self?.refresh() }
@@ -278,6 +288,8 @@ final class RadioModel: ObservableObject {
             MainActor.assumeIsolated { AppLog.line("Turn playing: \(self?.name(of: talker) ?? "Someone")") }
         }
         p.onTurnFinished = { report in AppLog.line(report.logLine) }
+        // Every Radio sound as it starts to play, the Floor's and each heard Turn's (#302).
+        p.onSound = { sound in AppLog.line("Sound: \(sound.name)") }
         return p
     }
 
@@ -304,6 +316,10 @@ final class RadioModel: ObservableObject {
         members = session?.members ?? []
         talk = talkController?.screen
         listeningTo = screen == .ready ? playback.talker.map(name(of:)) : nil
+        let shown = testState ?? RadioState.of(channel: screen, talk: talk, listeningTo: listeningTo)
+        if shown != state { AppLog.line("Screen: \(shown.look.word)\(testState == nil ? "" : " (test)")") }
+        state = shown
+        ScreenAwake.keepOn(shown.keepsScreenOn)
         transcripts = transcriptsController.list.map { t in
             TranscriptRow(id: t.at.map { "\($0)" } ?? "\(t.who)-\(t.spurt)", name: t.name ?? name(of: t.who),
                           time: transcriptsController.said(t), text: t.text.isEmpty ? "(nothing heard)" : t.text)

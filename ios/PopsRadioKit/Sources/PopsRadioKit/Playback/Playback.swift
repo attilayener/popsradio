@@ -12,6 +12,10 @@ public protocol AudioOutput: AnyObject {
 /// the audio output pulls 20 ms steps of `Playout` out on its own thread. It also keeps
 /// who the screen shows as LISTENING.
 ///
+/// A heard Turn has its own sounds, in line with the speech as the R1 plays them (#302): the
+/// kerchunk, then the speech from its first Frame; the roger beep and squelch tail once it has
+/// played out. Only other Members' Turns are heard, so the Talker never hears their own roger.
+///
 /// The audio thread never waits: if the session's queue holds the lock when it asks, that
 /// buffer is silence and counts as an underrun, and the playout doesn't move on.
 public final class Playback {
@@ -35,6 +39,19 @@ public final class Playback {
     /// A sound of the Radio's own, such as the mode chime, mixed over whatever plays.
     private var sound: [Float] = []
     private var soundAt = 0
+    /// The kerchunk and roger beep for each heard Turn.
+    private let turnSounds: Bool
+    private let kerchunk = RadioSound.kerchunk.floats
+    private let roger = RadioSound.roger.floats
+    /// How much of the roger has gone out; all of it, when none is playing. Apart from `sound`,
+    /// so the audio thread never lets go of an array, and a roger never cuts off a busy tone.
+    private var rogerAt = Int.max
+    /// How much of the kerchunk has gone out; all of it, when none is playing.
+    private var kerchunkAt = Int.max
+    /// A Turn's first step, held back while its kerchunk plays.
+    private var held = [Float](repeating: 0, count: Playback.stepSamples)
+    private var holding = false
+    private var turnStarting = false
     // Only the audio thread writes it, and only it reads it without the lock (a test's
     // `underruns` read is a snapshot, not synchronised with a render that missed the lock).
     private var underrunCount = 0
@@ -46,23 +63,36 @@ public final class Playback {
     public var onChange: (() -> Void)?
     /// A Turn started playing, with its Talker's sender id, through `deliver`.
     public var onTurnStarted: ((UInt16) -> Void)?
-    /// A Turn played out to its end, through `deliver`. The roger beep goes here.
+    /// A Turn played out to its end, through `deliver`.
     public var onTurnFinished: ((TurnReport) -> Void)?
+    /// A sound started, through `deliver`: one given to `play(_:)`, or a heard Turn's own.
+    public var onSound: ((RadioSound) -> Void)?
 
-    /// `deliver` takes the Turn events off the audio thread: `DispatchQueue.main.async` in the app.
+    /// `deliver` takes the Turn events off the audio thread: `DispatchQueue.main.async` in the
+    /// app. `turnSounds` plays each heard Turn's kerchunk and roger beep.
     public init(output: AudioOutput, deliver: @escaping (@escaping () -> Void) -> Void = { $0() },
-                heardFrames: HeardFrames = HeardFrames()) {
+                heardFrames: HeardFrames = HeardFrames(), turnSounds: Bool = true) {
         self.output = output
         self.deliver = deliver
         self.heardFrames = heardFrames
+        self.turnSounds = turnSounds
+        // Both are called from `playout.step()`, on the audio thread, holding the lock.
         playout.onTurnStarted = { [unowned self] sender in
             underrunsAtTurnStart = underrunCount
-            deliver { [weak self] in self?.onTurnStarted?(sender) }
+            if turnSounds { turnStarting = true }
+            deliver { [weak self] in
+                self?.onTurnStarted?(sender)
+                if turnSounds { self?.onSound?(.kerchunk) }
+            }
         }
         playout.onTurnFinished = { [unowned self] report in
             var r = report
             r.underruns = underrunCount - underrunsAtTurnStart
-            deliver { [weak self] in self?.onTurnFinished?(r) }
+            if turnSounds { rogerAt = 0 }
+            deliver { [weak self] in
+                self?.onTurnFinished?(r)
+                if turnSounds { self?.onSound?(.roger) }
+            }
         }
     }
 
@@ -77,7 +107,14 @@ public final class Playback {
     public func stop() {
         output.stop()
         reset()
-        withLock { sound = []; soundAt = 0 }
+        withLock { sound = []; soundAt = 0; rogerAt = Int.max }
+    }
+
+    /// Plays one of the Radio's sounds from the next buffer, over any Turn playing, in place of
+    /// any sound still going, and says so through `onSound`.
+    public func play(_ radioSound: RadioSound) {
+        play(radioSound.floats)
+        deliver { [weak self] in self?.onSound?(radioSound) }
     }
 
     /// Plays a sound of the Radio's own (16 kHz, -1...1) from the next buffer, over any Turn
@@ -95,6 +132,9 @@ public final class Playback {
         withLock {
             playout.reset()
             stepUsed = Self.stepSamples
+            kerchunkAt = Int.max
+            holding = false
+            turnStarting = false
         }
         setTalker(nil)
     }
@@ -148,6 +188,11 @@ public final class Playback {
                 for k in 0..<m { out[i + k] += sound[soundAt + k] }
                 soundAt += m
             }
+            if rogerAt < roger.count {
+                let m = min(n, roger.count - rogerAt)
+                for k in 0..<m { out[i + k] += roger[rogerAt + k] }
+                rogerAt += m
+            }
             i += n
             stepUsed += n
         }
@@ -155,15 +200,34 @@ public final class Playback {
 
     private func nextStep() {
         stepUsed = 0
-        guard case .frame(let audio) = playout.step() else {
-            for k in step.indices { step[k] = 0 }
+        // A Turn's kerchunk, and then its first step, held back for it. The playout's clock
+        // waits meanwhile, so nothing of the speech is lost: it starts 40 ms later, as on the R1.
+        if kerchunkAt < kerchunk.count {
+            for k in 0..<Self.stepSamples { step[k] = kerchunkAt + k < kerchunk.count ? kerchunk[kerchunkAt + k] : 0 }
+            kerchunkAt += Self.stepSamples
             return
         }
-        audio.withUnsafeBytes { bytes in
-            for k in 0..<Self.stepSamples {
-                let sample = Int16(bitPattern: UInt16(bytes[2 * k]) | UInt16(bytes[2 * k + 1]) << 8)
-                step[k] = Float(sample) / 32768
+        if holding {
+            swap(&step, &held)
+            holding = false
+            return
+        }
+        if case .frame(let audio) = playout.step() {
+            audio.withUnsafeBytes { bytes in
+                for k in 0..<Self.stepSamples {
+                    let sample = Int16(bitPattern: UInt16(bytes[2 * k]) | UInt16(bytes[2 * k + 1]) << 8)
+                    step[k] = Float(sample) / 32768
+                }
             }
+        } else {
+            for k in step.indices { step[k] = 0 }
+        }
+        if turnStarting {
+            turnStarting = false
+            swap(&step, &held)
+            holding = true
+            kerchunkAt = 0
+            nextStep()
         }
     }
 

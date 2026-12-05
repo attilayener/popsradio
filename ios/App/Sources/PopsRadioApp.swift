@@ -33,6 +33,9 @@ struct RadioView: View {
     @ObservedObject var radio: RadioModel
     @State private var showingSettings = false
     @State private var showingChannels = false
+    /// The state word's size: 44 points at the usual text size, and bigger with Dynamic Type,
+    /// so it stays the biggest thing on the screen.
+    @ScaledMetric(relativeTo: .largeTitle) private var wordSize: CGFloat = 44
 
     /// A paired iPhone: its Channels come from its list, not the settings.
     private var paired: Bool { radio.route == .channels }
@@ -45,13 +48,13 @@ struct RadioView: View {
                     if paired && !radio.channels.isEmpty {
                         Button { if radio.talk == nil { showingChannels = true } } label: {
                             HStack(spacing: 6) {
-                                Text(title).font(.title2.bold())
+                                Text(title).font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.6)
                                 Image(systemName: "chevron.down").font(.headline)
                             }
                         }
                         .accessibilityLabel("Channel \(radio.channel). Show all Channels")
                     } else {
-                        Text(title).font(.title2.bold())
+                        Text(title).font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.6)
                     }
                     Spacer()
                     if canTalk {
@@ -81,6 +84,8 @@ struct RadioView: View {
                 }
             }
             .foregroundStyle(textColour)
+            // The largest accessibility sizes would push the talk button off the screen.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             .padding()
         }
         .sheet(isPresented: $showingSettings) {
@@ -101,11 +106,17 @@ struct RadioView: View {
     private var stateArea: some View {
         VStack(spacing: 24) {
             Spacer()
-            Text(headline)
-                .font(.system(size: 44, weight: .heavy))
+            // The state word stays big whatever the text size, and on one line: NOT CONNECTED
+            // shrinks to fit a narrow iPhone, as it does on the R1. The names follow Dynamic Type.
+            Text(radio.state.look.word)
+                .font(.system(size: wordSize, weight: .heavy))
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .layoutPriority(1)
                 .multilineTextAlignment(.center)
-            if let talker = radio.listeningTo {
-                Text("\(talker) is talking").font(.title2.bold()).multilineTextAlignment(.center)
+                .accessibilityIdentifier("state")
+            if let talker = radio.state.talkerLine {
+                Text(talker).font(.title2.bold()).lineLimit(2).minimumScaleFactor(0.6).multilineTextAlignment(.center)
             }
             if let detail {
                 Text(detail).font(.body).multilineTextAlignment(.center)
@@ -141,43 +152,11 @@ struct RadioView: View {
         paired ? radio.current != nil : radio.settings.isComplete
     }
 
-    private var background: Color {
-        switch radio.talk {
-        case .waiting: return Color(hex: 0x6A6A6A)
-        case .talking: return Color(hex: 0xC62828)
-        case .wait, .notConnected: return Color(hex: 0xC77C02)
-        case nil: break
-        }
-        if radio.listeningTo != nil { return Color(hex: 0x2E7D32) }
-        switch radio.screen {
-        case .ready: return Color(hex: 0x4A4A4A)
-        default: return Color(hex: 0x555555)
-        }
-    }
+    /// The state's colour (docs/client-behaviour.md, "The same on every Radio"), from RadioState.
+    private var background: Color { Color(hex: radio.state.look.background) }
 
-    /// White, but dark on amber, where white is only about 3:1 (docs/client-behaviour.md).
-    private var textColour: Color {
-        switch radio.talk {
-        case .wait, .notConnected: return Color(hex: 0x1C1C1C)
-        default: return .white
-        }
-    }
-
-    private var headline: String {
-        switch radio.talk {
-        case .waiting: return "…"
-        case .talking: return "TALKING"
-        case .wait: return "WAIT"
-        case .notConnected: return "NOT CONNECTED"
-        case nil: break
-        }
-        if radio.listeningTo != nil { return "LISTENING" }
-        switch radio.screen {
-        case .ready: return "READY"
-        case .connecting: return "CONNECTING"
-        case .closed: return "NOT CONNECTED"
-        }
-    }
+    /// White, but dark on amber, where white is only about 3:1.
+    private var textColour: Color { Color(hex: radio.state.look.text) }
 
     private var detail: String? {
         if radio.talk != nil { return nil }

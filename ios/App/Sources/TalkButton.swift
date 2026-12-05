@@ -1,3 +1,4 @@
+import PopsRadioKit
 import SwiftUI
 
 /// The big orange HOLD TO TALK button (docs/client-behaviour.md): down while a finger is on it.
@@ -14,7 +15,7 @@ struct TalkButton: View {
             .frame(maxWidth: .infinity, minHeight: 180)
             .background(
                 RoundedRectangle(cornerRadius: 32)
-                    .fill(Color(hex: 0xE86A1C))
+                    .fill(Color(hex: ScreenLook.talkButton))
                     .brightness(held ? -0.12 : 0)
             )
             .scaleEffect(held ? 0.97 : 1)

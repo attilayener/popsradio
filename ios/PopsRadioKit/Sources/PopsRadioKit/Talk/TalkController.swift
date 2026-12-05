@@ -53,6 +53,15 @@ public final class TalkController {
     /// The codec Turns go out in, from the next `floor`: `.opus` (codec 1) or `.pcm16` (codec 0).
     public var sendCodec: Codec
 
+    /// Under Apple's Push to Talk, which plays its own sound for the grant: skip our chirp, and
+    /// keep the busy tone and the buzz (#294, for #310).
+    public var soundsUnderPushToTalk = false
+
+    /// What the microphone hears after the chirp starts goes out as silence for this long, so
+    /// the chirp isn't sent in the Turn: its 60 ms, and the loudspeaker's latency after (the R1
+    /// measured 240 ms, #90). To be measured on an iPhone.
+    public static let chirpMuteSamples = RadioSound.rate * 340 / 1000
+
     public private(set) var floor = Floor()
 
     /// The last press's microphone start-up: from button down to its first whole Frame.
@@ -80,6 +89,10 @@ public final class TalkController {
     /// A Turn of ours began: a press sent `floor` (#305, for the Private rule, which counts
     /// from the press). Before `floor` goes out.
     public var onTurnStarted: (() -> Void)?
+    /// A sound to play now (#302): the chirp on `granted`, the busy tone on `denied`, the low
+    /// double buzz for a press with no connection. The roger beep is `Playback`'s, once the
+    /// heard Turn has played out.
+    public var onSound: ((RadioSound) -> Void)?
 
     private let capture: AudioCapture
     private let sink: TalkSink
@@ -89,6 +102,8 @@ public final class TalkController {
     private var preRoll = PreRoll()
     /// Samples towards the next Frame.
     private var pending: [Int16] = []
+    /// Samples still to silence while the chirp plays.
+    private var muteLeft = 0
     /// Counts microphone starts, so a late chunk from one that has stopped is known and ignored.
     private var generation = 0
     private var capturing = false
@@ -182,7 +197,12 @@ public final class TalkController {
                 onLog?(String(format: "Turn sent: spurt %d, %d Frames (%.2f s), codec %d", spurt, sent, Double(sent) * 0.02,
                               turnCodec.rawValue))
                 handOverTurn()
-            default: break // the sounds aren't in yet
+            default:
+                guard let sound = RadioSound.forFloor(action, underPushToTalk: soundsUnderPushToTalk),
+                      let onSound else { break }
+                // A chirp that plays mustn't be heard in the Turn.
+                if sound == .chirp { muteLeft = Self.chirpMuteSamples }
+                onSound(sound)
             }
         }
         onChange?()
@@ -199,6 +219,7 @@ public final class TalkController {
         generation += 1
         let mine = generation
         pending = []
+        muteLeft = 0
         capturing = true
         capture.start { [weak self] samples in
             guard let self, self.generation == mine else { return }
@@ -214,7 +235,14 @@ public final class TalkController {
     }
 
     private func captured(_ samples: [Int16]) {
-        pending.append(contentsOf: samples)
+        if muteLeft > 0 {
+            let n = min(muteLeft, samples.count)
+            muteLeft -= n
+            pending.append(contentsOf: repeatElement(0, count: n))
+            pending.append(contentsOf: samples[n...])
+        } else {
+            pending.append(contentsOf: samples)
+        }
         while pending.count >= Self.samplesPerFrame {
             let pcm = pending[0..<Self.samplesPerFrame]
             // A packet the encoder can't make goes as codec 0, so a Frame still goes every 20 ms

@@ -121,6 +121,18 @@ The Channel's mode (#305) is `ChannelMode` in PopsRadioKit, kept by `Transcripts
 
 CI turns Private on as a scripted Member ([`ci/flip-private.mjs`](ci/flip-private.mjs)), checks that the app's next test Turn goes out but isn't POSTed, then has the app tap its own chip (`POPSRADIO_TEST_TAP_PRIVATE`) and screenshots both chip states.
 
+### Sounds and screen states
+
+The iPhone sounds and looks like every other Radio (#302; docs/client-behaviour.md, "States and sounds").
+
+- **The five sounds** are `RadioSound` in PopsRadioKit, a port of `core/sounds.c`: chirp, kerchunk, busy, no-link and roger, at 16 kHz with core's notes, lengths, 5 ms fades and 0.3 gain. `RadioSoundTests` reads the values from `core/sounds.h` and checks samples against `make -C core wavs`; on Linux they match sample for sample. Set `POPSRADIO_SOUNDS_WAV=/path/sounds.wav` for `swift test` to write the five as `Playback` mixes them out.
+- **When:** `TalkController.onSound` gives the chirp on `granted` (none if the button came up first), the busy tone on `denied`, and the low double buzz for a press with no connection. `Playback` plays each heard Turn's kerchunk before its first Frame and its roger once it has played out, in line with the speech as the R1 does, so the Talker never hears their own. `Playback.onSound` says each as it starts, and the app logs `Sound: <name>`.
+- **Under Push to Talk** (#310), `TalkController.soundsUnderPushToTalk` skips the chirp and keeps the rest, as decided on #294.
+- **The chirp isn't sent:** while it plays, and for 340 ms in all, what the microphone hears goes out as silence, as the R1 does for its own (#90).
+- **The screen:** `RadioState` is the one place each state gets its colour and word, from the Channel's screen, the Floor's and who is heard: CONNECTING, READY, …, TALKING, LISTENING with the Talker's name, WAIT, NOT CONNECTED. `RadioStateTests` reads the colours from client-behaviour.md. While a Turn is on or the button is down the iPhone doesn't dim or lock, and a Private flip brightens a dimmed screen (`App/Sources/ScreenAwake.swift`).
+
+CI screenshots every state: a debug build launched with `POPSRADIO_TEST_STATE=wait` (or `connecting`, `ready`, `asking`, `talking`, `not-connected`, `listening:Nana`) shows it in place of the real one. It then plays a scripted Turn and checks the order of the `Sound:` lines: a press off the Channel (`POPSRADIO_TEST_PRESS_OFFLINE`) buzzes; on it, the tone talker's Turn is `kerchunk`, a press during it (`POPSRADIO_TEST_PRESSES=5:2,16:2`) is `busy`, its end is `roger`, and the app's own Turn is `chirp`.
+
 ## What needs a person
 
 - **A Mac**, to run the app in Xcode or a simulator by hand.

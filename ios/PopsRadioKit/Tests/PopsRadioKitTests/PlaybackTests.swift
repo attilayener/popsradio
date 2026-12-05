@@ -37,7 +37,8 @@ final class FakeAudioOutput: AudioOutput {
 
 final class PlaybackTests: XCTestCase {
     private let output = FakeAudioOutput()
-    private lazy var playback = Playback(output: output)
+    // The kerchunk and roger beep are PlaybackSoundsTests'; these count the steps of the speech alone.
+    private lazy var playback = Playback(output: output, turnSounds: false)
 
     /// A Frame whose every sample is `sample`, sent as 16-bit little-endian PCM.
     private func frame(sender: UInt16 = 1, spurt: UInt16 = 0, seq: UInt16, sample: Int16) -> Frame {
@@ -195,7 +196,7 @@ final class PlaybackTests: XCTestCase {
 
     func testEventsAreDeliveredThroughTheGivenQueue() throws {
         var queued: [() -> Void] = []
-        let p = Playback(output: output, deliver: { queued.append($0) })
+        let p = Playback(output: output, deliver: { queued.append($0) }, turnSounds: false)
         var finished = 0
         p.onTurnFinished = { _ in finished += 1 }
         try p.start()
