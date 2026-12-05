@@ -53,7 +53,7 @@ test("paired with no Channels is the pairing screen again", async () => {
   const { service, radio } = setup();
   service.claim((await radio.pair()).code, "Nana's laptop", [KITCHEN]);
   service.setList((await radio.key()).pub, []);
-  assert.deepEqual(await radio.channels(), { state: "pairing" });
+  assert.deepEqual(await radio.channels(), { state: "pairing", empty: true, radio: "Nana's laptop" });
 });
 
 test("removed (410): the browser makes a new key, and the new key gets a new code", async () => {
