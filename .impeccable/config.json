@@ -1,0 +1,101 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "index.html"
+        ],
+        "createdAt": "2026-12-04T10:10:12.517Z",
+        "reason": "Claude's triage: the only flagged img is the lightbox #lbImg in a closed <dialog>; lbShow() sets its src before the dialog opens, so it never shows empty"
+      },
+      {
+        "rule": "border-accent-on-rounded",
+        "value": "*",
+        "files": [
+          "portal/portal.css"
+        ],
+        "createdAt": "2026-12-04T22:27:24.914Z",
+        "reason": "Claude's call: the 3px border is the selected tab's underline on its bottom edge, which has border-radius 0, so it never meets a rounded corner (portal.css lines 10-11)"
+      },
+      {
+        "rule": "overused-font",
+        "value": "fraunces",
+        "createdAt": "2026-12-05T02:31:44.145Z",
+        "reason": "Richard confirmed in chat 2026-12-05: intentional"
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "beta.html",
+          "build.html",
+          "index.html",
+          "portal/beta/index.html",
+          "portal/index.html",
+          "site.css",
+          "tinker.html"
+        ],
+        "createdAt": "2026-12-05T02:48:19.161Z",
+        "reason": "User confirmed: Richard decided keep, https://github.com/cgbarlow/popsradio/issues/353#issuecomment-7430555252 (the dial needle's glow, site.css .needle)"
+      },
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "site.css"
+        ],
+        "createdAt": "2026-12-05T02:48:19.173Z",
+        "reason": "User confirmed: Richard decided keep, https://github.com/cgbarlow/popsradio/issues/353#issuecomment-7430555252 (the talk button's bottom edge is the key's depth, site.css .ptt)"
+      },
+      {
+        "rule": "aphoristic-cadence",
+        "value": "*",
+        "files": [
+          "tinker.html"
+        ],
+        "createdAt": "2026-12-05T02:48:19.184Z",
+        "reason": "User confirmed: Richard decided keep, https://github.com/cgbarlow/popsradio/issues/353#issuecomment-7430555252 (the three tinker.html lines stay as written)"
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "tinker.html"
+        ],
+        "createdAt": "2026-12-05T02:48:49.863Z",
+        "reason": "Richard confirmed in chat 2026-12-05: intentional"
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "build.html"
+        ],
+        "createdAt": "2026-12-05T02:48:49.875Z",
+        "reason": "Richard confirmed in chat 2026-12-05: intentional"
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "portal/index.html"
+        ],
+        "createdAt": "2026-12-05T02:48:49.887Z",
+        "reason": "Richard confirmed in chat 2026-12-05: intentional"
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "portal/beta/index.html"
+        ],
+        "createdAt": "2026-12-05T02:48:49.898Z",
+        "reason": "Richard confirmed in chat 2026-12-05: intentional"
+      }
+    ]
+  }
+}
