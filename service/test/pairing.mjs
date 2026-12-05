@@ -81,23 +81,23 @@ check(paired.status === 200 && paired.body?.state === "paired" && paired.body?.n
 
 // Signed-request refusals.
 const bad = await fetch((await radio.signUrl("POST", `${BASE}/radio/pair`, "{}")).replace(/sig=./, (m) => (m.endsWith("A") ? "sig=B" : "sig=A")), { method: "POST", body: "{}" });
-check(bad.status === 401 && (await bad.json()).error === "bad signature", "a bad signature is 401 bad signature");
+check(bad.status === 401 && (await bad.json()).error === "Bad signature", "a bad signature is 401 Bad signature");
 const notLast = (await radio.signUrl("POST", `${BASE}/radio/pair`, "{}")) + "&x=1";
 check((await fetch(notLast, { method: "POST", body: "{}" })).status === 400, "sig not last is 400");
 const late = await radio.request("POST", "/radio/pair", { alg: "Ed25519" }, { ts: Date.now() - 6 * 60_000 });
-check(late.status === 401 && late.body?.error === "clock" && !!late.headers.get("date"), "ts 6 minutes off is 401 clock, with Date");
+check(late.status === 401 && late.body?.error === "Clock" && !!late.headers.get("date"), "ts 6 minutes off is 401 Clock, with Date");
 await sleep(POLL);
 const once = await radio.signUrl("POST", `${BASE}/radio/pair`, JSON.stringify({ alg: "Ed25519" }));
 const send = () => fetch(once, { method: "POST", body: JSON.stringify({ alg: "Ed25519" }), headers: { "CF-Connecting-IP": IP } });
 const sent = await send();
 const replayed = await send();
-check(sent.status === 200 && replayed.status === 401 && (await replayed.json()).error === "replayed", "the same signed request twice is 401 replayed");
+check(sent.status === 200 && replayed.status === 401 && (await replayed.json()).error === "Replayed", "the same signed request twice is 401 Replayed");
 
 // Removed: refused for good.
 check((await admin(`/radios/${added.body?.ref}`, "DELETE")).status === 204, "the Admin removes the Radio: 204");
 await sleep(POLL);
 const gone = await radio.pair("R1");
-check(gone.status === 410 && gone.body?.error === "removed", "the removed Radio's key is refused: 410 removed");
+check(gone.status === 410 && gone.body?.error === "Removed", "the removed Radio's key is refused: 410 Removed");
 check(!(await admin("/radios")).body?.list?.some((r) => r.ref === added.body?.ref), "and it is no longer listed");
 check((await admin(`/radios/${added.body?.ref}`, "DELETE")).status === 404, "removing it again is 404");
 

@@ -5,7 +5,7 @@
 //   If-None-Match: "<etag>"
 //
 //   200 {"radio": <its name>, "list": [{"ref","name"}, …]} with an ETag
-//   304 unchanged; 400, 401, 403 `not paired`, 410 `removed` from the signature;
+//   304 unchanged; 400, 401, 403 `Not paired`, 410 `Removed` from the signature;
 //   429 more than one a second for a key, with Retry-After. Errors are {"error": …}.
 //
 // talk.html pairs and lists from the site (#284), so every answer carries the same CORS
@@ -117,9 +117,9 @@ export async function radioChannels(request: Request, env: Env): Promise<Respons
   const signed = byKey(await identify(request, env));
   if ("error" in signed) return json(request, { error: signed.error }, signed.status);
   const account = await accountOf(signed.who, env);
-  if (account === null) return json(request, { error: "not paired" }, 403); // the key left its Account since the check
+  if (account === null) return json(request, { error: "Not paired" }, 403); // the key left its Account since the check
   const reg = registerOf(env, account);
-  if (!(await reg.allowList(signed.who.key, LIST_MS))) return json(request, { error: "too many" }, 429, { "Retry-After": "1" });
+  if (!(await reg.allowList(signed.who.key, LIST_MS))) return json(request, { error: "Too many" }, 429, { "Retry-After": "1" });
   const answer = listFor(signed.radio, await reg.list());
   const etag = await etagOf(answer);
   if (unchanged(request.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers: { ETag: etag, ...cors(request) } });

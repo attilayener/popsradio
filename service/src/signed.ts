@@ -59,9 +59,9 @@ export async function checkSigned(request: Request, body: Uint8Array | null, now
   const key = decode(once("key"), 32);
   const nonce = decode(once("nonce"), 16);
   const tsText = once("ts");
-  if (sigs.length !== 1 || !parts[parts.length - 1].startsWith("sig=")) return { status: 400, error: "sig must come last, once" };
+  if (sigs.length !== 1 || !parts[parts.length - 1].startsWith("sig=")) return { status: 400, error: "The sig parameter must come last, once" };
   const sig = decode(sigs[0].slice(4), 64);
-  if (!key || !nonce || !sig || tsText === null || !/^\d{1,16}$/.test(tsText)) return { status: 400, error: "key, ts, nonce and sig are needed, well formed" };
+  if (!key || !nonce || !sig || tsText === null || !/^\d{1,16}$/.test(tsText)) return { status: 400, error: "Key, ts, nonce and sig are needed, well formed" };
 
   const hash = encode(new Uint8Array(await crypto.subtle.digest("SHA-256", body ?? new Uint8Array())));
   const text = signedText(request.method, path, query.slice(0, query.length - sigs[0].length - 1), hash);
@@ -72,9 +72,9 @@ export async function checkSigned(request: Request, body: Uint8Array | null, now
   } catch {
     good = false; // a key that isn't a point on the curve
   }
-  if (!good) return { status: 401, error: "bad signature" };
+  if (!good) return { status: 401, error: "Bad signature" };
 
   const ts = Number(tsText);
-  if (Math.abs(now - ts) > CLOCK_MS) return { status: 401, error: "clock" };
+  if (Math.abs(now - ts) > CLOCK_MS) return { status: 401, error: "Clock" };
   return { key: encode(key), ts, nonce: encode(nonce) };
 }

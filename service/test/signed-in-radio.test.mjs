@@ -109,7 +109,7 @@ test("a Radio key in no Account resolves to no Account and is refused", async ()
   const s = await setUp();
   const stranger = await testRadio();
   const id = await s.who(stranger);
-  assert.deepEqual(id, { kind: "nobody", refused: { status: 403, error: "not paired" } });
+  assert.deepEqual(id, { kind: "nobody", refused: { status: 403, error: "Not paired" } });
   assert.equal(await accountOf(id, s.w.env), null);
   assert.equal(await s.dir().radioOfKey(stranger.key), null);
   assert.equal((await s.list({ call: s.w.signer(stranger) })).status, 403);
@@ -139,7 +139,7 @@ test("removing the Person gives their signed-in Radio 410 and closes it; the dir
   assert.equal((await s.portal(`/people/${encodeURIComponent(PAT)}`, "DELETE", undefined, ADMIN)).status, 204);
   const r = await s.list(phone);
   assert.equal(r.status, 410);
-  assert.deepEqual(await r.json(), { error: "removed" });
+  assert.deepEqual(await r.json(), { error: "Removed" });
   assert.equal(on.readyState, 3, "closed on kitchen");
   assert.deepEqual(strip(s.entries().slice(n)), [
     { admin: ADMIN, action: "removed", ref: null, name: PAT, role: "none" },
