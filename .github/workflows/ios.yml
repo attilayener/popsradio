@@ -173,7 +173,7 @@ jobs:
             xcrun simctl launch --stderr="$PWD/build/app-pairing.log" "$SIM_UDID" nz.chrisbarlow.popsradio
           code=""
           for i in $(seq 1 30); do
-            code=$(sed -n 's/^PAIRING waiting \([2-9A-Z]\{6\}\)$/\1/p' build/app-pairing.log | tail -1)
+            code=$(sed -n 's/^PAIRING waiting \([2-9A-HJKMNP-TV-Z]\{6\}\)$/\1/p' build/app-pairing.log | tail -1)
             [ -n "$code" ] && break
             sleep 1
           done
@@ -183,6 +183,7 @@ jobs:
           xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-pairing.png
           ref=$(curl -s "$POPSRADIO_LIVE_BASE/admin/channels?token=$POPSRADIO_LIVE_TOKEN" \
             | jq -r --arg n "$POPSRADIO_LIVE_CHANNEL" '.list[] | select(.name == $n) | .ref')
+          if [ -z "$ref" ]; then echo "No Channel #$POPSRADIO_LIVE_CHANNEL to add the Radio to"; exit 1; fi
           status=$(curl -s -o build/claim.json -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
             --data "{\"code\":\"$code\",\"name\":\"Pop's iPhone\",\"channels\":[\"$ref\"]}" \
             "$POPSRADIO_LIVE_BASE/admin/radios?token=$POPSRADIO_LIVE_TOKEN")

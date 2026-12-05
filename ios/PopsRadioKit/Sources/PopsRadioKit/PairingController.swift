@@ -32,7 +32,8 @@ public struct PairingCode: Equatable, Sendable {
 /// - **waiting:** shows the Pairing code and its QR code; a new code when the old expires;
 /// - **paired:** stops asking and tells `onPaired` the Radio's name, so the app goes on to
 ///   its Channels (#308);
-/// - **410 `Removed`:** the ServiceSigner has made a new key; registers that one at once;
+/// - **410 `Removed`:** the ServiceSigner has made a new key; registers that one at once
+///   (in 5 s if that one is refused too);
 /// - **429:** asks no sooner than its `Retry-After`, even if the screen comes back meanwhile;
 /// - anything else (no answer, a 400, a 401 the signer couldn't fix): shows why and asks
 ///   again in 5 s, keeping the code up while it still works.
@@ -76,6 +77,8 @@ public final class PairingController {
     private var asking: Task<Void, Never>?
     /// Not before this, by our clock: a 429's `Retry-After`.
     private var notBefore: Date?
+    /// The last answer was a 410: a second one straight after waits, rather than make keys as fast as it can.
+    private var justRenewed = false
 
     /// - Parameters:
     ///   - service: the Channel service, as `wss://host` or `ws://127.0.0.1:8787`, as
@@ -127,6 +130,8 @@ public final class PairingController {
             return trouble("Can't reach the Channel service")
         }
         notBefore = nil
+        let renewedBefore = justRenewed
+        justRenewed = answer.status == 410
         switch answer.status {
         case 200:
             switch Self.read(answer.body) {
@@ -141,9 +146,10 @@ public final class PairingController {
                 return trouble("The service's answer wasn't a Pairing code")
             }
         case 410:
-            // The signer has forgotten the removed key and made a new one: register it now.
+            // The signer has forgotten the removed key and made a new one: register it now,
+            // unless the new key was refused too.
             set(.starting, problem: nil)
-            return 0
+            return renewedBefore ? Self.interval : 0
         case 429:
             let wait = Double(answer.headers["retry-after"]?.trimmingCharacters(in: .whitespaces) ?? "")
                 .flatMap { $0 >= 0 ? $0 : nil } ?? Self.interval

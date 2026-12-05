@@ -94,8 +94,13 @@ final class PairingControllerTests: XCTestCase {
 
     /// Lets other tasks run until `done` holds, or fails.
     func settle(_ what: String, _ done: () -> Bool) async {
-        for _ in 0..<2_000 where !done() { await Task.yield() }
-        XCTAssertTrue(done(), "timed out waiting until \(what)")
+        var tries = 0
+        while !done() && tries < 2_000 {
+            await Task.yield()
+            tries += 1
+        }
+        let held = done() // XCTAssert's autoclosure escapes, so not done() in it
+        XCTAssertTrue(held, "timed out waiting until \(what)")
     }
 
     // MARK: - One request
@@ -203,6 +208,16 @@ final class PairingControllerTests: XCTestCase {
         XCTAssertEqual(key(http.sent[0]), key(http.sent[1]))
         XCTAssertNotEqual(key(http.sent[2]), key(http.sent[1]), "a new key")
         XCTAssertEqual(store.deletes, 1, "the old key forgotten")
+    }
+
+    func testA410AgainStraightAfterANewKeyWaitsTheUsual5Seconds() async {
+        let c = controller(FakeHTTP([error(410, "Removed"), error(410, "Removed"), waiting("Q4R9ZT"), error(410, "Removed")]))
+        let first = await c.poll()
+        let second = await c.poll()
+        XCTAssertEqual([first, second], [0, 5], "not a new key as fast as it can")
+        await c.poll()
+        let later = await c.poll()
+        XCTAssertEqual(later, 0, "a 410 after a good answer registers at once again")
     }
 
     func testA429WaitsForRetryAfter() async {
