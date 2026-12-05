@@ -14,7 +14,7 @@ When a change alters the architecture, this page and its diagrams change in the 
 
 There are two hosts. `popsradio.chrisbarlow.nz` is the site: plain HTML, CSS and JavaScript on GitHub Pages ([`CNAME`](../CNAME)), with no build step, published when a change is merged to `main`. Cloudflare proxies that name, so two Cloudflare Access apps can stand in front of parts of it, and Worker routes can send two paths to the Channel service. `pops-api.chrisbarlow.nz` is the Channel service's own custom domain, where Radios join Channels and make their signed requests.
 
-The Channel service is one Cloudflare Worker, `popsradio-channel` ([`service/wrangler.jsonc`](../service/wrangler.jsonc)), with three kinds of Durable Object, all stored in SQLite. It calls Workers AI for Transcripts, Apple's push service (APNs) to wake a phone when a Turn starts ([RFC 0005](rfcs/0005-waking-a-radio.md)), Cloudflare Turnstile to check a beta Application, and Mailjet's Send API v3.1 to send its emails: Invites and "You've been added" ([`service/src/outbox.ts`](../service/src/outbox.ts), #496). There is no D1, KV or R2, and audio is never stored: a Channel keeps the last Turn's Frames in memory only, for a Radio that comes on late.
+The Channel service is one Cloudflare Worker, `popsradio-channel` ([`service/wrangler.jsonc`](../service/wrangler.jsonc)), with three kinds of Durable Object, all stored in SQLite. It calls Workers AI for Transcripts, Apple's push service (APNs) to wake a phone when a Turn starts ([RFC 0005](rfcs/0005-waking-a-radio.md)), Cloudflare Turnstile to check a beta Application, Cloudflare's API to keep the Access group "Pop's Radio people" in step with who is in an Account ([#490](https://github.com/cgbarlow/popsradio/issues/490)), with the secret `CF_ACCESS_API_TOKEN`, and Mailjet's Send API v3.1 to send its emails: Invites and "You've been added" ([`service/src/outbox.ts`](../service/src/outbox.ts), #496). There is no D1, KV or R2, and audio is never stored: a Channel keeps the last Turn's Frames in memory only, for a Radio that comes on late.
 
 ```mermaid
 flowchart LR
@@ -33,6 +33,7 @@ flowchart LR
     DOs[("Durable Objects, SQLite<br/>Directory, Account, Channel")]
     AI["Workers AI<br/>(Whisper)"]
     Turnstile["Turnstile"]
+    CFAPI["Cloudflare API<br/>(Access groups)"]
   end
   Pages["GitHub Pages<br/>(the static site)"]
   APNs["Apple push service<br/>(APNs)"]
@@ -46,6 +47,8 @@ flowchart LR
   Worker --> DOs
   Worker --> AI
   Worker --> Turnstile
+  Worker -->|"sync the group<br/>Pop's Radio people"| CFAPI
+  CFAPI -->|"who gets past"| Access
   Worker -->|"wake a Radio"| APNs
   Worker -->|"emails"| Mailjet
   APNs -.-> IOS
@@ -55,7 +58,7 @@ flowchart LR
 
 The Worker answers only the paths in its route table (`ROUTES` in [`service/src/index.ts`](../service/src/index.ts)); anything else is 404.
 
-- **On the site's host,** Cloudflare looks at the path. `/portal/api/*` and `/radio/*` go to the Worker; everything else, `/portal/` itself included, is GitHub Pages. The Access app "Pop's Radio Portal" guards `/portal` and everything under it: one-time PIN by email, with an "Admins" policy for people and a "Portal CLI (service token)" policy for scripts. The Access app "Pop's Radio sign-in" guards only `/radio/sign-in`: one-time PIN, a "Family" policy, and Managed OAuth for the phone apps. Access hands the Worker a signed token (`Cf-Access-Jwt-Assertion`), and the Worker checks it against the right app's audience (`ACCESS_AUD` or `SIGN_IN_AUD`).
+- **On the site's host,** Cloudflare looks at the path. `/portal/api/*` and `/radio/*` go to the Worker; everything else, `/portal/` itself included, is GitHub Pages. The Access app "Pop's Radio Portal" guards `/portal` and everything under it: one-time PIN by email, with an "Admins" policy for people and a "Portal CLI (service token)" policy for scripts. The Access app "Pop's Radio sign-in" guards only `/radio/sign-in`: one-time PIN, a "Family" policy, and Managed OAuth for the phone apps. The Admins and Family policies both include the Access group "Pop's Radio people", which the service keeps (see Signing in and Invites). Access hands the Worker a signed token (`Cf-Access-Jwt-Assertion`), and the Worker checks it against the right app's audience (`ACCESS_AUD` or `SIGN_IN_AUD`).
 - **On `pops-api.chrisbarlow.nz`** everything goes to the Worker. A Radio joins a Channel with a WebSocket, offering the `overline.v1` subprotocol ([RFC 0001](rfcs/0001-overline-subprotocol.md)), by reference (`/ref/<reference>/ws`, [RFC 0004](rfcs/0004-channel-list-and-join-by-reference.md)) or still by name (`/channel/<name>/ws`). Its other requests (`/radio/pair`, `/radio/channels`, `/radio/push`, `/radio/sign-out`, `/transcribe`, `/transcripts`) are signed with its Radio key ([RFC 0003](rfcs/0003-radio-keys-and-pairing.md)). The beta page applies at `/beta/apply`, with CORS for the site.
 
 ```mermaid
@@ -85,11 +88,11 @@ Every route asks one seam, `identify` in [`service/src/identity.ts`](../service/
 
 All storage is Durable Objects with SQLite (migrations `v1` Channel, `v2` Account, `v3` Directory, as the free plan requires). Each Account's register and each Channel's object is made in a region, by a Durable Object location hint: the Account's region, chosen when it starts ([`service/src/region.ts`](../service/src/region.ts)). An Owner or Admin can move a Channel to another region later.
 
-- **One Directory,** for the whole service: the index that says which Accounts a Person is in, and with what role; which Account a paired Radio key is in, and its Person; keys still waiting to be added, with their Pairing codes; Invites; beta Applications with Stewards' notes; and the Steward record. It never holds Channels, Transcripts or a Radio's details.
+- **One Directory,** for the whole service: the index that says which Accounts a Person is in, and with what role; which Account a paired Radio key is in, and its Person; keys still waiting to be added, with their Pairing codes; Invites; beta Applications with Stewards' notes; the Steward record; and the Access group sync's state (when the next sync is due, the emails last synced, and the last outcome). It never holds Channels, Transcripts or a Radio's details.
 - **One Account object for each Account,** its register: its Channels (reference, name, order, archived, and which Channel object holds each), its Persons and their roles (the truth; the Directory only indexes them), its Radios and their push tokens, its region, its daily quota and usage, whether it is suspended or being deleted, and its record of changes.
 - **One Channel object for each Channel:** the Members on it now, the Floor, the kept Transcripts, whether it is Private, and, in memory only, the last Turn's Frames.
 
-The Stewards are the `STEWARDS` var, not stored. Secrets (the test token, the APNs key, Turnstile's secret, Mailjet's key pair, the scripts' service-token ids) are Worker secrets, never in the repo. Each Account's register also counts the emails it sent in the last 24 hours, for the outbox's limit of 20.
+The Stewards are the `STEWARDS` var, not stored. Secrets (the test token, the APNs key, Turnstile's secret, Mailjet's key pair, the Access API token, the scripts' service-token ids) are Worker secrets, never in the repo. Each Account's register also counts the emails it sent in the last 24 hours, for the outbox's limit of 20.
 
 ```mermaid
 flowchart LR
@@ -100,6 +103,7 @@ flowchart LR
     D4["Invites"]
     D5["beta Applications, notes"]
     D6["Steward record"]
+    D7["Access group sync state"]
   end
   subgraph A["Account (one per Account, in its region)"]
     A1["Channels: ref, name, order,<br/>archived, its Channel object"]
@@ -158,7 +162,7 @@ A Turn also ends after 1.5 seconds with no Frames, after 60 seconds, or when the
 
 A Person signs in to the Portal with a one-time PIN from Cloudflare Access, and the service then decides what they may do: Access only says who they are. An Owner or Admin brings someone in by email, and Mailjet sends them a "You've been added" email, or with an Invite, a one-use link that lasts 7 days, kept in the Directory and emailed the same way. An Account sends at most 20 emails in 24 hours; an email that doesn't go never stops the action, and the Portal shows the link to copy. On a browser Radio, a Person signs in at `/radio/sign-in` behind the second Access app, and the Radio then acts for them ([RFC 0006](rfcs/0006-signed-in-radio.md)); the iOS app does the same through Access's Managed OAuth.
 
-Today the Access policies name their emails by hand: Chris's and Richard's. Planned, in [#490](https://github.com/cgbarlow/popsradio/issues/490): the Directory keeps an Access group, "Pop's Radio people", in step with every Person in an Account and every pending Invite, through Cloudflare's API, so bringing someone in from the Portal is enough for them to get past Access. The dashed steps below are that plan.
+Both Access apps' people policies (the Portal's Admins and the sign-in app's Family) include the Access group "Pop's Radio people", and the service owns that group ([#490](https://github.com/cgbarlow/popsradio/issues/490)). The Directory keeps the sync's state, and works out the group's emails: every Person in any Account, every pending Invite's email, and the Stewards. After a change to that list, the Directory's alarm calls Cloudflare's API (Access groups) with `CF_ACCESS_API_TOKEN`, debounced and retried with backoff, and rebuilds the group's whole include list. So bringing someone in from the Portal is enough for them to get past Access, and nobody edits the group by hand. Without the token and ids, as under `wrangler dev`, the sync is off. The service's README, "Getting past Access", has the detail.
 
 ```mermaid
 sequenceDiagram
@@ -168,7 +172,7 @@ sequenceDiagram
   participant W as Worker
   participant D as Directory
   participant R as Account register
-  participant G as Access group (planned, #490)
+  participant G as Access group (Cloudflare API)
   participant M as Mailjet
 
   O->>A: open /portal/ (one-time PIN)
@@ -177,7 +181,7 @@ sequenceDiagram
   W->>D: make the Invite (only its SHA-256 is kept)
   W->>M: email the link (#496)
   W-->>O: the link /portal/?invite=..., and whether it was emailed
-  D--)G: sync: add the email (planned)
+  D->>G: sync from the alarm: add the email
   M->>N: the Invite email (or the Owner passes the link on)
   N->>A: open the link (one-time PIN)
   A->>W: /portal/api/invites/accept with the Access token
@@ -252,6 +256,5 @@ The site publishes itself from `main`. The Worker is deployed by hand, with `npm
 
 Planned, not built:
 
-- **Keeping the Access group in step** with who is in an Account ([#490](https://github.com/cgbarlow/popsradio/issues/490)), as above.
 - **Notifications through the push path:** RFC 0009, a draft.
 - **Its own domain** before the beta ([#437](https://github.com/cgbarlow/popsradio/issues/437)), in place of the two `chrisbarlow.nz` hosts.
