@@ -65,7 +65,7 @@ static SemaphoreHandle_t s_lock;
 static session_view s_view = {.state = PR_NO_LINK};
 static bool s_wifi_up, s_changed = true;
 
-static lv_obj_t *s_word, *s_detail, *s_version, *s_private, *s_spinner, *s_vu, *s_bar[VU_BARS], *s_ctl_button[4];
+static lv_obj_t *s_word, *s_detail, *s_version, *s_private, *s_paused, *s_spinner, *s_vu, *s_bar[VU_BARS], *s_ctl_button[4];
 static void (*s_on_touch)(bool down);
 
 /* ---- sleep and dim. The glass goes dark after SLEEP_AFTER_MS with no touch, no held button and no
@@ -219,6 +219,7 @@ static void render(lv_timer_t *timer) {
     lv_obj_set_hidden(s_spinner, !SCREENS[screen].spinner);
     lv_obj_set_hidden(s_version, screen != SCREEN_CONNECTING);
     lv_obj_set_hidden(s_private, !on || !view.private_on);
+    lv_obj_set_hidden(s_paused, !on || !view.transcripts_paused);
     animate(NULL);
 
     char word[16];
@@ -226,7 +227,8 @@ static void render(lv_timer_t *timer) {
     for (char *c = word; *c; c++) {
         if (*c == '\n') *c = ' ';
     }
-    ESP_LOGI(TAG, "screen: %s %s%s", word, detail, on && view.private_on ? " (Private)" : "");
+    ESP_LOGI(TAG, "screen: %s %s%s%s", word, detail, on && view.private_on ? " (Private)" : "",
+             on && view.transcripts_paused ? " (Transcripts paused)" : "");
 }
 
 void ui_show(const session_view *view) {
@@ -426,6 +428,10 @@ void ui_start(void (*on_touch)(bool down)) {
     lv_obj_set_style_text_font(s_private, &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_opa(s_private, LV_OPA_80, 0);
     lv_label_set_text_static(s_private, "Private"); /* plain words: nothing here is a button */
+    s_paused = lv_label_create(screen);
+    lv_obj_set_style_text_font(s_paused, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_opa(s_paused, LV_OPA_80, 0);
+    lv_label_set_text_static(s_paused, "Transcripts paused");
     s_version = lv_label_create(screen);
     lv_obj_set_width(s_version, 300);
     lv_obj_set_style_text_font(s_version, &lv_font_montserrat_14, 0);

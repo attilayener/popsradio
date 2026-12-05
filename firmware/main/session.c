@@ -23,6 +23,7 @@
 
 #include "audio.h"
 #include "frame.h"
+#include "paused.h"
 #include "preroll.h"
 #include "ptt.h"
 
@@ -86,9 +87,16 @@ static struct {
 static esp_websocket_client_handle_t s_ws;
 static RingbufHandle_t s_inbox;
 static session_view_cb s_view_cb;
+static pr_paused s_paused;
 
 static int64_t now_ms(void) {
     return esp_timer_get_time() / 1000;
+}
+
+/* Times on the wire are milliseconds since 1970, which do not fit in cJSON's int. */
+static int64_t json_ms(const cJSON *m, const char *key) {
+    const cJSON *v = cJSON_GetObjectItem(m, key);
+    return cJSON_IsNumber(v) ? (int64_t)v->valuedouble : 0;
 }
 
 static bool post(msg_kind kind, bool down, uint32_t conn, const void *data, size_t len, TickType_t wait) {
@@ -138,6 +146,13 @@ static void rec_add(const uint8_t *pcm) {
 
 static void rec_send(uint16_t who, uint16_t spurt, bool private_on) {
     if (rec.skip || rec.pcm_bytes == 0) return;
+    /* Transcripts paused: the Turn still goes to the Channel, with no Transcript. The service
+     * refuses an upload too, so there is nothing to gain by sending one (RFC 0007). */
+    if (pr_paused_active(&s_paused, now_ms())) {
+        ESP_LOGI(TAG, "Transcripts paused: Turn %u has no Transcript", spurt);
+        rec.pcm_bytes = 0;
+        return;
+    }
     /* How loud the Turn was, for tuning PR_MIC_GAIN_DB: full scale is 32767. */
     const int16_t *samples = (const int16_t *)(rec.wav + WAV_HEADER_BYTES);
     size_t count = rec.pcm_bytes / 2;
@@ -215,6 +230,21 @@ static void rec_task(void *arg) {
         int status = sent && esp_http_client_fetch_headers(http) >= 0 ? esp_http_client_get_status_code(http) : -1;
         if (status == 200) {
             ESP_LOGI(TAG, "Transcript of Turn %u: sent %u bytes, answered in %d ms", spurt, (unsigned)total, (int)(now_ms() - began));
+        } else if (status == 429) {
+            /* The Account's quota is used up. A refused Turn is dropped, not failed, and is never
+             * sent again: the 429 carries when Transcripts resume. */
+            char body[128] = "";
+            int got = esp_http_client_read(http, body, (int)sizeof body - 1);
+            if (got > 0) body[got] = '\0';
+            cJSON *answer = cJSON_Parse(body);
+            int64_t resumes = answer ? json_ms(answer, "resumes") : 0;
+            cJSON_Delete(answer);
+            if (pr_paused_on_429(&s_paused, status, resumes)) {
+                ESP_LOGI(TAG, "Transcripts paused: Turn %u has no Transcript, resumes at %lld",
+                         spurt, (long long)resumes);
+            } else {
+                ESP_LOGI(TAG, "Transcripts paused: Turn %u has no Transcript", spurt);
+            }
         } else {
             ESP_LOGW(TAG, "Transcript of Turn %u failed: %s %d (409 Private, 413 too long, 502 transcription failed)", spurt,
                      sent ? "HTTP" : "could not send, status", status);
@@ -372,6 +402,9 @@ static const char *str(const cJSON *m, const char *key) {
 }
 
 static void on_joined(const cJSON *m) {
+    /* A joined clears the Account's pause first; if it is still paused the service sends a
+     * paused message straight after transcripts. */
+    pr_paused_set(&s_paused, false, 0);
     int you = num(m, "you");
     if (you < 1 || you > UINT16_MAX) {
         ESP_LOGW(TAG, "joined without a usable id, ignored");
@@ -447,6 +480,12 @@ static void on_text(const char *text, size_t len) {
     } else if (strcmp(t, "private") == 0) {
         s.private_on = cJSON_IsTrue(cJSON_GetObjectItem(m, "on"));
         ESP_LOGI(TAG, "%s turned Private %s", str(m, "name"), s.private_on ? "on" : "off");
+    } else if (strcmp(t, "paused") == 0) {
+        bool on = cJSON_IsTrue(cJSON_GetObjectItem(m, "on"));
+        int64_t resumes = on ? json_ms(m, "resumes") : 0;
+        pr_paused_set(&s_paused, on, resumes);
+        if (on) ESP_LOGI(TAG, "Transcripts paused until %lld", (long long)resumes);
+        else ESP_LOGI(TAG, "Transcripts resumed");
     }
     cJSON_Delete(m);
 }
@@ -518,6 +557,8 @@ static void publish_view(void) {
     v.state = s.ptt.state;
     v.held = s.ptt.held;
     v.private_on = s.private_on;
+    v.transcripts_paused = s_paused.on;
+    v.resumes_ms = s_paused.on ? s_paused.resumes_ms : 0;
     if (s.ptt.other_talking) strlcpy(v.talker, name_of(s.talker), sizeof v.talker);
     if (v.state == PR_NO_LINK) strlcpy(v.detail, s.link_note, sizeof v.detail);
     if (memcmp(&v, &shown, sizeof v) == 0) return;
@@ -527,6 +568,8 @@ static void publish_view(void) {
 
 static void session_task(void *arg) {
     for (;;) {
+        /* At resumes the pause clears by itself; no message arrives to do it. */
+        pr_paused_active(&s_paused, now_ms());
         publish_view();
         TickType_t wait = portMAX_DELAY;
         if (s.conn) {
