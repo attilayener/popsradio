@@ -1,0 +1,58 @@
+# XcodeGen spec for the iOS Radio (#297). Run `xcodegen generate` in ios/ to make
+# PopsRadio.xcodeproj; the generated project is never committed (see .gitignore).
+name: PopsRadio
+
+options:
+  bundleIdPrefix: nz.chrisbarlow
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+packages:
+  PopsRadioKit:
+    path: PopsRadioKit
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  PopsRadio:
+    type: application
+    platform: iOS
+    sources: [App/Sources]
+    dependencies:
+      - package: PopsRadioKit
+    settings:
+      base:
+        PRODUCT_NAME: PopsRadio
+        PRODUCT_BUNDLE_IDENTIFIER: nz.chrisbarlow.popsradio
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: "Pop's Radio"
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Pop's Radio uses the microphone while you hold the talk button, to send your voice to the Channel."
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+
+  PopsRadioTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [App/Tests]
+    dependencies:
+      - target: PopsRadio
+      - package: PopsRadioKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: nz.chrisbarlow.popsradio.tests
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  PopsRadio:
+    build:
+      targets:
+        PopsRadio: all
+    test:
+      targets: [PopsRadioTests]

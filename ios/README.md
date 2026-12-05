@@ -1,0 +1,48 @@
+# Pop's Radio for iOS
+
+The native iOS Radio (spec #293). Two parts:
+
+| Folder | What it is | Where it runs |
+|---|---|---|
+| `PopsRadioKit/` | A Swift package with the Radio's logic: the wire, the Floor, playout, signing. No UIKit or AVFoundation, so it builds anywhere Swift does | Linux or macOS: `swift test` |
+| `App/` + `project.yml` | The SwiftUI app, "Pop's Radio" (`nz.chrisbarlow.popsradio`, iOS 17 and later), which draws PopsRadioKit and drives the microphone and speaker | macOS with Xcode only |
+
+The decisions behind this shape are on #294: foreground first, structured so Apple's Push to Talk framework plugs in later; pure Swift in the package; XcodeGen rather than a checked-in `.xcodeproj`.
+
+## There's no Mac in the usual setup
+
+Chris and Richard work on Linux. **CI is the iOS build**: [`.github/workflows/ios.yml`](../.github/workflows/ios.yml) runs on every pull request that touches `ios/` or the workflow, and on pushes to `main`:
+
+- **PopsRadioKit on Linux**: `swift test` in the `swift:6.2-noble` container.
+- **App on the iOS simulator** (`macos-15`): `swift test` for the package again, then XcodeGen, `xcodebuild test` on an iPhone simulator, and a screenshot of the app. The screenshot and the test log are the run's `ios-simulator` artifact.
+
+So an agent changes `App/` blind and reads the result off CI. Keep logic in PopsRadioKit, where it can be tested locally.
+
+## PopsRadioKit on Linux
+
+Install Swift 6 from [swift.org](https://www.swift.org/install/linux/) (for example with `swiftly`, or by unpacking the Ubuntu 24.04 tarball and putting its `usr/bin` on `PATH`; that tarball also runs on Arch), then:
+
+```sh
+cd ios/PopsRadioKit
+swift test
+```
+
+Use `swift-crypto` (`import Crypto`) when signing arrives: it is CryptoKit's API on Linux and CryptoKit itself on Apple platforms.
+
+## The app, on a Mac
+
+```sh
+brew install xcodegen
+cd ios
+xcodegen generate              # makes PopsRadio.xcodeproj, which git ignores
+open PopsRadio.xcodeproj       # or build and test from the command line:
+xcodebuild test -project PopsRadio.xcodeproj -scheme PopsRadio \
+  -destination 'platform=iOS Simulator,name=iPhone 16' CODE_SIGNING_ALLOWED=NO
+```
+
+Change targets, settings and Info.plist keys in `project.yml`, never in the generated project: it is thrown away on the next `xcodegen generate`.
+
+## What needs a person
+
+- **A Mac**, to run the app in Xcode or a simulator by hand.
+- **An iPhone**, to hear real audio and try the talk button. Running on a device needs signing, which is #309; TestFlight goes to family testers by email (#294).
