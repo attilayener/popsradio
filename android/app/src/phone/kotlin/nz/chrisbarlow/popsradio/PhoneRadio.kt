@@ -46,6 +46,20 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         fun modeFlipped()
         /** The person left the Channel: the screen goes too. */
         fun left()
+        /** The sign-in beneath the Pairing code, or the signed-in Radio's "no Channels" line, changed (#435). */
+        fun signIn()
+        /** Opens the provider's sign-in at [url] in a Custom Tab. False if there's no browser to open it in. */
+        fun openBrowser(url: String): Boolean
+    }
+
+    /** What the sign-in beneath the Pairing code shows (#435). */
+    sealed interface SignInShows {
+        /** The Sign in button, with why the last try failed, if it did. */
+        data class Idle(val problem: String?) : SignInShows
+        /** Waiting for the service or the provider. */
+        data object Working : SignInShows
+        /** The Person's Accounts, to choose one. */
+        data class Choose(val accounts: List<RadioLink.Account>) : SignInShows
     }
 
     private var screen: Screen? = null
@@ -54,6 +68,10 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
 
     private val keys = RadioKeys(app)
     private lateinit var link: RadioLink
+    /** Follows no redirects: a provider's redirect to its login page is an answer to see (#435). */
+    private val http = OkHttpLink(followRedirects = false)
+    private val oauth = ManagedOAuth(http)
+    private val prefs = app.getSharedPreferences("radio", Context.MODE_PRIVATE)
     private val net = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     val cues = CuePlayer()
@@ -80,9 +98,32 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     /** Whether the Account is closed, and when it may check again (RFC 0008, #465). */
     private val closed = WhileClosed()
     val isClosed get() = closed.isClosed
-    /** Showing the pairing screen, asking every 5 s whether an Admin has added this Radio. */
+    /**
+     * Showing the pairing screen: asking every 5 s whether an Admin has added this Radio, or,
+     * signed in with no Channels, its [emptyLine] in place of the code.
+     */
     var pairing = false
         private set
+
+    // Signed in for a Person (#435, RFC 0006).
+
+    /** The sign-in URL: the built-in one, or a debug build's `--es signin`. */
+    private var signInUrl = BuildConfig.SIGN_IN_URL
+    /** Who this Radio follows, while signed in. Kept in the app's storage, never the token. */
+    var signedIn: SignIn.SignedInAs? = SignIn.SignedInAs.fromJson(prefs.getString(SIGNED_IN, null))
+        private set(v) {
+            field = v
+            prefs.edit().apply { if (v == null) remove(SIGNED_IN) else putString(SIGNED_IN, v.toJson()) }.apply()
+        }
+    /** Signed in with no Channels: "Signed in as …. Ask an Admin to give you Channels", in place of the code. */
+    var emptyLine: String? = null
+        private set
+    var signInShows: SignInShows = SignInShows.Idle(null)
+        private set
+    /** The provider's token, held in memory for another try (a choose, or another name), never stored. */
+    private var held: SignIn.Held? = null
+    /** The name asked for with the token held. */
+    private var heldName: String? = null
 
     private val onChannel = OnChannel()
     /** Why it last went off the Channel, for under CONNECTING. */
@@ -124,6 +165,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     fun attach(s: Screen) {
         screen = s
         s.pairing(pairing)
+        s.signIn()
         s.transcripts(smooth = null)
         s.draw()
         fetchList("starting")
@@ -148,17 +190,23 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
                 if (it == "default") prefs.edit().remove("service").apply() else prefs.edit().putString("service", it.trimEnd('/')).apply()
             }
             i.getStringExtra("mic")?.let { prefs.edit().putString("mic", it).apply() }
+            i.getStringExtra("signin")?.let {
+                if (it == "default") prefs.edit().remove("signin").apply() else prefs.edit().putString("signin", it).apply()
+            }
         }
         testTone = BuildConfig.DEBUG && prefs.getString("mic", null) == "tone"
+        signInUrl = (if (BuildConfig.DEBUG) prefs.getString("signin", null) else null) ?: BuildConfig.SIGN_IN_URL
         val service = (if (BuildConfig.DEBUG) prefs.getString("service", null) else null) ?: BuildConfig.SERVICE_URL
         val changed = !::link.isInitialized || service != serviceUrl
         if (changed) {
             serviceUrl = service
-            link = RadioLink(serviceUrl, keys, OkHttpLink(), model = MODEL)
+            link = RadioLink(serviceUrl, keys, http, model = MODEL)
             Log.i(TAG, "Channel service: $serviceUrl${if (testTone) ", sending a test tone" else ""}")
         }
         if (i == null) return changed
         if (changed) {
+            if (signedIn != null) Log.i(TAG, "Another Channel service: not signed in there")
+            signedIn = null
             closed.forget() // another service's Accounts
             offChannel()
             RadioService.clearClosed(app)
@@ -172,12 +220,187 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     /** Whether a press can talk: the microphone is allowed, or it's the test tone. */
     fun mayTalk() = testTone || app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    /** Off the Channel, and the service stopped, because the person chose to leave. */
-    fun leave() {
+    /**
+     * Off the Channel, and the service stopped, because the person chose to leave. The screen
+     * goes too, unless [screenStays]: signing out, which shows the pairing screen next.
+     */
+    fun leave(screenStays: Boolean = false) {
         Log.i(TAG, "Leaving #$channel")
         offChannel()
         RadioService.clearClosed(app) // a closed Account's notification goes too
-        screen?.left()
+        if (!screenStays) screen?.left()
+    }
+
+    // Signing in (#435, RFC 0006, docs/client-behaviour.md "Signing in"): Access's Managed
+    // OAuth in a Custom Tab (ManagedOAuth), then POST /radio/sign-in with its token as
+    // `Authorization: Bearer`. The token is held in memory only, for a choose or another name,
+    // then revoked. Nothing here runs by itself: a person taps Sign in each time.
+
+    /** The Sign in button, with the name asked for (blank: the service chooses one). */
+    fun signIn(name: String?) {
+        if (signInShows == SignInShows.Working) return
+        heldName = name?.trim()?.ifEmpty { null }
+        held?.token(System.currentTimeMillis())?.let { send(it, null); return }
+        dropHeld()
+        showSignIn(SignInShows.Working)
+        val url = signInUrl
+        val name = heldName // read here: the work below is on the network thread
+        Log.i(TAG, "Sign in: to the provider for $url")
+        net.execute {
+            val went = runCatching {
+                val s = oauth.discover(url)
+                val p = ManagedOAuth.Pending(s, clientFor(s), Pkce.verifier(), Pkce.state(), name, System.currentTimeMillis())
+                p to oauth.authorizeUrl(s, p.clientId, Pkce.challenge(p.verifier), p.state)
+            }
+            main.post {
+                went.onSuccess { (p, authorize) ->
+                    prefs.edit().putString(PENDING, p.toJson()).apply()
+                    val opened = screen?.openBrowser(authorize) == true
+                    showSignIn(SignInShows.Idle(if (opened) null else "No browser to sign in with"))
+                }.onFailure {
+                    Log.w(TAG, "Sign in: ${it.message}")
+                    showSignIn(SignInShows.Idle("Can't sign in: ${it.message}"))
+                }
+            }
+        }
+    }
+
+    /** The app's client at the authorization server: registered once, then kept. Not a secret. Network thread. */
+    private fun clientFor(s: ManagedOAuth.Server): String {
+        val key = "$CLIENT_ID ${s.register}"
+        prefs.getString(key, null)?.let { return it }
+        return oauth.register(s).also { prefs.edit().putString(key, it).apply(); Log.i(TAG, "Sign in: registered the app") }
+    }
+
+    /** The Custom Tab came back to [uri]. Anything but this sign-in's callback is ignored. */
+    fun oauthCallback(uri: String) {
+        val p = ManagedOAuth.Pending.fromJson(prefs.getString(PENDING, null))?.takeIf { it.fresh(System.currentTimeMillis()) }
+        val back = ManagedOAuth.callback(uri, p?.state) ?: return
+        // Not this sign-in's state: ignored, so a stray link can't cancel the sign-in waiting.
+        if (back == ManagedOAuth.Callback.Refused("state")) { Log.w(TAG, "Sign in: a callback that isn't this sign-in's, ignored"); return }
+        prefs.edit().remove(PENDING).apply() // used once
+        when (back) {
+            is ManagedOAuth.Callback.Refused -> {
+                Log.w(TAG, "Sign in: the provider came back without a code (${back.error})")
+                showSignIn(SignInShows.Idle(SignIn.DIDNT_GO_THROUGH))
+            }
+            is ManagedOAuth.Callback.Code -> {
+                p!! // a code counts only with this sign-in's state
+                showSignIn(SignInShows.Working)
+                net.execute {
+                    val got = runCatching { oauth.exchange(p.server, p.clientId, back.code, p.verifier) }
+                    main.post {
+                        got.onSuccess { token ->
+                            Log.i(TAG, "Sign in: the provider gave a token")
+                            held = SignIn.Held(token, p.server, p.clientId, System.currentTimeMillis())
+                            heldName = p.name
+                            send(token, null)
+                        }.onFailure {
+                            Log.w(TAG, "Sign in: ${it.message}")
+                            showSignIn(SignInShows.Idle("Can't sign in: ${it.message}"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** One of the Person's Accounts, chosen from a `choose`. */
+    fun choose(account: RadioLink.Account) {
+        val token = held?.token(System.currentTimeMillis())
+        if (token == null) { dropHeld(); showSignIn(SignInShows.Idle(SignIn.DIDNT_GO_THROUGH)); return }
+        Log.i(TAG, "Sign in: chose ${account.name}")
+        send(token, account.id)
+    }
+
+    /** The choose was put away without choosing. */
+    fun dontChoose() {
+        dropHeld()
+        showSignIn(SignInShows.Idle(null))
+    }
+
+    /** `POST /radio/sign-in` with [token], for [account] (null: none named). */
+    private fun send(token: String, account: String?) {
+        showSignIn(SignInShows.Working)
+        val l = link
+        val url = signInUrl
+        val name = heldName
+        net.execute {
+            val next = SignIn.step({ a -> l.signIn(url, token, a, name) }, account) { Thread.sleep(it) }
+            main.post { signInAnswer(next) }
+        }
+    }
+
+    private fun signInAnswer(next: SignIn.Next) {
+        when (next) {
+            is SignIn.Next.SignedIn -> {
+                signedIn = SignIn.SignedInAs(next.person, next.account)
+                Log.i(TAG, "Signed in as ${next.person}, in ${next.account.name}, as ${next.radio}")
+                dropHeld() // the Radio proves itself with its key from now on
+                showSignIn(SignInShows.Idle(null))
+                // Its Channels are the Person's now: the pairing screen stops asking.
+                gen++
+                main.removeCallbacks(pollTick)
+                fetchList("signed in")
+            }
+            is SignIn.Next.Choose -> {
+                Log.i(TAG, "Sign in: choose from ${next.accounts.size} Accounts")
+                showSignIn(SignInShows.Choose(next.accounts))
+            }
+            is SignIn.Next.Problem -> {
+                Log.w(TAG, "Sign in: ${next.words}")
+                // Another name can try again with the same token; anything else starts afresh.
+                if (next.error != "Name taken" && next.error != "Bad name") dropHeld()
+                showSignIn(SignInShows.Idle(next.words))
+            }
+        }
+    }
+
+    private fun showSignIn(s: SignInShows) {
+        signInShows = s
+        screen?.signIn()
+    }
+
+    /** Lets go of the provider's token, and revokes it. */
+    private fun dropHeld() {
+        val h = held ?: return
+        held = null
+        net.execute { runCatching { oauth.revoke(h.server, h.clientId, h.spent()) }.onFailure { Log.w(TAG, "Sign in: couldn't revoke the token: ${it.message}") } }
+    }
+
+    /** No longer signed in: removed, signed out, or the service doesn't know the key. */
+    private fun forgetSignIn(why: String) {
+        if (signedIn == null) return
+        Log.i(TAG, "Not signed in any more: $why")
+        signedIn = null
+    }
+
+    /**
+     * Sign out (RFC 0006 "Signing Out"): off every Channel, as Leave is, then the key is given
+     * up and a new one made, and the pairing screen shows its new code.
+     */
+    fun signOut() {
+        if (signedIn == null) return
+        Log.i(TAG, "Signing out")
+        leave(screenStays = true)
+        // The Person's words go with them.
+        transcripts.replace(emptyList()); known.clear()
+        screen?.transcripts(smooth = null)
+        val l = link
+        ask({ l.signOut() }) { got ->
+            when (got) {
+                RadioLink.SignOut.SignedOut -> {
+                    forgetSignIn("signed out")
+                    Log.i(TAG, "Signed out: a new Radio key")
+                    showPairing()
+                }
+                is RadioLink.SignOut.Problem -> {
+                    Log.w(TAG, "Couldn't sign out: ${got.why}")
+                    screen?.note("Couldn't sign out: ${got.why}")
+                    fetchList("signing out failed")
+                }
+            }
+        }
     }
 
     private fun offChannel() {
@@ -263,6 +486,9 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     private fun onList(got: RadioLink.Listed) {
         val wasClosed = closed.isClosed
         val closedFor = closed.listed(SystemClock.elapsedRealtime(), got)
+        // Signed in, but removed or unknown to the service now: never signed in again by itself (#435).
+        val shows = SignIn.screenFor(got, signedIn)
+        if (shows is SignIn.Screen.Pairing && shows.forget) forgetSignIn(if (got == RadioLink.Listed.Removed) "removed" else "the service doesn't know this Radio")
         // Open again (RFC 0008): back to its Channel quietly, as after any reconnect, and the line goes.
         if (wasClosed && !closed.isClosed) { Log.i(TAG, "The Account is open again"); screen?.transcripts(smooth = null) }
         when (got) {
@@ -277,6 +503,8 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
                 main.postDelayed(listTick, ChannelPlan.LIST_EVERY_MS)
             }
             RadioLink.Listed.Pairing, RadioLink.Listed.Removed -> showPairing()
+            // Signed in with none: ask an Admin, never a Pairing code. Paired by code: the pairing screen.
+            is RadioLink.Listed.Empty -> if (shows is SignIn.Screen.Empty) showEmpty(shows.line) else showPairing()
             is RadioLink.Listed.Busy -> main.postDelayed(listTick, got.ms)
             is RadioLink.Listed.Closed -> accountClosed(closedFor ?: got.ms, "the Channel list answered 423")
             is RadioLink.Listed.Problem -> {
@@ -291,22 +519,43 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     /** Off the Channel, onto the pairing screen, asking every 5 s whether an Admin has added this Radio. */
     private fun showPairing() {
         if (client != null) Log.i(TAG, "No Channels: the pairing screen")
+        if (!offToPairing(null)) return
+        poll()
+    }
+
+    /**
+     * Off the Channel and onto the pairing screen, with [empty] in place of the code, or the
+     * code for null. False with the screen away: nobody is there to pair it, so it's off until
+     * the screen comes back and fetches the Channel list, and never joins in the background.
+     */
+    private fun offToPairing(empty: String?): Boolean {
         channels = emptyList(); ref = null
         RadioService.clearClosed(app) // after erasure: a closed Account's notification goes
-        // With the screen away, nobody is there to pair it: off, until the screen comes back
-        // and fetches the Channel list. So a pairing never joins a Channel in the background.
-        if (screen == null) { offChannel(); refresh(); return }
+        if (screen == null) { offChannel(); refresh(); return false }
         client?.stop(); client = null
         RadioService.stop(app) // nothing to stay on
-        main.removeCallbacks(listTick)
+        main.removeCallbacks(pollTick); main.removeCallbacks(listTick)
         letGo()
         refresh() // and the audio focus goes
         if (!pairing) { pairing = true; screen?.pairing(true) }
-        poll()
+        if (emptyLine != empty) { emptyLine = empty; screen?.signIn() }
+        return true
+    }
+
+    /**
+     * Signed in with no Channels (#435, docs/client-behaviour.md "The Channel list"): off the
+     * Channel, onto the pairing screen with [line] in place of the code, looking again every
+     * 15 s while the screen is there. It never asks for a Pairing code.
+     */
+    private fun showEmpty(line: String) {
+        if (emptyLine == null) Log.i(TAG, "No Channels yet: $line")
+        if (!offToPairing(line)) return
+        main.postDelayed(listTick, SignIn.EMPTY_EVERY_MS)
     }
 
     private fun hidePairing() {
         main.removeCallbacks(pollTick)
+        if (emptyLine != null) { emptyLine = null; screen?.signIn() }
         if (pairing) { pairing = false; screen?.pairing(false) }
     }
 
@@ -511,8 +760,8 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         Log.w(TAG, "Refused: $why")
         when (r) {
             ChannelPlan.Refused.FETCH_LIST -> fetchList(why)
-            ChannelPlan.Refused.PAIRING -> showPairing()
-            ChannelPlan.Refused.NEW_KEY -> ask({ link.removed() }) { showPairing() }
+            ChannelPlan.Refused.PAIRING -> { forgetSignIn("the service doesn't know this Radio"); showPairing() }
+            ChannelPlan.Refused.NEW_KEY -> ask({ link.removed() }) { forgetSignIn("removed"); showPairing() }
             ChannelPlan.Refused.RECONNECT -> Unit
             ChannelPlan.Refused.ACCOUNT_CLOSED -> Unit // comes as onAccountClosed
         }
@@ -620,6 +869,10 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
 
     companion object {
         const val TAG = "PopsRadio"
+        // The app's storage (#435): who it's signed in as, a sign-in waiting for its callback, and the OAuth client.
+        const val SIGNED_IN = "signed_in"
+        const val PENDING = "sign_in_pending"
+        const val CLIENT_ID = "oauth_client"
         /** Overline's `model`, shown to the Admin (#427). */
         const val MODEL = "Android"
         /** Opus: a phone is often on mobile data (#55's codec 1). */

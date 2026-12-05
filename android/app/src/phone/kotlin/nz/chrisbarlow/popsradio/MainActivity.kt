@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
@@ -16,6 +17,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.InputFilter
+import android.text.InputType
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
@@ -30,6 +33,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -75,6 +79,16 @@ class MainActivity : Activity(), PhoneRadio.Screen {
     private lateinit var talk: Button
     private lateinit var pairing: PairingScreen
     private lateinit var pairingScroll: ScrollView
+    // The sign-in beneath the Pairing code, and the signed-in Radio with no Channels (#435).
+    private lateinit var signInBox: LinearLayout
+    private lateinit var nameField: EditText
+    private lateinit var signInButton: Button
+    private lateinit var signInNote: TextView
+    private lateinit var emptyText: TextView
+    private lateinit var emptyNote: TextView
+    private lateinit var emptySignOut: Button
+    /** The choose last put up, so a redraw doesn't put it up again. */
+    private var chooseShown: PhoneRadio.SignInShows.Choose? = null
 
     private val ticker = Handler(Looper.getMainLooper())
     private var drawnOn: LocalDate? = null
@@ -87,12 +101,22 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         radio = PhoneRadio.get(this)
         buildUi()
         radio.applyExtras(intent)
+        signInCallback(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         radio.applyExtras(intent)
+        signInCallback(intent)
+    }
+
+    /** Access sending the Custom Tab back to the app with a code (#435). Used once. */
+    private fun signInCallback(i: Intent) {
+        val uri = i.data ?: return
+        if (i.action != Intent.ACTION_VIEW) return
+        i.data = null
+        radio.oauthCallback(uri.toString())
     }
 
     override fun onStart() {
@@ -151,6 +175,59 @@ class MainActivity : Activity(), PhoneRadio.Screen {
     private val endBanner = Runnable { showMode() }
 
     override fun left() = finish()
+
+    override fun signIn() {
+        val empty = radio.emptyLine
+        pairing.visibility = if (empty == null) View.VISIBLE else View.GONE
+        signInBox.visibility = if (empty == null) View.VISIBLE else View.GONE
+        for (v in listOf(emptyText, emptyNote, emptySignOut)) v.visibility = if (empty != null) View.VISIBLE else View.GONE
+        emptyText.text = empty ?: ""
+        when (val s = radio.signInShows) {
+            is PhoneRadio.SignInShows.Idle -> {
+                signInButton.isEnabled = true
+                setSignInNote(s.problem)
+                chooseShown = null
+            }
+            PhoneRadio.SignInShows.Working -> {
+                signInButton.isEnabled = false
+                setSignInNote("Signing in…")
+                chooseShown = null // a choose that comes again is put up again
+            }
+            is PhoneRadio.SignInShows.Choose -> {
+                signInButton.isEnabled = false
+                setSignInNote("Choose an Account")
+                if (chooseShown != s) { chooseShown = s; chooseAccount(s.accounts) }
+            }
+        }
+    }
+
+    private fun setSignInNote(text: String?) {
+        signInNote.text = text ?: ""
+        signInNote.visibility = if (text != null) View.VISIBLE else View.GONE
+    }
+
+    /** The `choose` answer's Account names as a plain list (docs/client-behaviour.md "Signing in"). */
+    private fun chooseAccount(accounts: List<RadioLink.Account>) {
+        AlertDialog.Builder(this)
+            .setTitle("Choose an Account")
+            .setItems(accounts.map { it.name }.toTypedArray()) { _, i -> radio.choose(accounts[i]) }
+            .setOnCancelListener { radio.dontChoose() }
+            .setNegativeButton("Cancel") { _, _ -> radio.dontChoose() }
+            .show()
+    }
+
+    /**
+     * Access's sign-in in a Custom Tab: the browser's own sheet, with its cookies and password
+     * manager, never a WebView. Opened with the Custom Tabs extra itself, so no library is
+     * needed; a browser without Custom Tabs opens it as an ordinary page.
+     */
+    override fun openBrowser(url: String): Boolean = try {
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).putExtras(Bundle().apply { putBinder(CUSTOM_TAB_SESSION, null) }))
+        true
+    } catch (e: ActivityNotFoundException) {
+        Log.w(TAG, "No browser for the sign-in: ${e.message}")
+        false
+    }
 
     // The screen.
 
@@ -287,7 +364,7 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         pairing = PairingScreen(this, qrPx = dp(220))
         pairingScroll = ScrollView(this).apply {
             isFillViewport = true
-            addView(pairing, FrameLayout.LayoutParams(full, wrap))
+            addView(buildPairingBox(), FrameLayout.LayoutParams(full, wrap))
             visibility = View.GONE
         }
         frame = FrameLayout(this).apply {
@@ -310,6 +387,100 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         }
         setContentView(frame)
         show(RadioState.CONNECTING)
+    }
+
+    /**
+     * The pairing screen (#429) with the sign-in beneath it (#435): the Pairing code stays first,
+     * then "Or sign in, if an Admin has added you", a name for the Radio (the phone's model to
+     * start with, #427) and **Sign in**. Signed in with no Channels, its line and **Sign out**
+     * take the code's place.
+     */
+    private fun buildPairingBox(): LinearLayout {
+        val wrap = LinearLayout.LayoutParams.WRAP_CONTENT
+        val full = LinearLayout.LayoutParams.MATCH_PARENT
+        val white = RadioState.WHITE
+        val faint = (white and 0x00FFFFFF) or (0xCC shl 24)
+        fun button(label: String, onTap: () -> Unit) = Button(this).apply {
+            text = label
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(RadioState.WHITE)
+            minHeight = dp(56)
+            background = GradientDrawable().apply { cornerRadius = dp(28).toFloat(); setColor(RadioState.TALK_BUTTON) }
+            stateListAnimator = null
+            setOnClickListener { onTap() }
+        }
+        emptyText = TextView(this).apply {
+            textSize = 22f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(white)
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(48), dp(8), 0)
+        }
+        emptyNote = TextView(this).apply {
+            text = "Pop's Radio looks again every 15 seconds."
+            textSize = 15f
+            setTextColor(faint)
+            gravity = Gravity.CENTER
+        }
+        emptySignOut = button("Sign out") { confirmSignOut() }
+        nameField = EditText(this).apply {
+            setText(Build.MODEL)
+            hint = "Name for this Radio"
+            contentDescription = "Name for this Radio"
+            isSingleLine = true
+            filters = arrayOf(InputFilter.LengthFilter(32))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+            setTextColor(white)
+            setHintTextColor(faint)
+            minHeight = dp(48)
+        }
+        signInButton = button("Sign in") {
+            nameField.clearFocus()
+            radio.signIn(nameField.text.toString())
+        }
+        signInNote = TextView(this).apply {
+            textSize = 15f
+            setTextColor(white)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
+        signInBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(24))
+            addView(TextView(context).apply {
+                text = SignIn.OR_SIGN_IN
+                textSize = 16f
+                setTextColor(faint)
+                gravity = Gravity.CENTER
+            }, LinearLayout.LayoutParams(full, wrap))
+            addView(TextView(context).apply {
+                text = "Name for this Radio"
+                textSize = 13f
+                setTextColor(faint)
+            }, LinearLayout.LayoutParams(full, wrap).apply { topMargin = dp(12) })
+            addView(nameField, LinearLayout.LayoutParams(full, wrap))
+            addView(signInButton, LinearLayout.LayoutParams(full, wrap).apply { topMargin = dp(8) })
+            addView(signInNote, LinearLayout.LayoutParams(full, wrap).apply { topMargin = dp(8) })
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(PAIRING_COLOUR)
+            addView(pairing, LinearLayout.LayoutParams(full, wrap))
+            addView(emptyText, LinearLayout.LayoutParams(full, wrap))
+            addView(emptyNote, LinearLayout.LayoutParams(full, wrap).apply { topMargin = dp(12) })
+            addView(emptySignOut, LinearLayout.LayoutParams(full, wrap).apply { setMargins(dp(16), dp(32), dp(16), dp(16)) })
+            addView(signInBox, LinearLayout.LayoutParams(full, wrap))
+        }
+    }
+
+    /** Sign out asks once (docs/client-behaviour.md "Signing in"). */
+    private fun confirmSignOut() {
+        AlertDialog.Builder(this)
+            .setTitle("Sign out?")
+            .setMessage(SignIn.SIGN_OUT_ASK)
+            .setPositiveButton("Sign out") { _, _ -> radio.signOut() }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     // A swipe left or right changes Channel. Watched here, before the views, so it works over the
@@ -349,10 +520,24 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         val channels = radio.channels
         if (channels.isEmpty() || radio.buttonDown) return
         val names = channels.map { (if (it.ref == radio.ref) "✓ " else "    ") + "#${it.name}" }.toTypedArray()
+        val signedIn = radio.signedIn
         AlertDialog.Builder(this)
-            .setTitle("Channels")
+            .apply {
+                if (signedIn == null) setTitle("Channels")
+                else setCustomTitle(TextView(context).apply {
+                    // While signed in, the Radio's settings say who and where (#435).
+                    text = SpannableStringBuilder("Channels\n").apply {
+                        setSpan(RelativeSizeSpan(1.3f), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        append(SignIn.signedInLine(signedIn))
+                    }
+                    textSize = 15f
+                    setPadding(dp(24), dp(20), dp(24), dp(8))
+                })
+            }
             .setItems(names) { _, i -> radio.pick(channels[i].ref) }
             .setNeutralButton("Leave") { _, _ -> radio.leave() }
+            .apply { if (signedIn != null) setNegativeButton("Sign out") { _, _ -> confirmSignOut() } }
             .show()
     }
 
@@ -545,6 +730,8 @@ class MainActivity : Activity(), PhoneRadio.Screen {
         const val ASKED_MIC = "asked_mic"
         const val ASKED_NOTIFY = "asked_notify"
         val PAIRING_COLOUR = 0xFF222222.toInt()
+        /** The Custom Tabs protocol's session extra: present, even null, opens the page as a Custom Tab. */
+        const val CUSTOM_TAB_SESSION = "android.support.customtabs.extra.SESSION"
         const val TAG = PhoneRadio.TAG
     }
 }

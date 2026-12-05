@@ -11,11 +11,86 @@ menu "Pop's Radio"
             bool "puck: Waveshare ESP32-S3-Touch-AMOLED-1.75C"
 
         config PR_BOARD_RADIO
-            bool "radio: the modules of spec #452 (a stub for now)"
+            bool "radio: the modules of spec #452 (the screen so far)"
             help
-                No screen, audio or inputs yet. Build it with sdkconfig.radio, as README.md says,
-                so the flash size matches the radio's 16 MB.
+                The screen, but no audio or inputs yet. Build it with sdkconfig.radio, as
+                README.md says, so the flash size matches the radio's 16 MB.
     endchoice
+
+    menu "Radio screen"
+        depends on PR_BOARD_RADIO
+
+        choice PR_LCD_CONTROLLER
+            prompt "The TFT's controller chip"
+            default PR_LCD_ST7789
+            help
+                As the pin map on #453 says. Both are 240 x 320 SPI panels, turned to lie 320 wide.
+
+            config PR_LCD_ST7789
+                bool "ST7789"
+            config PR_LCD_ILI9341
+                bool "ILI9341"
+        endchoice
+
+        # PLACEHOLDER pins, to fill from #453's pin map once the bench radio is wired. They are
+        # free GPIOs on an ESP32-S3 N16R8 (not the flash, the octal PSRAM, USB or a strapping pin),
+        # nothing more.
+        config PR_LCD_PIN_SCLK
+            int "SCLK GPIO (placeholder: fill from #453)"
+            range 0 48
+            default 12
+        config PR_LCD_PIN_MOSI
+            int "MOSI (SDA) GPIO (placeholder: fill from #453)"
+            range 0 48
+            default 11
+        config PR_LCD_PIN_CS
+            int "CS GPIO (placeholder: fill from #453)"
+            range 0 48
+            default 10
+        config PR_LCD_PIN_DC
+            int "DC (RS) GPIO (placeholder: fill from #453)"
+            range 0 48
+            default 9
+        config PR_LCD_PIN_RST
+            int "RESET GPIO, or -1 if it's tied to the board's reset (placeholder: fill from #453)"
+            range -1 48
+            default 14
+        config PR_LCD_PIN_BL
+            int "Backlight (BL / LED) GPIO (placeholder: fill from #453)"
+            range 0 48
+            default 13
+            help
+                Dimmed by LEDC at 5 kHz.
+
+        config PR_LCD_BL_ACTIVE_LOW
+            bool "The backlight lights when its pin is low"
+            default n
+
+        config PR_LCD_SPI_MHZ
+            int "SPI clock, MHz"
+            range 1 80
+            default 40
+            help
+                Lower it if the picture is speckled on long wires.
+
+        config PR_LCD_INVERT
+            bool "Invert the colours"
+            default y if PR_LCD_ST7789
+            default n
+            help
+                Most ST7789 panels show white as black without this; most ILI9341 panels don't.
+                If the screen is white where render/radio-screens.png is black, flip it.
+
+        config PR_LCD_MIRROR_X
+            bool "Mirror left and right"
+            default n
+        config PR_LCD_MIRROR_Y
+            bool "Mirror top and bottom"
+            default n
+            help
+                With these two, turn the picture until the words read the right way round on
+                the bench radio.
+    endmenu
 
     config PR_WIFI_SSID
         string "Wi-Fi name"

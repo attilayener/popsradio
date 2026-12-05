@@ -44,6 +44,9 @@ android {
         versionCode = (findProperty("popsradio.versionCode") as String?)?.toInt() ?: 1
         versionName = (findProperty("popsradio.versionName") as String?) ?: "0.1-skeleton"
         buildConfigField("String", "SERVICE_URL", "\"wss://pops-api.chrisbarlow.nz\"")
+        // Where the phone signs in (#435, docs/protocol.md "Signing In"): behind the Access app
+        // "Pop's Radio sign-in", on the site's host. The R1 never signs in.
+        buildConfigField("String", "SIGN_IN_URL", "\"https://popsradio.chrisbarlow.nz/radio/sign-in\"")
     }
 
     signingConfigs {

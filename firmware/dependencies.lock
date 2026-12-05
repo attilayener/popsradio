@@ -57,6 +57,20 @@ dependencies:
       registry_url: https://components.espressif.com
       type: service
     version: 2.2.0
+  espressif/esp_lcd_ili9341:
+    component_hash: 840387ee0c90a473e43fdc75570f77c52f06423aa331d95479bde8b418c43547
+    dependencies:
+    - name: espressif/cmake_utilities
+      registry_url: https://components.espressif.com
+      require: private
+      version: 0.*
+    - name: idf
+      require: private
+      version: '>=5.2'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 2.1.0
   espressif/esp_lcd_panel_io_additions:
     component_hash: 1856c8b2c11aaa8a9fd67481582162bcad25f7064661a995f35c2ee8dd10ebcc
     dependencies:
@@ -316,7 +330,7 @@ dependencies:
       - if: idf_version >=5.5 && $CONFIG{LV_USE_LZ4} == True && $CONFIG{LV_USE_LZ4_INTERNAL} == False
       version: ^1.10.0
     source:
-      registry_url: https://components.espressif.com
+      registry_url: https://components.espressif.com/
       type: service
     version: 9.6.0~1
   waveshare/esp32_s3_touch_amoled_1_75c:
@@ -376,9 +390,11 @@ dependencies:
       type: service
     version: 2.0.0
 direct_dependencies:
+- espressif/esp_lcd_ili9341
 - espressif/esp_websocket_client
 - idf
+- lvgl/lvgl
 - waveshare/esp32_s3_touch_amoled_1_75c
-manifest_hash: aacd63f5e03fb45ea9a932332f9e4c309fbd1a33afa3c0f3277d8a9fbf4cbec9
+manifest_hash: b8a4955d6dd1e1d04471a44dce8bf810c11447c5202fee4103515414b1b5715b
 target: esp32s3
 version: 2.0.0

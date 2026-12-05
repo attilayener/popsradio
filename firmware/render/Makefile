@@ -1,17 +1,30 @@
-# Pictures of the puck's screens, drawn on this computer by the real main/board/puck/ui.c and LVGL.
-#   make        checks the setup form, then writes puck-screens.png (macOS: it uses sips to turn the BMP into a PNG)
+# Pictures of the puck's and the radio's screens, drawn on this computer by the real
+# main/board/<board>/ui.c and LVGL.
+#   make        checks the setup form, then writes puck-screens.png and radio-screens.png (sips turns each BMP into a PNG on
+#               macOS, ImageMagick's magick elsewhere)
 #   make live   opens the screen in a window to press and play with (needs SDL2: brew install sdl2)
 # LVGL comes from ../managed_components, which `idf.py build` fetches.
 LVGL := ../managed_components/lvgl__lvgl
 OUT := build
-CFLAGS := -O1 -w -std=gnu17 -I. -Istubs -I$(LVGL) -I../main -I../main/board/puck -I../../core -DLV_CONF_INCLUDE_SIMPLE \
-	-DCONFIG_PR_CHANNEL='"family"' -DCONFIG_PR_NAME='"Puck"'
+COMMON := -O1 -w -std=gnu17 -I. -Istubs -I$(LVGL) -I../main -I../../core -DLV_CONF_INCLUDE_SIMPLE
+CFLAGS := $(COMMON) -I../main/board/puck -DCONFIG_PR_CHANNEL='"family"' -DCONFIG_PR_NAME='"Puck"'
+RADIO_CFLAGS := $(COMMON) -I../main/board/radio
 LVGL_OBJS := $(patsubst $(LVGL)/%.c,$(OUT)/lvgl/%.o,$(shell find $(LVGL)/src -name '*.c'))
+PNG = $(if $(shell command -v sips),sips -s format png $(1) --out $(2) >/dev/null,magick $(1) $(2))
+
+all: puck-screens.png radio-screens.png
 
 puck-screens.png: $(OUT)/render $(OUT)/form_test
 	$(OUT)/form_test
 	$(OUT)/render $(OUT)/puck-screens.bmp
-	sips -s format png $(OUT)/puck-screens.bmp --out $@ >/dev/null
+	$(call PNG,$(OUT)/puck-screens.bmp,$@)
+
+radio-screens.png: $(OUT)/radio
+	$(OUT)/radio $(OUT)/radio-screens.bmp
+	$(call PNG,$(OUT)/radio-screens.bmp,$@)
+
+$(OUT)/radio: radio.c ../main/board/radio/ui.c ../main/board/radio/ui.h ../main/board/radio/lcd.h lv_conf.h $(shell find stubs -name "*.h") $(LVGL_OBJS)
+	$(CC) $(RADIO_CFLAGS) radio.c ../main/board/radio/ui.c $(LVGL_OBJS) -lm -o $@
 
 $(OUT)/render: render.c ../main/board/puck/ui.c lv_conf.h $(shell find stubs -name "*.h") $(LVGL_OBJS)
 	$(CC) $(CFLAGS) render.c ../main/board/puck/ui.c $(LVGL_OBJS) -lm -o $@
@@ -39,6 +52,6 @@ $(OUT)/live-lvgl/%.o: $(LVGL)/%.c lv_conf.h
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) $(SDL_FLAGS) -c $< -o $@
 
-.PHONY: live clean
+.PHONY: all live clean
 clean:
 	rm -rf $(OUT)

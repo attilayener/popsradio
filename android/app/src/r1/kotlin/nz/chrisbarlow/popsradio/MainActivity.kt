@@ -337,7 +337,7 @@ class MainActivity : Activity(), ChannelClient.Events {
                 ticker.postDelayed(listTick, ChannelPlan.LIST_EVERY_MS)
             }
             // After erasure, a closed Account's 403 is the pairing screen, as for any unknown key.
-            RadioLink.Listed.Pairing, RadioLink.Listed.Removed -> { closed.opened(); showPairing() }
+            RadioLink.Listed.Pairing, RadioLink.Listed.Removed, is RadioLink.Listed.Empty -> { closed.opened(); showPairing() }
             is RadioLink.Listed.Busy -> ticker.postDelayed(listTick, got.ms)
             is RadioLink.Listed.Closed -> accountClosed(got.ms, "the Channel list answered 423")
             is RadioLink.Listed.Problem -> {
