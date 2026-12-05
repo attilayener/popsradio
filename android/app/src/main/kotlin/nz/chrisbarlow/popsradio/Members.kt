@@ -3,9 +3,10 @@ package nz.chrisbarlow.popsradio
 import org.json.JSONObject
 
 /**
- * The Members off the service's `joined` and `member` (#384, docs/protocol.md). Plain Kotlin, so
- * the JVM tests can check it. Read with `opt`, never `get`: this runs on the main thread, so
- * a throw would crash the app. An entry that isn't `{"id":integer,"name":string}` is skipped.
+ * The Members off the service's `joined` and `member`, and the sender id in `who` (#384,
+ * docs/protocol.md). Plain Kotlin, so the JVM tests can check it. Read with `opt`, never
+ * `get`: this runs on the main thread, so a throw would crash the app. A `members` entry that
+ * isn't `{"id":integer,"name":string}` is skipped; a message missing what it needs is null.
  */
 object Members {
     fun joined(m: JSONObject): Map<Int, String> {
@@ -22,6 +23,12 @@ object Members {
         val present = m.opt("present") as? Boolean ?: return null
         return Change(id, name, present)
     }
+
+    /** The sender id in `who` (`talking`, `denied`, `end`), or null if it isn't an integer. */
+    fun who(m: JSONObject): Int? = m.opt("who") as? Int
+
+    /** `joined`'s Talker: its sender id, or null for nobody, or for anything that isn't an integer. */
+    fun talking(m: JSONObject): Int? = m.opt("talking") as? Int
 
     private fun entry(o: JSONObject): Pair<Int, String>? {
         val id = o.opt("id") as? Int ?: return null

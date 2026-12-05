@@ -41,4 +41,24 @@ class MembersTest {
         assertNull(member("""{"t":"member","id":3,"name":"Bob"}"""))
         assertNull(member("""{"t":"member","id":3,"name":"Bob","present":"yes"}"""))
     }
+
+    private fun who(s: String) = Members.who(JSONObject(s))
+
+    @Test fun whoIsTheSenderId() {
+        assertEquals(1, who("""{"t":"talking","who":1}"""))
+        assertEquals(2, who("""{"t":"end","who":2,"reason":"end"}"""))
+    }
+
+    @Test fun noIntegerWhoIsNobody() {
+        assertNull(who("""{"t":"talking"}"""))
+        assertNull(who("""{"t":"denied","who":"1"}"""))
+        assertNull(who("""{"t":"end","who":null,"reason":"end"}"""))
+        assertNull(who("""{"t":"talking","who":1.5}"""))
+    }
+
+    @Test fun joinedTalkingIsAnIdOrNobody() {
+        assertEquals(1, Members.talking(JSONObject("""{"t":"joined","talking":1}""")))
+        assertNull(Members.talking(JSONObject("""{"t":"joined","talking":null}""")))
+        assertNull(Members.talking(JSONObject("""{"t":"joined","talking":"Alice"}""")))
+    }
 }

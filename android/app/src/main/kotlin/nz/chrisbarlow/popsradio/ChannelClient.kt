@@ -256,8 +256,8 @@ class ChannelClient(
             val m = try { JSONObject(text) } catch (e: Exception) { return }
             // The sink hears about Turns here, on the network thread, in order with the Frames.
             when (m.optString("t")) {
-                "talking" -> sink.talking(m.optInt("who"))
-                "end" -> sink.ended(m.optInt("who"))
+                "talking" -> Members.who(m)?.let(sink::talking) // without a `who`, handle ignores it too
+                "end" -> Members.who(m)?.let(sink::ended)
             }
             main.post { if (webSocket === socket) handle(m) }
         }
@@ -328,24 +328,25 @@ class ChannelClient(
                 turn.you = you
                 val members = Members.joined(m)
                 val listed = m.optJSONArray("members")?.length() ?: 0
-                if (members.size < listed) Log.w(TAG, "joined: ignored ${listed - members.size} of $listed Member entries that aren't {id, name}")
+                if (members.size < listed) Log.w(TAG, "joined: read ${members.size} Members from $listed entries; the others aren't {id, name} or repeat an id")
                 mode.joined(ChannelMode.fromJoined(m))
                 paused.joined() // if the Account is still paused, a `paused` follows `transcripts`
-                events.onJoined(you, members, if (m.isNull("talking")) null else m.optInt("talking"))
+                events.onJoined(you, members, Members.talking(m))
             }
             "member" -> Members.member(m)?.let { events.onMember(it.id, it.name, it.present) }
-                ?: Log.w(TAG, "Ignored a member without an integer id, a string name and a boolean present")
+                ?: ignored(m, "without an integer id, a string name and a boolean present")
             "granted" -> if (turn.granted()) {
                 main.removeCallbacks(frameTick)
                 main.postDelayed(frameTick, FrameHeader.FRAME_MS)
                 events.onGranted()
             }
             "denied" -> {
+                val who = Members.who(m) ?: return ignored(m, "without an integer who")
                 turn.denied()
                 Log.d(TAG, "denied: $framesSent Frames sent, the Pre-roll thrown away")
-                events.onDenied(m.optInt("who"))
+                events.onDenied(who)
             }
-            "talking" -> events.onTalking(m.optInt("who"))
+            "talking" -> events.onTalking(Members.who(m) ?: return ignored(m, "without an integer who"))
             "transcript" -> Transcript.from(m)?.let { events.onTranscript(it) }
             "transcripts" -> Transcript.list(m)?.let { events.onTranscripts(it) }
             "private" -> ChannelMode.Flip.from(m)?.let {
@@ -360,15 +361,19 @@ class ChannelClient(
             }
             "channels" -> events.onListChanged("the Channel list changed") // RFC 0004: fetch it again
             "end" -> {
-                if (m.optInt("who") == you) {
+                val who = Members.who(m) ?: return ignored(m, "without an integer who")
+                if (who == you) {
                     turn.endedByService()
                     own.ended() // ended by the service; after our own `end` nothing is left
                 }
-                events.onEnd(m.optInt("who"), m.optString("reason"))
+                events.onEnd(who, m.optString("reason"))
             }
             else -> Unit // unknown types are ignored, so later versions can add them
         }
     }
+
+    /** A message missing a field it needs: a service fault, logged and otherwise ignored, like an unknown `t`. */
+    private fun ignored(m: JSONObject, why: String) { Log.w(TAG, "Ignored a ${m.optString("t")} $why: $m") }
 
     companion object {
         const val TAG = "PopsChannel"
