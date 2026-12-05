@@ -406,15 +406,18 @@ jobs:
             xcrun simctl io "$SIM_UDID" screenshot "build/states/$2.png"
             echo "$2: $(grep '^PopsRadio: Screen: ' "build/states/$2.log" | tail -1)"
           }
-          for s in connecting ready asking talking wait not-connected; do shot "$s" "$s"; done
+          for s in connecting ready asking talking wait not-connected closed; do shot "$s" "$s"; done
           shot listening:Nana listening
           xcrun simctl ui "$SIM_UDID" content_size accessibility-extra-extra-extra-large
           shot listening:Nana listening-largest-text
           xcrun simctl ui "$SIM_UDID" content_size large
-          for s in connecting ready asking talking wait not-connected listening listening-largest-text; do
+          for s in connecting ready asking talking wait not-connected closed listening listening-largest-text; do
             [ -s "build/states/$s.png" ] || { echo "No screenshot of $s"; exit 1; }
           done
           grep -q "^PopsRadio: Screen: WAIT (test)$" build/states/wait.log
+          # A closed Account (#450): CLOSED with its one steady line where the newest Transcript sits.
+          grep -q "^PopsRadio: Screen: CLOSED (test)$" build/states/closed.log
+          grep -q "^PopsRadio: CLOSED: This Account isn't open just now. Ask its Owner.$" build/states/closed.log
 
       # The sounds (#302), from the app's log of each as it starts to play. Off the Channel (a
       # service that isn't there), a press is the low double buzz and NOT CONNECTED. On it, the

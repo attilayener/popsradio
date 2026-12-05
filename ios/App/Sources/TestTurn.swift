@@ -60,6 +60,7 @@ final class TestTurn {
         case "talking": return .talking
         case "wait": return .wait
         case "not-connected": return .notConnected
+        case "closed": return .closed
         case let s? where s.hasPrefix("listening:"): return .listening(talker: String(s.dropFirst("listening:".count)))
         default: return nil
         }

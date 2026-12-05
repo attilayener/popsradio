@@ -20,7 +20,9 @@ public enum RadioState: Equatable, Sendable {
     case closed
 
     /// The state to show. The Floor's comes first; LISTENING only while on the Channel.
+    /// A closed Account is CLOSED whatever the button does: its press buzzes, with no amber.
     public static func of(channel: ChannelSession.Screen, talk: TalkScreen?, listeningTo: String?) -> RadioState {
+        if channel == .closed(.accountClosed) { return .closed }
         switch talk {
         case .waiting: return .asking
         case .talking: return .talking

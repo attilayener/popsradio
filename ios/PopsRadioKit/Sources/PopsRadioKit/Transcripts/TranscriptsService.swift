@@ -18,6 +18,8 @@ public enum TranscribeAnswer: Equatable, Sendable {
     /// 429 `Transcripts paused`: the Account's Transcripts are paused until `resumes`
     /// (milliseconds since 1970, by the service's clock).
     case paused(resumes: Int64)
+    /// 423 `Account closed` (#450): no request sooner than `wait` seconds, its `Retry-After`.
+    case accountClosed(wait: Double)
     /// Anything else, or no answer: the Turn has no Transcript. The words are for the log,
     /// in sentence case: "502 Transcription failed".
     case failed(String)
@@ -28,6 +30,8 @@ public struct TranscriptsFailure: Error, Equatable, Sendable {
     public var words: String
     /// The HTTP status, or nil if no answer came.
     public var status: Int?
+    /// On 423 `Account closed` (#450): its `Retry-After`, in seconds.
+    public var accountClosedWait: Double?
 }
 
 /// The Channel service's Transcript endpoints (#304; docs/protocol.md "Sending a Turn for
@@ -87,6 +91,8 @@ public final class TranscriptsService: @unchecked Sendable {
             return .transcribed(((json?["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
         case 409:
             return .privateChannel
+        case 423:
+            return .accountClosed(wait: AccountClosed.wait(answer))
         case 429:
             if let json = try? JSONSerialization.jsonObject(with: answer.body) as? [String: Any],
                (json["error"] as? String)?.lowercased() == "transcripts paused",
@@ -105,7 +111,8 @@ public final class TranscriptsService: @unchecked Sendable {
             return .failure(TranscriptsFailure(words: Self.noAnswer, status: nil))
         }
         guard answer.status == 200 else {
-            return .failure(TranscriptsFailure(words: Self.words(answer), status: answer.status))
+            return .failure(TranscriptsFailure(words: Self.words(answer), status: answer.status,
+                                               accountClosedWait: answer.status == 423 ? AccountClosed.wait(answer) : nil))
         }
         guard let list = try? JSONDecoder().decode(OlderList.self, from: answer.body) else {
             return .failure(TranscriptsFailure(words: "The service's answer wasn't a list", status: 200))
