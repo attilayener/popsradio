@@ -10,6 +10,10 @@ import PopsRadioKit
 /// offline manual rendering instead, pulled one 20 ms step at a time on the wall clock and
 /// thrown away. Everything up to the loudspeaker is the same, so CI can check what was played.
 ///
+/// It has its own engine, apart from capture's: the microphone's engine stops at every
+/// release, and the offline fallback would take its input away. Turns are half duplex, so
+/// nothing is heard while the microphone is open.
+///
 /// `start` and `stop` are called on the main queue. The offline steps run on `queue`, and
 /// `stop` waits there for any step in flight before it takes the engine down.
 final class SpeakerOutput: AudioOutput {
@@ -21,6 +25,7 @@ final class SpeakerOutput: AudioOutput {
     private var source: AVAudioSourceNode?
     private var offlineTimer: DispatchSourceTimer?
     private var watchdog: DispatchWorkItem?
+    private var configurationObserver: NSObjectProtocol?
     private let pulled = Pulled()
     private let queue = DispatchQueue(label: "nz.chrisbarlow.popsradio.offline-audio", qos: .userInteractive)
 
@@ -53,9 +58,11 @@ final class SpeakerOutput: AudioOutput {
             return
         }
         do {
-            try configureSession()
+            // The audio session is capture's (MicrophoneCapture.activateSession, set when the
+            // app comes to the front): .playAndRecord out of the loudspeaker.
             engine.prepare()
             try engine.start()
+            restartOnConfigurationChange()
             AppLog.line("Audio: the loudspeaker, at \(Int(Playback.sampleRate)) Hz into \(Int(engine.outputNode.outputFormat(forBus: 0).sampleRate)) Hz")
             armWatchdog()
         } catch {
@@ -65,6 +72,10 @@ final class SpeakerOutput: AudioOutput {
     }
 
     func stop() {
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver)
+            self.configurationObserver = nil
+        }
         watchdog?.cancel()
         watchdog = nil
         stopOfflineSteps()
@@ -77,13 +88,20 @@ final class SpeakerOutput: AudioOutput {
         pulled.reset()
     }
 
-    /// TEMPORARY(hack day): until #300 shares one session with capture, playback sets it up
-    /// as a radio wants it: through the loudspeaker, ready for the microphone.
-    private func configureSession() throws {
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
-        try session.setPreferredSampleRate(Playback.sampleRate)
-        try session.setActive(true)
+    /// A route change, or the microphone's engine turning on voice processing, stops this
+    /// engine; it's started again so the next Turn is heard.
+    private func restartOnConfigurationChange() {
+        configurationObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { [weak self] _ in
+            guard let self, self.source != nil, !self.engine.isInManualRenderingMode, !self.engine.isRunning else { return }
+            do {
+                try self.engine.start()
+                AppLog.line("Audio: the loudspeaker again, after a configuration change")
+            } catch {
+                AppLog.line("Audio: the loudspeaker didn't restart: \(error.localizedDescription)")
+            }
+        }
     }
 
     /// A real-time engine that starts but is never pulled has no sound card behind it.

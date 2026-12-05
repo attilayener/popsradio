@@ -63,8 +63,11 @@ struct RadioView: View {
                     }
                 }
                 Spacer()
+                if radio.settings.isComplete {
+                    TalkButton(press: { radio.press() }, release: { radio.release() })
+                }
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(textColour)
             .padding()
         }
         .sheet(isPresented: $showingSettings) {
@@ -76,6 +79,12 @@ struct RadioView: View {
     }
 
     private var background: Color {
+        switch radio.talk {
+        case .waiting: return Color(hex: 0x6A6A6A)
+        case .talking: return Color(hex: 0xC62828)
+        case .wait, .notConnected: return Color(hex: 0xC77C02)
+        case nil: break
+        }
         if radio.listeningTo != nil { return Color(hex: 0x2E7D32) }
         switch radio.screen {
         case .ready: return Color(hex: 0x4A4A4A)
@@ -83,8 +92,23 @@ struct RadioView: View {
         }
     }
 
+    /// White, but dark on amber, where white is only about 3:1 (docs/client-behaviour.md).
+    private var textColour: Color {
+        switch radio.talk {
+        case .wait, .notConnected: return Color(hex: 0x1C1C1C)
+        default: return .white
+        }
+    }
+
     private var headline: String {
         if !radio.settings.isComplete { return "SET UP" }
+        switch radio.talk {
+        case .waiting: return "…"
+        case .talking: return "TALKING"
+        case .wait: return "WAIT"
+        case .notConnected: return "NOT CONNECTED"
+        case nil: break
+        }
         if radio.listeningTo != nil { return "LISTENING" }
         switch radio.screen {
         case .ready: return "READY"
@@ -95,6 +119,7 @@ struct RadioView: View {
 
     private var detail: String? {
         if !radio.settings.isComplete { return "Open Settings to choose a name, a Channel and the token." }
+        if radio.talk != nil { return nil }
         switch radio.screen {
         case .closed(.wrongToken): return "The token isn't right. Check it in Settings."
         case .closed(.noSuchChannel): return "The service turned down #\(radio.channel). Check the Channel name in Settings."

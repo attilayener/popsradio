@@ -79,7 +79,15 @@ The pairing screen's settings hold the hack day path: your name, the Channel nam
 
 A debug build also reads `POPSRADIO_NAME`, `POPSRADIO_CHANNEL`, `POPSRADIO_TOKEN` and `POPSRADIO_SERVICE` from its environment for that run, without saving them. CI passes them with `SIMCTL_CHILD_` to take the READY screenshot, with [`ci/second-member.mjs`](ci/second-member.mjs) as the second Member.
 
+### Talking
+
+Hold to talk (#300) is `TalkController` in PopsRadioKit: `press()` and `release()` in, with the service's messages (`heard(_:)`) and the link (`linkChanged(up:)`); `floor`, `end` and codec 0 Frames out through the session. The Floor itself is `Floor`, a port of `core/ptt.c`, and the Pre-roll is `PreRoll`, a port of `core/preroll.c`, both with core's test cases. The microphone is an `AudioCapture`: `MicrophoneCapture` in the app (an `AVAudioEngine` tap, resampled to 16 kHz mono 16-bit, opened at each press), a fake in `swift test`, and `ToneCapture` (a 440 Hz tone) where there's no microphone.
+
+The app logs how long the microphone took to give its first Frame after the button went down (`Microphone: first Frame N ms after the button went down`), and each Turn it sends.
+
+CI's simulator has no microphone, so a debug build launched with `POPSRADIO_TEST_TURN=<seconds>` takes one Turn by itself, a second after it joins, with `ToneCapture` in place of the microphone. CI records it with `service/test/recorder.mjs` and checks its length, and `ci/second-member.mjs` counts its Frames. `LiveChannelTests` sends a tone Turn from one session to another through the same local service.
+
 ## What needs a person
 
 - **A Mac**, to run the app in Xcode or a simulator by hand.
-- **An iPhone**, to hear real audio and try the talk button. Running on an iPhone needs signing, which is #309; TestFlight goes to family testers by email (#294).
+- **An iPhone**, to hear real audio and try the talk button: the real microphone, its start-up time, the echo cancelling and the speaker are only on a device. Running on an iPhone needs signing, which is #309; TestFlight goes to family testers by email (#294).
