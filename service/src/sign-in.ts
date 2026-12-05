@@ -126,7 +126,7 @@ export async function radioSignIn(request: Request, env: Env): Promise<Response>
   // A browser's top-level visit, through Access's sign-in page (#319), goes back to talk.html,
   // which then signs in same-origin. Always there: never a place the request names.
   if (request.method === "GET" || request.method === "HEAD") return new Response(null, { status: 303, headers: { Location: "/talk.html", Date: new Date().toUTCString() } });
-  if (request.method !== "POST") return answer({ error: "Only POST" }, 405, { Allow: "GET, POST" });
+  if (request.method !== "POST") return answer({ error: "Only POST" }, 405, { Allow: "GET, HEAD, POST" });
   if (!goodOrigin(request.headers.get("Origin"), env)) return answer({ error: "Bad origin" }, 403);
   if (!/^application\/json\s*(;|$)/i.test(request.headers.get("Content-Type") ?? "")) return answer({ error: "The body is application/json" }, 415);
 

@@ -162,6 +162,6 @@ export const SIGN_IN_MAX_AGE = 10 * 60;
  * which names no email, is no Person signing in. Only the identity seam asks.
  */
 export async function signInPerson(jwt: string, env: Env): Promise<string | null> {
-  const aud = (env as Env & { SIGN_IN_AUD?: string }).SIGN_IN_AUD ?? "";
+  const aud = env.SIGN_IN_AUD ?? "";
   return (await verified(jwt, env, aud, "sign-in token", SIGN_IN_MAX_AGE))?.email ?? null;
 }
