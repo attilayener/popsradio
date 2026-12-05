@@ -25,7 +25,7 @@ class WhileClosed {
      */
     fun listed(now: Long, got: RadioLink.Listed): Long? = when (got) {
         is RadioLink.Listed.Closed -> gate.closed(now, got.ms)
-        is RadioLink.Listed.Got, RadioLink.Listed.Pairing, RadioLink.Listed.Removed -> { gate.opened(); null }
+        is RadioLink.Listed.Got, RadioLink.Listed.Pairing, RadioLink.Listed.Removed, is RadioLink.Listed.Empty -> { gate.opened(); null }
         is RadioLink.Listed.Busy, is RadioLink.Listed.Problem -> null
     }
 
