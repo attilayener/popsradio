@@ -3,7 +3,6 @@
 void pr_controls_init(pr_controls *c, unsigned channels) {
     *c = (pr_controls){0};
     c->mode = PR_MODE_TALK;
-    c->modes = 1;
     c->channels = channels;
     c->volume = PR_CTL_VOLUME_START;
 }
@@ -24,7 +23,6 @@ unsigned pr_controls_turn(pr_controls *c, pr_knob k, int steps) {
     if (steps == 0) return 0;
     switch (k) {
     case PR_KNOB_MODE:
-        c->mode = (pr_mode)wrap((unsigned)c->mode, steps, c->modes);
         return PR_CTL_ACT_SHOW_MODES;
 
     case PR_KNOB_SELECT: {
@@ -55,7 +53,7 @@ unsigned pr_controls_press(pr_controls *c, pr_knob k, uint32_t now_ms) {
         return 0; /* a short press will say where the radio is, out loud: not in this module yet */
 
     case PR_KNOB_SELECT:
-        return 0; /* in Talk, replaying the last message comes later */
+        return 0; /* in Talk, replaying the last Turn comes later */
 
     case PR_KNOB_VOLUME:
         c->paused = !c->paused;
@@ -64,8 +62,7 @@ unsigned pr_controls_press(pr_controls *c, pr_knob k, uint32_t now_ms) {
     return 0;
 }
 
-unsigned pr_controls_release(pr_controls *c, pr_knob k, uint32_t now_ms) {
-    (void)now_ms;
+unsigned pr_controls_release(pr_controls *c, pr_knob k) {
     if (k == PR_KNOB_MODE) c->mode_held = false;
     return 0;
 }
@@ -88,14 +85,19 @@ unsigned pr_controls_switch(pr_controls *c, bool open) {
     return PR_CTL_ACT_SWITCH;
 }
 
+/* A press still down, not yet acted on, that has lasted `limit` ms. Unsigned subtraction, so a
+ * hold across the clock wrapping is still timed right. */
+static bool held_past(bool held, bool done, uint32_t at, uint32_t now_ms, uint32_t limit) {
+    return held && !done && (uint32_t)(now_ms - at) >= limit;
+}
+
 unsigned pr_controls_tick(pr_controls *c, uint32_t now_ms) {
     unsigned acts = 0;
-    /* Unsigned subtraction, so a hold across the clock wrapping is still timed right. */
-    if (c->button_held && !c->talking && (uint32_t)(now_ms - c->button_at) >= PR_CTL_HOLD_MS) {
+    if (held_past(c->button_held, c->talking, c->button_at, now_ms, PR_CTL_HOLD_MS)) {
         c->talking = true;
         acts |= PR_CTL_ACT_TALK;
     }
-    if (c->mode_held && !c->home_done && (uint32_t)(now_ms - c->mode_at) >= PR_CTL_HOME_MS) {
+    if (held_past(c->mode_held, c->home_done, c->mode_at, now_ms, PR_CTL_HOME_MS)) {
         c->home_done = true;
         c->mode = PR_MODE_TALK;
         acts |= PR_CTL_ACT_HOME;

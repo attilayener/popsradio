@@ -135,7 +135,7 @@ static void test_select_press_does_nothing(void) {
     start(3);
     assert(pr_controls_press(&c, PR_KNOB_SELECT, now) == NONE);
     assert(wait(3000) == NONE);
-    assert(pr_controls_release(&c, PR_KNOB_SELECT, now) == NONE);
+    assert(pr_controls_release(&c, PR_KNOB_SELECT) == NONE);
     assert(c.channel == 0);
 }
 
@@ -168,19 +168,19 @@ static void test_volume_press_pauses_and_resumes(void) {
     assert(!c.paused);
     assert(pr_controls_press(&c, PR_KNOB_VOLUME, now) == PR_CTL_ACT_PAUSE);
     assert(c.paused);
-    assert(pr_controls_release(&c, PR_KNOB_VOLUME, now) == NONE);
+    assert(pr_controls_release(&c, PR_KNOB_VOLUME) == NONE);
     pr_controls_turn(&c, PR_KNOB_VOLUME, 1); /* turning while paused stays paused */
     assert(c.paused);
     assert(pr_controls_press(&c, PR_KNOB_VOLUME, now) == PR_CTL_ACT_RESUME);
     assert(!c.paused);
-    pr_controls_release(&c, PR_KNOB_VOLUME, now);
+    pr_controls_release(&c, PR_KNOB_VOLUME);
 }
 
 /* ---- the Mode knob */
 
 static void test_mode_turn_shows_the_row_and_stays_on_talk(void) {
     start(3);
-    assert(c.mode == PR_MODE_TALK && c.modes == 1);
+    assert(c.mode == PR_MODE_TALK);
     assert(pr_controls_turn(&c, PR_KNOB_MODE, 1) == PR_CTL_ACT_SHOW_MODES);
     assert(c.mode == PR_MODE_TALK);
     assert(pr_controls_turn(&c, PR_KNOB_MODE, -3) == PR_CTL_ACT_SHOW_MODES);
@@ -194,14 +194,14 @@ static void test_mode_two_second_hold_goes_home(void) {
     assert(wait(20) == PR_CTL_ACT_HOME); /* at two seconds, while still held */
     assert(c.mode == PR_MODE_TALK);
     assert(wait(5000) == NONE);          /* once per hold */
-    assert(pr_controls_release(&c, PR_KNOB_MODE, now) == NONE);
+    assert(pr_controls_release(&c, PR_KNOB_MODE) == NONE);
 }
 
 static void test_mode_short_press_does_not_go_home(void) {
     start(3);
     pr_controls_press(&c, PR_KNOB_MODE, now);
     assert(wait(PR_CTL_HOME_MS - 20) == NONE);
-    assert(pr_controls_release(&c, PR_KNOB_MODE, now) == NONE);
+    assert(pr_controls_release(&c, PR_KNOB_MODE) == NONE);
     assert(wait(5000) == NONE);
     pr_controls_press(&c, PR_KNOB_MODE, now); /* a fresh press counts from its own start */
     assert(wait(PR_CTL_HOME_MS) == PR_CTL_ACT_HOME);

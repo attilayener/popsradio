@@ -39,7 +39,6 @@ enum {
 
 typedef struct {
     pr_mode mode;
-    unsigned modes;    /* how many modes are switched on, Talk first; 1 is Talk only */
     unsigned channel;  /* the Channel cursor, 0 to channels - 1 */
     unsigned channels; /* how many Channels the list holds */
     int volume;        /* PR_CTL_VOLUME_MIN to PR_CTL_VOLUME_MAX */
@@ -58,12 +57,13 @@ void pr_controls_init(pr_controls *c, unsigned channels);
 void pr_controls_set_channels(pr_controls *c, unsigned channels);
 
 /* A knob turned by `steps` detents: positive clockwise, negative anticlockwise. Every knob turns
- * freely: the Channel cursor wraps round, and the volume stops at its limits. */
+ * freely: the Channel cursor wraps round, and the volume stops at its limits. Only Talk is
+ * switched on for now, so the Mode knob shows the mode row and stays on Talk. */
 unsigned pr_controls_turn(pr_controls *c, pr_knob k, int steps);
 
 /* A knob was pressed down or let go. */
 unsigned pr_controls_press(pr_controls *c, pr_knob k, uint32_t now_ms);
-unsigned pr_controls_release(pr_controls *c, pr_knob k, uint32_t now_ms);
+unsigned pr_controls_release(pr_controls *c, pr_knob k);
 
 /* The orange button went down or came up. */
 unsigned pr_controls_button(pr_controls *c, bool down, uint32_t now_ms);
