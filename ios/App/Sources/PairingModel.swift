@@ -9,15 +9,19 @@ final class PairingModel: ObservableObject {
     @Published private(set) var state: PairingController.State = .starting
     @Published private(set) var problem: String?
 
+    /// An Admin added this Radio: fetch its Channel list (#308).
+    var onPaired: ((String) -> Void)?
+
     private let controller: PairingController
     private var onScreen = false
     private var active = false
 
-    /// `service` is the Channel service, as `ChannelAddress.service(override:)` gives it.
-    init(service: URL) {
-        let signer = ServiceSigner(keys: RadioKeys(store: KeychainRadioKeyStore()), http: URLSessionServiceHTTP())
+    /// `service` is the Channel service, as `ChannelAddress.service(override:)` gives it. The
+    /// signer is the one the Channel list and the joins use, so they share the key and the clock.
+    init(signer: ServiceSigner, service: URL) {
         controller = PairingController(signer: signer, service: service, model: "iPhone")
         controller.onChange = { [weak self] in self?.refresh() }
+        controller.onPaired = { [weak self] name in self?.onPaired?(name) }
     }
 
     /// The pairing screen came on screen, or went.
@@ -29,6 +33,12 @@ final class PairingModel: ObservableObject {
     /// The app became active, or stopped being: in the background, or the screen off.
     func appActive(_ isActive: Bool) {
         active = isActive
+        update()
+    }
+
+    /// No Channels after all (#308): the pairing screen from the start, asking again if it's up.
+    func unpaired() {
+        controller.unpaired()
         update()
     }
 
