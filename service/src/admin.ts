@@ -47,7 +47,18 @@
 //                                   404 for no such Invite; 410 if it has expired, been used or
 //                                   been revoked, saying which; 409 if they're in the Account
 //   PATCH  /people/<who>            {"role": "owner"|"admin"|"none"} → {"who", "role"}           Owner
-//   DELETE /people/<who>            204: the Person leaves the Account. Their own only, for now Anyone
+//   DELETE /people/<who>            204: the Person leaves the Account, or is removed (#339).      Anyone
+//                                   Themselves: anyone. Someone else: an Owner, or an Admin for
+//                                   a Person with no role (403 otherwise). Their Radios in this
+//                                   Account are removed with them and closed; 404 not in it
+//
+// A Person's own view (#339, "My Channels"), whatever their role:
+//
+//   GET    /me                      {"who", "role", "channels": [{"ref", "name"}, …], "radios":    Anyone
+//                                   [Radio, …]}: their Channels in use, in order (an Owner's or
+//                                   Admin's are every one), and the Radios linked to them
+//   DELETE /me/radios/<ref>         204: signs one of their own Radios out. It is removed as       Anyone
+//                                   DELETE /radios/<ref> does. 404 for any Radio not theirs
 //
 // A Channel is {"ref", "name", "position", "archived"}. Names follow the join URL's
 // rule: 1 to 32 of a-z, 0-9 and '-'. 400 for a bad body, 404 for an unknown ref or
@@ -91,7 +102,8 @@
 // Every change that alters a paired Radio's Channel list sends {"t":"channels"} to that
 // Radio's connections by reference, within the Account (#207, RFC 0004; see src/channel-list.ts).
 //
-// A Radio is {"ref", "name", "model", "channels": [{"ref", "name"}, …], "addedBy", "addedAt"}.
+// A Radio is {"ref", "name", "model", "channels": [{"ref", "name"}, …], "addedBy", "addedAt",
+// "person"}: `person` is the Person it is linked to (#339), or null.
 // A code may be typed in either case, with spaces or hyphens; a character outside its
 // alphabet is 400. A key waiting for an Admin is in no Account: it waits in the directory
 // (src/directory.ts). Adding it moves it into the Account the request is in, and from then
@@ -215,7 +227,9 @@ export const ROUTES: readonly Route[] = [
   { method: "POST", path: /^\/invites$/, roles: ADMINS, run: makeInvite },
   { method: "DELETE", path: new RegExp(`^/invites/${REF}$`), roles: ADMINS, run: revokeInvite },
   { method: "PATCH", path: /^\/people\/([^/]+)$/, roles: OWNERS, run: setRole },
-  { method: "DELETE", path: /^\/people\/([^/]+)$/, roles: ANYONE, run: leave },
+  { method: "DELETE", path: /^\/people\/([^/]+)$/, roles: ANYONE, run: removePerson },
+  { method: "GET", path: /^\/me$/, roles: ANYONE, run: async (c) => json(await c.reg.mine(c.by)) },
+  { method: "DELETE", path: new RegExp(`^/me/radios/${REF}$`), roles: ANYONE, run: signOut },
   { method: "GET", path: /^\/radios$/, roles: ADMINS, run: async (c) => json({ list: await c.reg.listRadios() }) },
   { method: "POST", path: /^\/radios$/, roles: ADMINS, run: addRadio },
   { method: "GET", path: new RegExp(`^/radios/code/${CODE}$`), roles: ADMINS, run: peekCode },
@@ -339,16 +353,32 @@ async function peekCode(c: Ctx, [, encoded]: RegExpExecArray): Promise<Response>
 async function removeRadio(c: Ctx, [, ref]: RegExpExecArray): Promise<Response> {
   const gone = await c.reg.removeRadio(ref, c.by);
   if (gone !== true) return refusedRadio(gone);
+  await closeRadios(c, [ref]);
+  return json(null, 204);
+}
+
+/** Closes removed Radios' connections on every Channel in use in the Account (#280, RFC 0003 "Removal"). */
+async function closeRadios(c: Ctx, refs: string[]): Promise<void> {
+  if (refs.length === 0) return;
+  const objects = await c.reg.objectsInUse();
   await Promise.all(
-    (await c.reg.objectsInUse()).map(async (object) => {
-      try {
-        await c.env.CHANNEL.get(c.env.CHANNEL.idFromName(object)).closeRadio(ref);
-      } catch (e) {
-        // The removal stands: its key is refused, so its next join meets the 410.
-        console.error("removed Radio not closed", ref, object, e);
-      }
-    }),
+    objects.flatMap((object) =>
+      refs.map(async (ref) => {
+        try {
+          await c.env.CHANNEL.get(c.env.CHANNEL.idFromName(object)).closeRadio(ref);
+        } catch (e) {
+          // The removal stands: its key is refused, so its next join meets the 410.
+          console.error("removed Radio not closed", ref, object, e);
+        }
+      }),
+    ),
   );
+}
+
+/** A Person signs one of their own Radios out (#339): removed and closed, as removeRadio() does. */
+async function signOut(c: Ctx, [, ref]: RegExpExecArray): Promise<Response> {
+  if ((await c.reg.signOut(ref, c.by)) !== true) return json({ error: "No such Radio of yours in the Account" }, 404);
+  await closeRadios(c, [ref]);
   return json(null, 204);
 }
 
@@ -594,14 +624,23 @@ async function accept(request: Request, env: Env, who: string): Promise<Response
 }
 
 /**
- * A Person leaves the Account (#337). Only themselves for now: removing someone else,
- * and their Radios with them, is #339. The last Owner can't leave.
+ * A Person leaves the Account (#337), or an Owner or Admin removes them (#339, spec #327
+ * "Roles"): an Owner anyone, an Admin a Person with no role only, and the last Owner
+ * no one. Someone not in the Account is 404, whatever role they'd have, so another
+ * Account's Persons answer as no one's. The register first (the truth, with its entries);
+ * then their Radios here are closed (each close may fail alone: the key is refused anyway,
+ * so the next request is 410); then the directory's index, so a retry after it failed puts
+ * it right.
  */
-async function leave(c: Ctx, [, encoded]: RegExpExecArray): Promise<Response> {
+async function removePerson(c: Ctx, [, encoded]: RegExpExecArray): Promise<Response> {
   const who = person(encoded);
   if (who === null) return json({ error: "Give the Person as their URL-encoded email" }, 400);
-  if (who !== c.by.toLowerCase()) return json({ error: "Only leaving the Account yourself, for now" }, 403);
-  const gone = await c.reg.leave(who);
-  if (gone === true) await directory(c.env).forget(who, c.account);
-  return gone === true ? json(null, 204) : refused(gone);
+  const self = who === c.by.toLowerCase();
+  if (!self && c.role === "none") return json({ error: "Only an Owner or Admin removes someone from the Account" }, 403);
+  const done = await c.reg.removePerson(who, c.by, self || c.role === "owner" ? ROLES : ["none"]);
+  if (done === "not yours") return json({ error: "An Admin removes Persons with no role only: an Owner can remove an Admin or Owner" }, 403);
+  if (typeof done === "string") return refused(done);
+  await closeRadios(c, done.radios);
+  await directory(c.env).forget(who, c.account);
+  return json(null, 204);
 }

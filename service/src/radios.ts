@@ -43,6 +43,8 @@ export interface PairedRadio {
 export interface RadioRecord extends PairedRadio {
   state: "waiting" | "paired" | "removed";
   model?: string;
+  /** The Person it is linked to (#339), lower case: by an Admin (#340), or by signing in on it (#320). */
+  person?: string;
 }
 
 /** Whole Radio records, read and written inside the Account (#207's tests change a Radio's Channels through it). */
@@ -61,6 +63,7 @@ export interface RadioEntry {
   channels: { ref: string; name: string }[];
   addedBy: string;
   addedAt: string; // ISO time
+  person: string | null; // the Person it is linked to (#339), or null
 }
 
 /** What a live Pairing code belongs to, for the Portal to show before the Admin names it. */
@@ -108,6 +111,7 @@ interface Row {
   last_pair: number;
   added_by: string | null;
   added_at: number | null;
+  person: string | null;
   [k: string]: SqlStorageValue;
 }
 
@@ -116,12 +120,15 @@ export interface Sql {
   exec<T extends Record<string, SqlStorageValue>>(query: string, ...bindings: SqlStorageValue[]): { toArray(): T[]; one(): T };
 }
 
-/** What the Account records when an Admin adds, changes or removes a Radio. */
+/** What the Account records when an Admin adds, changes or removes a Radio, or a Person signs one out (#339). */
 export type Recorder = (
   admin: string,
-  action: "added Radio" | "removed Radio" | "renamed Radio" | "changed Radio Channels",
-  c: { ref: string; name: string; from?: string; order?: string[] },
+  action: RadioAction,
+  c: { ref: string; name: string; from?: string; order?: string[]; person?: string },
 ) => void;
+
+/** What happened to a Radio, as the record of changes says it. */
+export type RadioAction = "added Radio" | "removed Radio" | "renamed Radio" | "changed Radio Channels" | "signed out Radio";
 
 export class Radios {
   private sql: Sql;
@@ -145,6 +152,8 @@ export class Radios {
       last_pair INTEGER NOT NULL,
       added_by TEXT,
       added_at INTEGER)`);
+    // The Person a Radio is linked to (#339): added to a store made before it.
+    if (!sql.exec<{ name: string }>("PRAGMA table_info(radios)").toArray().some((c) => c.name === "person")) sql.exec("ALTER TABLE radios ADD COLUMN person TEXT");
     sql.exec("CREATE TABLE IF NOT EXISTS nonces (key TEXT NOT NULL, nonce TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (key, nonce))");
     // A hash of the address, not the address, and only for the hour the limit needs.
     sql.exec("CREATE TABLE IF NOT EXISTS registrations (ip TEXT NOT NULL, at INTEGER NOT NULL)");
@@ -220,7 +229,14 @@ export class Radios {
       },
       save: (radio) => {
         const gone = radio.state === REMOVED;
-        this.sql.exec("UPDATE radios SET name = ?, channels = ?, state = ? WHERE ref = ?", gone ? null : radio.name, JSON.stringify(gone ? [] : radio.channels), radio.state, radio.ref);
+        this.sql.exec(
+          "UPDATE radios SET name = ?, channels = ?, state = ?, person = ? WHERE ref = ?",
+          gone ? null : radio.name,
+          JSON.stringify(gone ? [] : radio.channels),
+          radio.state,
+          gone ? null : (radio.person?.toLowerCase() ?? null),
+          radio.ref,
+        );
         if (gone) this.sql.exec("DELETE FROM nonces WHERE key = ?", radio.key);
       },
       paired: () => this.sql.exec<Row>("SELECT * FROM radios WHERE state = ? ORDER BY name", PAIRED).toArray().map((r) => this.asRecord(r)),
@@ -336,10 +352,42 @@ export class Radios {
   remove(ref: string, admin: string): true | "unknown" {
     const row = this.byRef(ref);
     if (!row || row.state !== PAIRED) return "unknown";
-    this.sql.exec("UPDATE radios SET state = ?, name = NULL, channels = '[]', code = NULL, expires = NULL WHERE ref = ?", REMOVED, ref);
-    this.sql.exec("DELETE FROM nonces WHERE key = ?", row.key);
-    this.record(admin, "removed Radio", { ref, name: row.name! });
+    this.drop(row, admin, "removed Radio");
     return true;
+  }
+
+  /** The paired Radios linked to `person` (#339), by name. */
+  of(person: string): RadioEntry[] {
+    return this.linkedTo(person).map((r) => this.entry(r));
+  }
+
+  /**
+   * Removes every paired Radio linked to `person`, as `admin` removes the Person from the
+   * Account (#339): one `removed Radio` entry each, naming the Person. Their refs.
+   */
+  removeOf(person: string, admin: string): string[] {
+    const rows = this.linkedTo(person);
+    for (const row of rows) this.drop(row, admin, "removed Radio");
+    return rows.map((r) => r.ref);
+  }
+
+  /** `person` signs out one of their own Radios (#339): removed as remove() does, with a `signed out Radio` entry. */
+  signOut(ref: string, person: string): true | "unknown" {
+    const row = this.byRef(ref);
+    if (!row || row.state !== PAIRED || row.person !== person.toLowerCase()) return "unknown";
+    this.drop(row, person.toLowerCase(), "signed out Radio");
+    return true;
+  }
+
+  private linkedTo(person: string): Row[] {
+    return this.sql.exec<Row>("SELECT * FROM radios WHERE state = ? AND person = ? ORDER BY name", PAIRED, person.toLowerCase()).toArray();
+  }
+
+  /** Refuses a paired Radio's key for good, with one entry by `by` (an Admin, or the Person signing it out), naming its Person if it has one. */
+  private drop(row: Row, by: string, action: "removed Radio" | "signed out Radio"): void {
+    this.sql.exec("UPDATE radios SET state = ?, name = NULL, channels = '[]', code = NULL, expires = NULL, person = NULL WHERE ref = ?", REMOVED, row.ref);
+    this.sql.exec("DELETE FROM nonces WHERE key = ?", row.key);
+    this.record(by, action, { ref: row.ref, name: row.name!, ...(row.person !== null && { person: row.person }) });
   }
 
   /**
@@ -412,11 +460,11 @@ export class Radios {
   }
 
   private asRecord(r: Row): RadioRecord {
-    return { ...this.asPaired(r), state: r.state as RadioRecord["state"], ...(r.model !== null && { model: r.model }) };
+    return { ...this.asPaired(r), state: r.state as RadioRecord["state"], ...(r.model !== null && { model: r.model }), ...(r.person !== null && { person: r.person }) };
   }
 
   private entry(r: Row): RadioEntry {
-    return { ref: r.ref, name: r.name!, model: r.model, channels: this.liveChannels(r), addedBy: r.added_by!, addedAt: new Date(r.added_at!).toISOString() };
+    return { ref: r.ref, name: r.name!, model: r.model, channels: this.liveChannels(r), addedBy: r.added_by!, addedAt: new Date(r.added_at!).toISOString(), person: r.person };
   }
 
   /** The Radio a live code belongs to. The code as typed: either case, spaces or hyphens anywhere. */

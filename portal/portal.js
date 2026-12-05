@@ -14,6 +14,7 @@ const ACCEPT = "/portal/api/invites/accept"; // accepting an Invite: names no Ac
 /** The header each call names the chosen Account in (#337). */
 export const ACCOUNT_HEADER = "Pops-Account";
 const RADIOS = "/portal/api/radios"; // the Account's Radios (#206)
+const ME = "/portal/api/me"; // a Person's own view: My Channels, and signing their Radios out (#339)
 const NAME_RE = /^[a-z0-9-]{1,32}$/;
 
 /** What the Admin is told when Access's sign-in has run out. */
@@ -70,6 +71,9 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account
     people: async () => (await call("GET", "", undefined, PEOPLE)).list,
     addPerson: (who, role, channels) => call("POST", "", { who, role, channels }, PEOPLE),
     setRole: (who, role) => call("PATCH", `/${encodeURIComponent(who)}`, { role }, PEOPLE),
+    removePerson: (who) => call("DELETE", `/${encodeURIComponent(who)}`, undefined, PEOPLE),
+    me: () => call("GET", "", undefined, ME),
+    signOut: (ref) => call("DELETE", `/radios/${ref}`, undefined, ME),
     invites: async () => (await call("GET", "", undefined, INVITES)).list,
     invite: (email, role, channels) => call("POST", "", { email, role, channels }, INVITES),
     revoke: (id) => call("DELETE", `/${id}`, undefined, INVITES),
@@ -200,6 +204,43 @@ export function noRoleNote(label) {
   return `You have no role in ${label}, so you can't change its Channels. Its Owners and Admins can.`;
 }
 
+// Removing a Person (#339): an Owner removes anyone, an Admin a Person with no role only.
+// Their Radios in the Account go with them; the service keeps the last Owner.
+
+/** Whether someone with `role` may remove `person`. Never yourself: that's leaving. */
+export function mayRemove(role, person, me) {
+  if (person.who === me) return false;
+  return role === "owner" || (role === "admin" && person.role === "none");
+}
+
+/** The words of the remove-a-Person confirm. */
+export function removePersonWarning(who) {
+  return `Remove ${who} from the Account? Their Radios in this Account are removed too and go back to their pairing screen. Their Radios in other Accounts carry on.`;
+}
+
+// My Channels (#339): a Person's own view. GET /portal/api/me gives {who, role, channels:
+// [{ref, name}], radios: [Radio]} for the Account; the switcher's list gives their Accounts.
+
+/** The Person's Accounts, each with their role in it (and in words), and which one is open. */
+export function myAccounts(list, current) {
+  return list.map((a, i) => ({ account: a.account, label: accountLabel(a, i), role: a.role, roleText: roleText(a.role), open: a.account === current }));
+}
+
+/** What My Channels says with no Channels, or "". */
+export function myChannelsNote(channels) {
+  return channels.length ? "" : "You have no Channels in this Account yet. Its Owners and Admins can give you some.";
+}
+
+/** What My Channels says with no Radios, or "". */
+export function myRadiosNote(radios) {
+  return radios.length ? "" : "No Radios of yours in this Account.";
+}
+
+/** The words of the sign-out confirm. */
+export function signOutWarning(name) {
+  return `Sign out ${name}? It comes off every Channel and goes back to its pairing screen. To use it again, pair it again with a new code.`;
+}
+
 /** What the Admin typed, as a Channel name: names are lower case, so a capital never fails one. */
 export function asName(typed) {
   return typed.trim().toLowerCase();
@@ -276,7 +317,11 @@ export function changeParts(e) {
     case "added Radio":
       return ["added Radio ", radio];
     case "removed Radio":
-      return ["removed Radio ", radio];
+      return e.person ? ["removed Radio ", radio, " with ", { person: e.person }] : ["removed Radio ", radio];
+    case "signed out Radio":
+      return ["signed out Radio ", radio];
+    case "removed":
+      return ["removed ", person, ...(ROLE_GIVEN[e.role] ? [",", ROLE_GIVEN[e.role], ","] : []), " from the Account"];
     case "renamed Radio":
       return ["renamed Radio ", { radio: e.from }, " to ", radio];
     case "changed Radio Channels":

@@ -151,3 +151,10 @@ dialog .row { justify-content: flex-end; }
   font: 700 0.95rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel);
   border: 1.5px solid var(--line); border-radius: 12px; padding: 6px 12px; min-height: 40px; flex: 1; min-width: 10rem;
 }
+
+/* My Channels (#339): a Person with no role sees their Accounts, Channels and Radios. */
+.mine { margin-top: 16px; }
+.mine h2 { margin-top: 8px; }
+.mine h3 { font-size: 1.05rem; margin: 22px 0 4px; }
+.mine #my-accounts li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.mine #my-accounts .account-name { font-weight: 700; }

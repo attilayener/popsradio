@@ -179,7 +179,9 @@ Each Person has a role in each Account they're in, kept in the Account's own reg
 | Every `/channels` route, `GET /changes`, `GET /people` | yes | yes | 403 |
 | `POST /people`, `GET`/`POST /invites`, `DELETE /invites/<id>` (#338): an Admin gives no role only | yes | yes | 403 |
 | `PATCH /people/<who>` `{"role": "owner"\|"admin"\|"none"}` | yes | 403 | 403 |
-| `DELETE /people/<who>`: leaving, your own only for now (removing someone else is #339) | yes | yes | yes |
+| `DELETE /people/<who>`: leaving (yourself) | yes | yes | yes |
+| `DELETE /people/<who>`: removing someone else (#339): an Admin, a plain Person only | yes | yes | 403 |
+| `GET /me`, `DELETE /me/radios/<ref>` (#339): your own view and your own Radios | yes | yes | yes |
 
 - **`GET /portal/api/accounts`** answers `{"who", "list": [{"account", "name", "role"}, …]}`: every Account the Person is in, oldest first, with their role in each. `name` is null until naming an Account arrives with its Invite. It acts in no Account, so a Person in none gets an empty list.
 - **Every other route acts in one Account**: the one named in the **`Pops-Account`** header (its `account` id from the list), or, with none named, the one Account the Person is in. In several and naming none: **400**. Naming one they aren't in, or one that doesn't exist: **404 `No such Account`**, the same as an Account that isn't there.
@@ -209,6 +211,18 @@ An Owner or Admin brings a Person into the Account, either directly by email or 
 - Tests give the Worker a stand-in clock, `CLOCK`, so an Invite can expire in a test while Access tokens keep the real time (`src/clock.ts`).
 
 `test/people.test.mjs` covers adding by email, Invites (made, emailed, refused, accepted, expired, used and revoked), and accepting into a second Account, through the Worker with signed Access tokens and the recording outbox.
+
+### Removing a Person, and My Channels (#339)
+
+A paired Radio can be **linked to a Person**: its `person` (the Person's email, lower case, or null) is kept with the Radio in the Account's own register, and shown on each Radio in `GET /radios` and `GET /me`. An Admin links one from the Portal (#340); a Radio signed in for a Person (#320) is the same link. The directory keeps only which Account a Radio's key is in, as before.
+
+| Request (under `/portal/api`) | Does |
+|---|---|
+| `DELETE /people/<who>` | Yourself: you leave the Account. Someone else: an Owner removes anyone; an Admin a Person with no role only (403 otherwise); a plain Person no one (403). 204, one `removed` entry (`name` the Person, `role` the role they had; or `left`, by you), and one `removed Radio` entry for each of their Radios in this Account, naming them in `person`. Those Radios are removed as `DELETE /radios/<ref>` removes one: refused with 410 `removed` from their next signed request, and closed on every Channel in use, so they go back to pairing. Their Radios in other Accounts carry on. 404 if they aren't in the Account (another Account's Persons answer the same); 409 for the last Owner |
+| `GET /me` | My Channels: `{"who", "role", "channels": [{"ref", "name"}, …], "radios": [Radio, …]}`. A plain Person's Channels in use in the Account's order (an Owner's or Admin's are every one in use), and the Radios linked to them. Their Accounts are `GET /accounts` |
+| `DELETE /me/radios/<ref>` | Signs one of your own Radios out: 204, removed and closed as above, and one `signed out Radio` entry by you. 404 for a Radio that isn't linked to you in this Account, whatever your role |
+
+The register removes the Person, their Radios and writes every entry in one call, then the directory forgets the Person in that Account, then the Radios' connections are closed. A refused request writes nothing. `test/remove-person.test.mjs` runs these through the Worker with Radios paired for real and real Channel objects.
 
 ## The Account's Channels (#203)
 
@@ -268,7 +282,7 @@ A Change is `{"at", "admin", "action", "ref", "name"}`, and sometimes `from`, `o
 
 - `at`: when, as an ISO time (`2026-12-05T01:02:03.456Z`)
 - `admin`: who. The email from Access's token; `service:<client id>` for an Access service token, which has no email; `local` for `/admin/channels`; or `system` for what the service does itself (#334)
-- `action`: `created`, `renamed`, `reordered`, `archived`, `brought back` or `deleted`; for a Radio, `added Radio` or `removed Radio`; `role changed` or `left` (#337, see Roles); `added`, `invite made`, `invite sent`, `invite revoked` or `invite used` (#338, see Bringing people in: `name` is the Person or the Invite's email, `role` the role given); and, by `system`, `moved in` (once, when today's Account moved into its own register; `ref` and `name` null) or `added` (an Owner added from `FIRST_ACCOUNT_OWNERS` or `FIRST_ACCOUNT_SCRIPTS`; `name` is who)
+- `action`: `created`, `renamed`, `reordered`, `archived`, `brought back` or `deleted`; for a Radio, `added Radio` or `removed Radio`; `role changed` or `left` (#337, see Roles); `removed`, and `signed out Radio` (#339, see Removing a Person: a Radio's entry names its Person in `person`); `added`, `invite made`, `invite sent`, `invite revoked` or `invite used` (#338, see Bringing people in: `name` is the Person or the Invite's email, `role` the role given); and, by `system`, `moved in` (once, when today's Account moved into its own register; `ref` and `name` null) or `added` (an Owner added from `FIRST_ACCOUNT_OWNERS` or `FIRST_ACCOUNT_SCRIPTS`; `name` is who)
 - `ref` and `name`: the Channel (or the Radio), by its reference and its name after the change (on `deleted`, its name when it was deleted). On `role changed` and `left`, `ref` is null and `name` is the Person
 - `from`: on `renamed`, its name before; on `role changed`, the Person's role before
 - `role`: on `role changed`, the Person's role after; on `added` by a Person and on an Invite's entries, the role given

@@ -66,6 +66,8 @@ export const ROUTES: Route[] = [
   { path: "/portal/api/accounts", methods: ["GET"], handle: portalApi },
   { path: "/portal/api/people", methods: ["GET", "POST"], handle: portalApi },
   { path: "/portal/api/people/:who", methods: ["PATCH", "DELETE"], handle: portalApi },
+  { path: "/portal/api/me", methods: ["GET"], handle: portalApi },
+  { path: "/portal/api/me/radios/:ref", methods: ["DELETE"], handle: portalApi },
   { path: "/portal/api/radios", methods: ["GET", "POST"], handle: portalApi },
   { path: "/portal/api/radios/code/:code", methods: ["GET"], handle: portalApi },
   { path: "/portal/api/radios/:ref", methods: ["PATCH", "DELETE"], handle: portalApi },
