@@ -14,8 +14,8 @@
      /portal/api/channels, at this origin, behind the same sign-in.
      ?v=: bump when portal.css or the scripts change (GitHub Pages caches 10 min). -->
 <link rel="stylesheet" href="/site.css">
-<link rel="stylesheet" href="/portal/portal.css?v=344-region">
-<script type="module" src="/portal/page.js?v=344-region"></script>
+<link rel="stylesheet" href="/portal/portal.css?v=345-delete">
+<script type="module" src="/portal/page.js?v=345-delete"></script>
 </head>
 <body>
 <header class="top">
@@ -97,6 +97,12 @@
 
   <p id="status" class="status" role="status" aria-live="polite" hidden></p>
   <p id="no-role" class="note" hidden></p>
+
+  <!-- An Account being deleted (#345): everyone in it sees when it is erased; an Owner can cancel. -->
+  <section id="deleting" class="note deleting-note" hidden aria-label="This Account is being deleted">
+    <p id="deleting-text"></p>
+    <button id="cancel-deletion" class="btn primary" type="button" hidden>Cancel the deletion</button>
+  </section>
 
   <!-- My Channels (#339): what a Person with no role sees: their Accounts, their Channels
        and their Radios, and signing one of their Radios out. -->
@@ -218,6 +224,20 @@
     <h2>Pending Invites</h2>
     <ul id="invite-list" class="people" aria-label="Pending Invites"></ul>
     <p id="no-invites" class="muted" hidden>No pending Invites.</p>
+
+    <!-- Deleting the Account (#345), Owners only, with a typed confirmation. -->
+    <section id="delete-account" class="note delete-account" hidden aria-labelledby="delete-account-title">
+      <h2 id="delete-account-title">Delete this Account</h2>
+      <p id="delete-account-warning"></p>
+      <form id="delete-account-form" novalidate>
+        <label for="delete-confirm" id="delete-confirm-label"></label>
+        <div class="row">
+          <input id="delete-confirm" autocomplete="off" spellcheck="false" aria-describedby="delete-confirm-problem">
+          <button class="btn danger" type="submit">Delete this Account</button>
+        </div>
+        <p id="delete-confirm-problem" class="problem" hidden></p>
+      </form>
+    </section>
   </section>
 
   <section id="panel-changes" role="tabpanel" aria-labelledby="tab-changes" tabindex="0" hidden>

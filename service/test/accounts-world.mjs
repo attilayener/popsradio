@@ -132,6 +132,7 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
         erase: async () => (channelCalls.push(["erase", object]), void transcripts.delete(object)),
         radiosOn: async () => [],
         closeRadio: async (radio) => (channelCalls.push(["closeRadio", object, radio]), 0),
+        suspend: async (closed) => void channelCalls.push(["suspend", object, closed]),
       }),
     },
   };

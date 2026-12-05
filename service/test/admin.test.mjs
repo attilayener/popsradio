@@ -48,6 +48,8 @@ function envWith() {
         if (method === "region") return null;
         // Not suspended by a Steward (#343).
         if (method === "suspended") return false;
+        // Nor being deleted by an Owner (#345).
+        if (method === "deleting") return null;
         calls.push([method, ...args]);
         if (method === "changes") return [{ at: "2026-12-05T01:02:03.000Z", admin: "chris@example.com", action: "created", ref: "a".repeat(32), name: "kitchen" }];
         if (method === "reorder") return [];

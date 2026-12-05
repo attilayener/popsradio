@@ -24,6 +24,28 @@
 // refused, 403, whatever the role: an Owner's answer says so, {"error", "suspended": true};
 // anyone else's only that the Account isn't open. Restored, they work again.
 //
+// While an Owner is deleting the Account (#345), every route in it but the deletion's own
+// is refused too, 403, whatever the role: {"error", "deleting": {"started", "erases"}}, the
+// day it is erased and that an Owner can cancel until then. GET /accounts says the same,
+// "deleting", on every role's entry. A Steward's suspension and an Owner's deletion are
+// apart: each is undone on its own, and the Account opens once neither holds.
+//
+// Deleting the Account (#345, spec #327 "Deleting an Account"), Owners only, and open while
+// it is closed, so an Owner can always delete it or cancel:
+//
+//   POST   /account/deletion        {"confirm"} → {"started", "erases"}: the Account closes for     Owner
+//                                   30 days, then everything in it is erased. "confirm" is its
+//                                   name, or with none, its id: 400 otherwise, saying which.
+//                                   409 if it is being deleted already
+//   DELETE /account/deletion        → {"cancelled": true}: open again (unless a Steward has it      Owner
+//                                   suspended). 409 if it isn't being deleted; 410 once the 30
+//                                   days are up and it is being erased
+//
+// Its Radios see it as a suspended Account's do (the protocol has no answer of its own):
+// every Channel closed with 1000 `archived`, joins and Transcripts refused as archived. Once
+// erased, their keys are in no Account: 403 `Not paired` (docs/protocol.md, "Unknown and
+// Removed Keys"), and they show their pairing screen.
+//
 //   GET    /channels                {"list": [Channel, …]} in order, archived ones included     Owner, Admin
 //   POST   /channels                {"name"} → 201 Channel, last in the order; 409 if taken      Owner, Admin
 //   PATCH  /channels/<ref>          {"name"} renames; {"archived": true|false}                  Owner, Admin
@@ -52,7 +74,7 @@
 //                                   404 for no such Invite; 410 if it has expired, been used or
 //                                   been revoked, saying which; 409 if they're in the Account;
 //                                   403, as its routes answer, while the Account is suspended
-//                                   (#343), the Invite left unused. An Invite to start a new Account (#333, #336) takes
+//                                   (#343) or being deleted (#345), the Invite left unused. An Invite to start a new Account (#333, #336) takes
 //                                   {"token", "name", "region"} → 201 {"account", "name", "region",
 //                                   "role": "owner", "channels": []}: a new Account, its own
 //                                   register, with them its Owner. 400 for a name not 1 to 60
@@ -156,15 +178,15 @@
 // (src/directory.ts). Adding it moves it into the Account the request is in, and from then
 // the directory sends the Radio's key to that Account only (#334).
 //
-// TEMPORARY(hack day): /admin/channels, /admin/changes and /admin/radios, without Access, for local
-// checks only. Off unless the ADMIN_PLACEHOLDER var is "on", and then it needs the test
+// TEMPORARY(hack day): /admin/channels, /admin/changes, /admin/radios and /admin/account/deletion
+// (#345), without Access, for local checks only. Off unless the ADMIN_PLACEHOLDER var is "on", and then it needs the test
 // token, `?token=`, and acts on the first Account as an Owner, as the test token does
 // everywhere (#334). Turn it on only for `wrangler dev`: `--var ADMIN_PLACEHOLDER:on` (CI
 // does), or a line in .dev.vars. wrangler.jsonc never sets it, so the deployed service
 // answers 404, as if there were no admin API. (Under `wrangler dev` the request's host is
 // the deployed domain, so the host can't tell this laptop from production.)
 
-import type { Account, AddRefusal, Change, PersonRefusal, Role } from "./account.ts";
+import type { Account, AddRefusal, Change, Deleting, PersonRefusal, Role } from "./account.ts";
 import type { Refused } from "./radios.ts";
 import { CHANNEL_RE } from "./params.ts";
 import { hasTestToken, identify } from "./identity.ts";
@@ -252,6 +274,8 @@ export interface Route {
   path: RegExp;
   /** Who may use it (spec #327, "Roles"). A route without one is refused to everyone. */
   roles?: readonly Role[];
+  /** Open while the Account is suspended or being deleted (#345): only deleting it, and cancelling that. */
+  whileClosed?: true;
   run(c: Ctx, match: RegExpExecArray): Promise<Response>;
 }
 
@@ -293,12 +317,15 @@ export const ROUTES: readonly Route[] = [
   { method: "DELETE", path: new RegExp(`^/channels/${REF}/members/${REF}$`), roles: ADMINS, run: (c, m) => setMember(c, m, false) },
   // Today's use of the daily quota of transcribed minutes (#342, src/quota.ts).
   { method: "GET", path: /^\/quota$/, roles: ADMINS, run: async (c) => json(await c.reg.quota(now(c.env))) },
+  // Deleting the Account, and cancelling that (#345).
+  { method: "POST", path: /^\/account\/deletion$/, roles: OWNERS, whileClosed: true, run: startDeletion },
+  { method: "DELETE", path: /^\/account\/deletion$/, roles: OWNERS, whileClosed: true, run: cancelDeletion },
   // The Account's region (#344): where its new Channels are made.
   { method: "GET", path: /^\/region$/, roles: ADMINS, run: async (c) => json({ region: await c.reg.region() }) },
   { method: "PUT", path: /^\/region$/, roles: OWNERS, run: setRegion },
 ];
 
-/** /admin/channels, /admin/changes and /admin/radios: the local-only way in, behind ADMIN_PLACEHOLDER and the test token. */
+/** /admin/channels, /admin/changes, /admin/radios and /admin/account/deletion: the local-only way in, behind ADMIN_PLACEHOLDER and the test token. */
 export async function admin(request: Request, env: Env, url: URL): Promise<Response> {
   const on = (env as Env & { ADMIN_PLACEHOLDER?: string }).ADMIN_PLACEHOLDER === "on";
   const who = on ? await identify(request, env) : null;
@@ -328,14 +355,38 @@ export async function portalApi(request: Request, env: Env, url: URL, routes: re
 export const SUSPENDED = "This Account is suspended by Pop's Radio's Stewards: its Radios can't join its Channels, and nothing in it can be changed. Ask them to restore it";
 export const NOT_OPEN = "This Account isn't open just now. Ask its Owner";
 
-/** The route for `path`, if `c.role` may use it, and the Account isn't suspended (#343). */
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/** What everyone in an Account being deleted is told (#345): when it is erased (UTC), and that an Owner can cancel. */
+export function deletingText(d: Deleting): string {
+  const t = new Date(d.erases);
+  const time = `${String(t.getUTCHours()).padStart(2, "0")}:${String(t.getUTCMinutes()).padStart(2, "0")} UTC`;
+  return `This Account is being deleted: everything in it is erased on ${t.getUTCDate()} ${MONTHS[t.getUTCMonth()]} ${t.getUTCFullYear()} at ${time}. An Owner can cancel that until then`;
+}
+
+/**
+ * The 403 for someone with `role` while the Account is closed, or null if it's open: a
+ * Steward's suspension (#343), which an Owner is told of; then an Owner's deletion (#345),
+ * which everyone is told the day of.
+ */
+async function closedAnswer(reg: Register, role: Role): Promise<Response | null> {
+  if (await reg.suspended()) return json(role === "owner" ? { error: SUSPENDED, suspended: true } : { error: NOT_OPEN }, 403);
+  const deleting = await reg.deleting();
+  return deleting ? json({ error: deletingText(deleting), deleting }, 403) : null;
+}
+
+/**
+ * The route for `path`, if `c.role` may use it, and the Account isn't suspended (#343) or
+ * being deleted (#345); a route open while it's closed (deleting it, or cancelling that) either way.
+ */
 async function serve(routes: readonly Route[], c: Ctx, path: string): Promise<Response> {
   const here = routes.filter((r) => r.path.test(path));
   if (here.length === 0) return json({ error: "No such admin route" }, 404);
   const route = here.find((r) => r.method === c.request.method);
   if (!route) return json({ error: `Only ${here.map((r) => r.method).join(" or ")}` }, 405);
   if (!route.roles?.includes(c.role)) return json({ error: "Your role in this Account can't do that" }, 403);
-  if (await c.reg.suspended()) return json(c.role === "owner" ? { error: SUSPENDED, suspended: true } : { error: NOT_OPEN }, 403);
+  const closed = route.whileClosed ? null : await closedAnswer(c.reg, c.role);
+  if (closed) return closed;
   const run = () => route.run(c, route.path.exec(path)!);
   // A change may alter a paired Radio's Channel list, which it then hears (#207). A GET changes nothing.
   return c.request.method === "GET" ? run() : changed(c.env, c.account, run);
@@ -351,7 +402,8 @@ async function accounts(env: Env, who: string, steward: boolean): Promise<Respon
       const reg = registerOf(env, account);
       const role = await reg.roleOf(who);
       if (role === null) return null;
-      return { account, name: await reg.name(), role, ...(role === "owner" && { suspended: await reg.suspended() }) };
+      const deleting = await reg.deleting();
+      return { account, name: await reg.name(), role, ...(role === "owner" && { suspended: await reg.suspended() }), ...(deleting && { deleting }) };
     }),
   );
   return json({ who: who.toLowerCase(), steward, list: list.filter((a) => a !== null) });
@@ -825,8 +877,10 @@ async function accept(request: Request, env: Env, who: string): Promise<Response
   if (found.account === null) return startAccount(env, who, hash, b, t);
   const reg = registerOf(env, found.account);
   if ((await reg.roleOf(who)) !== null) return refused("in already");
-  // Into a suspended Account (#343): refused as its routes are, by the role the Invite gives, and the Invite stays unused.
-  if (await reg.suspended()) return json(found.role === "owner" ? { error: SUSPENDED, suspended: true } : { error: NOT_OPEN }, 403);
+  // Into a suspended Account (#343) or one being deleted (#345): refused as its routes are,
+  // by the role the Invite gives, and the Invite stays unused.
+  const closed = await closedAnswer(reg, found.role);
+  if (closed) return closed;
   const used = await dir.useInvite(hash, who, t);
   if (typeof used === "string") return used === "unknown" ? json({ error: "No such Invite" }, 404) : json({ error: SPENT[used] + ASK }, 410);
   const done = await reg.add(who, used.role, await reg.stillHere(used.channels), who.toLowerCase(), "invite used");
@@ -859,4 +913,54 @@ async function removePerson(c: Ctx, [, encoded]: RegExpExecArray): Promise<Respo
   await closeRadios(c, done.radios);
   await directory(c.env).forget(who, c.account);
   return json(null, 204);
+}
+
+/**
+ * An Owner starts deleting the Account (#345), having typed its name, or its id if it has
+ * none. The register first (the truth, with its `deletion started` entry), then the
+ * directory, which erases it 30 days on, then every Channel's object, which closes its
+ * Members and refuses joins. Asked again, 409, writing nothing, but the directory and
+ * the objects are told again, so a retry puts right one that missed.
+ */
+async function startDeletion(c: Ctx): Promise<Response> {
+  const b = await body(c.request);
+  const done = await c.reg.startDeletion(b?.confirm, c.account, c.by, now(c.env));
+  if ("wrong" in done) return json({ error: `To delete the Account, type its ${done.wrong === c.account ? "id" : "name"} exactly: ${done.wrong}` }, 400);
+  await directory(c.env).deletionChanged(c.account);
+  await closeChannels(c.env, done.objects, true);
+  if (!done.changed) return json({ error: "The Account is being deleted already" }, 409);
+  return json((await c.reg.deleting())!);
+}
+
+/**
+ * An Owner cancels deleting the Account (#345): the register first, with its entry, then
+ * the directory, then every Channel's object opens again, unless a Steward has the
+ * Account suspended, which stays.
+ */
+async function cancelDeletion(c: Ctx): Promise<Response> {
+  const done = await c.reg.cancelDeletion(c.by, now(c.env));
+  if (done === "too late") return json({ error: "Too late: the Account's 30 days are up, and it is being erased" }, 410);
+  // Not being deleted: the directory still takes the register's word, so a cancel whose
+  // directory call failed is put right by asking again.
+  await directory(c.env).deletionChanged(c.account);
+  if (done === "not deleting") return json({ error: "The Account isn't being deleted" }, 409);
+  await closeChannels(c.env, done.objects, done.closed);
+  return json({ cancelled: true });
+}
+
+/**
+ * Tells each of these Channel objects whether its Account is closed (#343, #345): closed, it
+ * closes its Members with 1000 `archived` and refuses joins; open, it lets them in again.
+ */
+export async function closeChannels(env: Env, objects: string[], closed: boolean): Promise<void> {
+  await Promise.all(
+    objects.map(async (object) => {
+      try {
+        await env.CHANNEL.get(env.CHANNEL.idFromName(object)).suspend(closed);
+      } catch (e) {
+        // The register refuses its joins all the same; only a connection open now stays on.
+        console.error(closed ? "not closed" : "not opened", object, e);
+      }
+    }),
+  );
 }

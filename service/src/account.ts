@@ -36,8 +36,15 @@
 // And whether a Steward has suspended the Account (#343, ADR 0002), in `settings`. While
 // it is, every Channel resolves as archived, so its Radios' joins and Transcripts meet
 // the protocol's archived answers; the Portal refuses its Persons (src/admin.ts).
+//
+// And whether an Owner is deleting the Account (#345, spec #327 "Deleting an Account"), in
+// `settings`: when it started, and who started it. For its 30 days it is closed just as a
+// suspended Account is, and apart from that: a Steward restoring it doesn't cancel the
+// deletion, and an Owner cancelling it doesn't restore a suspension. Once they're up the
+// directory erases it (src/directory.ts): every Channel's object, then everything here.
 
 import { DurableObject } from "cloudflare:workers";
+import { DELETE_MS } from "./clock.ts";
 import { DAY_MS, dayOf, DEFAULT_MINUTES, nextMidnight, type Quota } from "./quota.ts";
 import { Radios, type CodeEntry, type MemberEntry, type PairAnswer, type PairedRadio, type RadioAction, type RadioEdit, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
 
@@ -79,6 +86,8 @@ export type Action =
   | "region changed"
   | "suspended"
   | "restored"
+  | "deletion started"
+  | "deletion cancelled"
   | RadioAction
   | InviteAction;
 
@@ -137,6 +146,9 @@ export interface PersonEntry {
  * region before in `from` and after in `region`. It applies to new Channels only.
  *
  * `suspended` and `restored` (#343), by the Steward who did it, have `ref` and `name` null.
+ *
+ * `deletion started` and `deletion cancelled` (#345), by the Owner who did it, have `ref` and
+ * `name` null. Erasing the Account erases the record too: the directory keeps the trace.
  */
 export interface ChangeEntry {
   at: string; // ISO time
@@ -668,18 +680,18 @@ export class Account extends DurableObject<Env> {
       .map((r) => r.ref);
   }
 
-  /** A Channel name, resolved within the Account. Every Channel is archived while the Account is suspended (#343). */
+  /** A Channel name, resolved within the Account. Every Channel is archived while the Account is closed (#343, #345). */
   resolve(name: string): Resolved {
     const row = this.byName(name);
     if (!row) return "unknown";
-    return row.archived || this.suspended() ? "archived" : { object: row.object, ref: row.ref };
+    return row.archived || this.closed() ? "archived" : { object: row.object, ref: row.ref };
   }
 
-  /** A Channel's reference, as a Radio joins by (RFC 0004): its object and name, or why there is none. Archived while suspended, as resolve(). */
+  /** A Channel's reference, as a Radio joins by (RFC 0004): its object and name, or why there is none. Archived while closed, as resolve(). */
   resolveRef(ref: string): { object: string; ref: string; name: string } | "unknown" | "archived" {
     const row = this.byRef(ref);
     if (!row) return "unknown";
-    return row.archived || this.suspended() ? "archived" : { object: row.object, ref: row.ref, name: row.name };
+    return row.archived || this.closed() ? "archived" : { object: row.object, ref: row.ref, name: row.name };
   }
 
   /** Every Channel, archived ones included, in order. */
@@ -822,14 +834,105 @@ export class Account extends DurableObject<Env> {
    * joins itself too, so none the Worker let through just before gets on. They're given
    * either way, so asking again puts right an object that missed the first time.
    */
-  setSuspended(on: boolean, by: string): { changed: boolean; objects: string[] } {
+  setSuspended(on: boolean, by: string): { changed: boolean; objects: string[]; closed: boolean } {
     const changed = on !== this.suspended();
     if (changed) {
       if (on) this.sql.exec("INSERT INTO settings (key, value) VALUES ('suspended', '1')");
       else this.sql.exec("DELETE FROM settings WHERE key = 'suspended'");
       this.record(by, on ? "suspended" : "restored", {});
     }
-    return { changed, objects: this.sql.exec<Row>("SELECT object FROM channels").toArray().map((r) => r.object) };
+    return { changed, objects: this.channelObjects(), closed: this.closed() };
+  }
+
+  /**
+   * Whether the Account is closed to its Radios and Persons: suspended by a Steward (#343),
+   * or being deleted by an Owner (#345). Each is kept apart, so undoing one leaves the other.
+   */
+  closed(): boolean {
+    return this.suspended() || this.deletion() !== null;
+  }
+
+  /** When an Owner started deleting the Account (#345), in ms, and who; null if no one is. */
+  deletion(): Deletion | null {
+    const row = this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'deleting'").toArray()[0];
+    return row ? (JSON.parse(row.value) as Deletion) : null;
+  }
+
+  /** Whether the Account has been erased (#345): the one thing its register keeps, so a retried erasure can finish. */
+  erased(): boolean {
+    return this.sql.exec("SELECT 1 FROM settings WHERE key = 'erased'").toArray().length > 0;
+  }
+
+  /**
+   * An Owner starts deleting the Account at `now` (#345), having typed `typed`: its name,
+   * or with none, its id `id` (spaces round it forgiven). One `deletion started` entry. If
+   * it is being deleted already, `changed` is false and nothing is written; the caller's
+   * role check comes first. The deletion as it stands (who started it, not who asked again),
+   * and every Channel's object, for the caller to close; they're given either way, so asking
+   * again puts right one that missed.
+   */
+  startDeletion(typed: unknown, id: string, by: string, now: number): { changed: boolean; deletion: Deletion; objects: string[] } | { wrong: string } {
+    const was = this.deletion();
+    if (was !== null) return { changed: false, deletion: was, objects: this.channelObjects() };
+    const want = this.name() ?? id;
+    if (typeof typed !== "string" || typed.trim() !== want) return { wrong: want };
+    const deletion: Deletion = { started: now, by: by.toLowerCase() };
+    this.sql.exec("INSERT INTO settings (key, value) VALUES ('deleting', ?)", JSON.stringify(deletion));
+    this.record(by, "deletion started", {});
+    return { changed: true, deletion, objects: this.channelObjects() };
+  }
+
+  /**
+   * An Owner cancels the deletion (#345): one `deletion cancelled` entry. "not deleting" if
+   * no one is deleting it, which writes nothing. Every Channel's object, for the caller to
+   * open again, and whether the Account is still closed (a Steward's suspension stays).
+   */
+  cancelDeletion(by: string, now: number): { objects: string[]; closed: boolean } | "not deleting" | "too late" {
+    if (this.deletion() === null) return "not deleting";
+    // From the end of the 30 days it is being erased: too late to cancel, so the two can't cross.
+    if (this.dueForErasure(now)) return "too late";
+    this.sql.exec("DELETE FROM settings WHERE key = 'deleting'");
+    this.record(by, "deletion cancelled", {});
+    return { objects: this.channelObjects(), closed: this.closed() };
+  }
+
+  /** The deletion as the Portal and the Steward see it (#345), or null. */
+  deleting(): Deleting | null {
+    const d = this.deletion();
+    return d && { started: new Date(d.started).toISOString(), erases: new Date(d.started + DELETE_MS).toISOString() };
+  }
+
+  /** Every Channel's object, archived ones and any being deleted included: for closing, opening and erasing them all. */
+  channelObjects(): string[] {
+    return this.sql.exec<Row>("SELECT object FROM channels").toArray().map((r) => r.object);
+  }
+
+  /**
+   * Erases everything the Account holds (#345): its Channels, Radios and their keys'
+   * state, Persons, settings, usage and record of changes. Only the directory calls it,
+   * once every Channel's object has erased its own; false, erasing nothing, unless its 30
+   * days are up at `now`. Every table is emptied, so nothing is left to read; the tables
+   * stay, so a late call answers as an empty Account rather than failing; one `erased`
+   * setting is left, so the directory knows to finish if it failed after this. Once erased,
+   * nothing reaches it: the directory holds none of its Persons or Radio keys.
+   */
+  erase(now: number): boolean {
+    if (!this.dueForErasure(now)) return false;
+    const tables = this.sql
+      .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) <> 'sqlite_' AND substr(name, 1, 4) <> '_cf_'")
+      .toArray()
+      .map((t) => t.name);
+    for (const t of tables) this.sql.exec(`DELETE FROM "${t}"`);
+    this.sql.exec("INSERT INTO settings (key, value) VALUES ('erased', ?)", String(now));
+    this.lastList.clear();
+    console.log("account erased");
+    return true;
+  }
+
+  /** Whether an Owner's deletion's 30 days are up at `now` (#345), so it is to be erased and can't be cancelled. */
+  dueForErasure(now: number): boolean {
+    const d = this.deletion();
+    return d !== null && d.started + DELETE_MS <= now;
   }
 
   /**
@@ -846,6 +949,7 @@ export class Account extends DurableObject<Env> {
     };
     return {
       suspended: this.suspended(),
+      deleting: this.deleting(),
       radios: this.radios.list().length,
       channels: count("SELECT COUNT(*) AS n FROM channels WHERE archived = 0"),
       archived: count("SELECT COUNT(*) AS n FROM channels WHERE archived <> 0"),
@@ -898,12 +1002,26 @@ export class Account extends DurableObject<Env> {
   }
 }
 
+/** A deletion as the Portal and the Steward see it (#345): when it started, and when the Account is erased, as ISO times. */
+/** An Owner's deletion as the register keeps it (#345): when it started, in ms, and which Owner. */
+export interface Deletion {
+  started: number;
+  by: string;
+}
+
+export interface Deleting {
+  started: string;
+  erases: string;
+}
+
 /** The first ms of the oldest of the last 7 UTC days at `now`, today's included (#343). */
 const weekOf = (now: number): number => dayOf(now) - 6 * DAY_MS;
 
 /** An Account's usage counts (#343), as Account.usage() gives them. */
 export interface Usage {
   suspended: boolean;
+  /** While an Owner is deleting it (#345): when that started, and when it is erased. Dates only, never who. */
+  deleting: Deleting | null;
   radios: number;
   channels: number;
   archived: number;

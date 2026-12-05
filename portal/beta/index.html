@@ -14,8 +14,8 @@
      the rest. It uses /portal/api/beta, which answers 404 to anyone but a Steward.
      ?v=: bump when the CSS or the scripts change (GitHub Pages caches 10 min). -->
 <link rel="stylesheet" href="/site.css">
-<link rel="stylesheet" href="/portal/portal.css?v=344-region">
-<script type="module" src="/portal/beta-page.js?v=344-region"></script>
+<link rel="stylesheet" href="/portal/portal.css?v=345-delete">
+<script type="module" src="/portal/beta-page.js?v=345-delete"></script>
 </head>
 <body>
 <header class="top">
@@ -80,6 +80,12 @@
     <p class="small muted">Each Account's counts, oldest first: never its Channels, Transcripts, Radios' names or Persons. Today is the UTC day, when quotas start again. Turns are the ones transcribed.</p>
     <ol id="accounts" class="channels accounts" aria-label="Accounts"></ol>
     <p id="accounts-note" class="muted" hidden></p>
+    <!-- Accounts their Owners deleted, erased 30 days on (#345): all the directory keeps of them. -->
+    <div id="erased-part" hidden>
+      <h3>Erased</h3>
+      <p class="small muted">Accounts their Owners deleted, erased 30 days later. Nothing of them is kept but these dates.</p>
+      <ul id="erased" class="people erased" aria-label="Erased Accounts"></ul>
+    </div>
 
     <h2>Steward record</h2>
     <p class="small muted">What Stewards did, and Applications made, newest first. It names Applications by id, so it keeps nothing of an applicant's once theirs is erased.</p>

@@ -767,5 +767,32 @@ check((await stewardCall("/accounts/first/restore", "POST")).status === 200, "a 
 check((await handshake(quiet, "Back", "overline.v1")).status === 101, "and a join works again");
 const accountRecord = await stewardCall("/record?limit=5").then((r) => r.json());
 check(accountRecord.list?.slice(0, 2).map((e) => e.action).join() === "restored,suspended", "the Steward record has one entry each");
+
+// Deleting an Account (#345), through /admin as the local Owner of the first Account: it is
+// started and cancelled, never left to be erased, so the local service keeps its Account.
+console.log("\nDeleting an Account: started with the typed id, then cancelled");
+const deletion = (method, confirm) =>
+  fetch(`${BASE}/admin/account/deletion?${tokenQuery}`, { method, ...(confirm !== undefined && { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirm }) }) });
+check((await deletion("POST", "not its id")).status === 400, "a wrong confirmation is 400");
+const onDoomed = radio(quiet, "Doomed");
+await onDoomed.opened;
+await onDoomed.waitFor((m) => m.t === "joined");
+const started = await deletion("POST", firstUsage?.account);
+const startedBody = await started.json();
+check(started.status === 200 && Date.parse(startedBody.erases) - Date.parse(startedBody.started) === 30 * 86_400_000, `typing the Account's id starts it, for 30 days (${started.status})`);
+for (let i = 0; i < 50 && onDoomed.ws.readyState < 2; i++) await sleep(100);
+check(onDoomed.ws.readyState >= 2, "its Radio's connection is closed");
+const doomedJoin = await handshake(quiet, "Late", "overline.v1");
+check(doomedJoin.status === 400 && doomedJoin.body.trim() === "The Channel is archived", `and a join is refused as archived (${doomedJoin.status} ${doomedJoin.body?.trim()})`);
+const blocked = await changes();
+check(blocked.status === 403 && /being deleted/.test((await blocked.json()).error), "and the rest of the Account is closed, saying when it goes");
+const deletingUsage = (await stewardCall("/accounts").then((r) => r.json())).list?.[0];
+check(deletingUsage?.deleting?.erases === startedBody.erases, "a Steward sees it being deleted, and when it goes");
+check((await deletion("POST", firstUsage?.account)).status === 409, "starting it again is 409");
+check((await deletion("DELETE")).status === 200, "the Owner cancels it");
+check((await handshake(quiet, "Back again", "overline.v1")).status === 101, "and a join works again");
+const deletionEntries = await changes("&limit=2").then((r) => r.json());
+check(deletionEntries.list?.map((e) => e.action).join() === "deletion cancelled,deletion started", "the record of changes has one entry each");
+check((await deletion("DELETE")).status === 409, "cancelling it again is 409");
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
