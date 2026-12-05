@@ -41,6 +41,8 @@ final class RadioModel: ObservableObject {
     @Published private(set) var transcripts: [TranscriptRow] = []
     /// "Transcripts paused until 13:00" where the newest Transcript sits, or nil.
     @Published private(set) var pausedLine: String?
+    /// While the Account is closed (#450), its one steady line where the newest Transcript sits.
+    @Published private(set) var closedLine: String?
     /// The Channel is Private (#305): the chip is filled.
     @Published private(set) var isPrivate = false
     /// The chip's words: "Private: on" or "Private: off".
@@ -126,7 +128,13 @@ final class RadioModel: ObservableObject {
     /// The talk button went down.
     func press() {
         if testTurn == nil { MicrophoneCapture.askForPermission() }
-        talkController?.press()
+        // While the Account is closed, a press buzzes (no connection) and checks again, at most once a minute.
+        if route == .channels { channelsController?.pressed() }
+        if let talkController {
+            talkController.press()
+        } else if state == .closed {
+            playback.play(.noLink) // closed before any Channel was joined: the same buzz, no connection
+        }
     }
 
     /// The talk button came up.
@@ -252,6 +260,7 @@ final class RadioModel: ObservableObject {
 
     /// The list has been scrolled to its end: fetch the Transcripts before the oldest.
     func loadOlderTranscripts() {
+        guard state != .closed else { return } // no request sooner than the closed Account's wait
         transcriptsController.loadOlder()
     }
 
@@ -278,6 +287,11 @@ final class RadioModel: ObservableObject {
         let c = TranscriptsController(keepAlive: { BackgroundWork.begin($0) })
         c.onLog = { AppLog.line($0) }
         c.onChange = { [weak self] in self?.refresh() }
+        // A 423 from /transcribe or /transcripts: CLOSED, as from the Channel list (#450).
+        c.onAccountClosed = { [weak self] wait in
+            guard let self, self.route == .channels else { return }
+            self.channelsController?.accountClosed(wait: wait)
+        }
         return c
     }
 
@@ -312,7 +326,9 @@ final class RadioModel: ObservableObject {
             }
             #endif
         }
-        screen = session?.screen ?? .connecting
+        // A paired iPhone's closed Account (#450): CLOSED, with its Channel kept, while it checks again.
+        let accountClosed = route == .channels && channelsController?.state == .closed
+        screen = accountClosed ? .closed(.accountClosed) : session?.screen ?? .connecting
         members = session?.members ?? []
         talk = talkController?.screen
         listeningTo = screen == .ready ? playback.talker.map(name(of:)) : nil
@@ -327,6 +343,9 @@ final class RadioModel: ObservableObject {
         let line = transcriptsController.pausedLine()
         if line != pausedLine, let line { AppLog.line(line) }
         pausedLine = line
+        let closed = shown == .closed ? AccountClosed.line : nil
+        if closed != closedLine, let closed { AppLog.line("CLOSED: \(closed)") }
+        closedLine = closed
         isPrivate = transcriptsController.isPrivate
         privateChip = transcriptsController.chip
         privateLine = transcriptsController.privateLine()

@@ -38,4 +38,6 @@ public protocol SessionTimer: AnyObject {
 /// the session's queue. `DispatchSessionClock` in the app, a fake clock in tests.
 public protocol SessionClock: AnyObject {
     func after(_ seconds: TimeInterval, _ fire: @escaping () -> Void) -> SessionTimer
+    /// Seconds by this clock, for how long ago something was (a closed Account's wait).
+    var now: TimeInterval { get }
 }
