@@ -4,8 +4,8 @@
 # Nothing is signed for a device and no secret is used.
 name: iOS
 
-# PopsRadioKit's tests read the spec's examples and core's Frame vectors (#298), so a
-# change to either runs them too.
+# PopsRadioKit's tests read the spec's examples and core's Frame vectors (#298), and the
+# macOS job joins a local Channel service (#299), so a change to any of them runs them too.
 on:
   pull_request:
     paths:
@@ -13,6 +13,7 @@ on:
       - ".github/workflows/ios.yml"
       - "docs/protocol.md"
       - "core/test_core.c"
+      - "service/src/**"
   push:
     branches: [main]
     paths:
@@ -20,6 +21,7 @@ on:
       - ".github/workflows/ios.yml"
       - "docs/protocol.md"
       - "core/test_core.c"
+      - "service/src/**"
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -57,9 +59,47 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: PopsRadioKit on macOS
+      # A local Channel service for the join checks (#299), started as ci.yml's service job
+      # does, with a throwaway token made for this run.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: service/package-lock.json
+
+      - name: Start wrangler dev
+        working-directory: service
+        env:
+          CI: "true"
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          npm ci
+          token=$(openssl rand -hex 24)
+          echo "::add-mask::$token"
+          echo "TEST_TOKEN=$token" > .dev.vars
+          echo "POPSRADIO_LIVE_TOKEN=$token" >> "$GITHUB_ENV"
+          nohup npx wrangler dev --local --port 8787 --ip 127.0.0.1 --var ADMIN_PLACEHOLDER:on > wrangler-dev.log 2>&1 &
+          for i in $(seq 1 90); do
+            if [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/)" = "200" ]; then
+              echo "wrangler dev is up after ${i} s"; break
+            fi
+            sleep 1
+          done
+          # The Channel the checks join by name, made through the admin API (#203).
+          status=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+            --data '{"name":"ios-299"}' "http://127.0.0.1:8787/admin/channels?token=$token")
+          if [ "$status" != "201" ]; then echo "couldn't make the Channel: HTTP $status"; cat wrangler-dev.log; exit 1; fi
+          echo "POPSRADIO_LIVE_BASE=http://127.0.0.1:8787" >> "$GITHUB_ENV"
+          echo "POPSRADIO_LIVE_CHANNEL=ios-299" >> "$GITHUB_ENV"
+
+      # With the POPSRADIO_LIVE_ variables set, LiveChannelTests join the local service for real.
+      - name: PopsRadioKit on macOS, with the join checks
         working-directory: ios/PopsRadioKit
-        run: swift test
+        shell: bash # -eo pipefail, so a failing swift test fails the step through tee
+        run: |
+          swift test 2>&1 | tee ../swift-test-macos.log
+          grep -E "LiveChannelTests.*(passed|failed|skipped)" ../swift-test-macos.log
+          if grep -q "LiveChannelTests.*skipped" ../swift-test-macos.log; then echo "The join checks were skipped"; exit 1; fi
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -98,13 +138,28 @@ jobs:
             | tee build/xcodebuild-test.log | grep -E "^(Test |\*\*|.*error:)" || true
           grep -q '\*\* TEST SUCCEEDED \*\*' build/xcodebuild-test.log
 
-      - name: Screenshot the app
+      # READY with two names (#299): a scripted Member is on the Channel, and the app joins it
+      # through the debug build's POPSRADIO_ settings (SIMCTL_CHILD_ passes them to the app).
+      - name: Screenshot the app on a Channel
         run: |
+          BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN nohup node ci/second-member.mjs "$POPSRADIO_LIVE_CHANNEL" Nana > build/second-member.log 2>&1 &
+          sleep 2
           app=build/DerivedData/Build/Products/Debug-iphonesimulator/PopsRadio.app
           xcrun simctl install "$SIM_UDID" "$app"
-          xcrun simctl launch "$SIM_UDID" nz.chrisbarlow.popsradio
-          sleep 10
+          SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+          SIMCTL_CHILD_POPSRADIO_TOKEN=$POPSRADIO_LIVE_TOKEN \
+          SIMCTL_CHILD_POPSRADIO_CHANNEL=$POPSRADIO_LIVE_CHANNEL \
+          SIMCTL_CHILD_POPSRADIO_NAME=Pop \
+            xcrun simctl launch "$SIM_UDID" nz.chrisbarlow.popsradio
+          sleep 12
           xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-simulator.png
+          cat build/second-member.log
+          # The scripted Member heard the app come on: the app joined.
+          grep -q '"t":"member","id":[0-9]*,"name":"Pop","present":true' build/second-member.log
+
+      - name: wrangler dev log
+        if: always()
+        run: cat ../service/wrangler-dev.log || true
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -113,4 +168,6 @@ jobs:
           path: |
             ios/build/pops-radio-simulator.png
             ios/build/xcodebuild-test.log
+            ios/build/second-member.log
+            ios/swift-test-macos.log
           if-no-files-found: warn

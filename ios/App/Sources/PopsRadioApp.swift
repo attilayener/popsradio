@@ -3,18 +3,157 @@ import PopsRadioKit
 
 @main
 struct PopsRadioApp: App {
+    @StateObject private var radio = RadioModel()
+    @Environment(\.scenePhase) private var scenePhase
+
     var body: some Scene {
         WindowGroup {
-            RadioView()
+            RadioView(radio: radio)
+        }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            switch phase {
+            case .active: radio.enteredForeground()
+            case .background: radio.leftForeground()
+            default: break
+            }
         }
     }
 }
 
-/// The one screen. For now it only names the Radio.
+/// The one screen: the Channel's name, its state, and who is on it (docs/client-behaviour.md).
 struct RadioView: View {
+    @ObservedObject var radio: RadioModel
+    @State private var showingSettings = false
+
     var body: some View {
-        Text(Radio.name)
-            .font(.largeTitle.bold())
+        ZStack {
+            background.ignoresSafeArea()
+            VStack(spacing: 24) {
+                HStack {
+                    Text(radio.channel.isEmpty ? Radio.name : "#\(radio.channel)")
+                        .font(.title2.bold())
+                    Spacer()
+                    Button { showingSettings = true } label: {
+                        Image(systemName: "gearshape").font(.title2)
+                    }
+                    .accessibilityLabel("Settings")
+                }
+                Spacer()
+                Text(headline)
+                    .font(.system(size: 44, weight: .heavy))
+                    .multilineTextAlignment(.center)
+                if let detail {
+                    Text(detail).font(.body).multilineTextAlignment(.center)
+                }
+                if radio.screen == .ready {
+                    VStack(spacing: 8) {
+                        Text("\(radio.members.count) on").font(.headline)
+                        ForEach(radio.members, id: \.id) { member in
+                            Text(member.name).font(.title3)
+                        }
+                    }
+                }
+                Spacer()
+            }
+            .foregroundStyle(.white)
             .padding()
+        }
+        .sheet(isPresented: $showingSettings) {
+            SettingsView(settings: radio.settings) { radio.update($0) }
+        }
+        .onAppear {
+            if !radio.settings.isComplete { showingSettings = true }
+        }
+    }
+
+    private var background: Color {
+        switch radio.screen {
+        case .ready: return Color(hex: 0x4A4A4A)
+        default: return Color(hex: 0x555555)
+        }
+    }
+
+    private var headline: String {
+        if !radio.settings.isComplete { return "SET UP" }
+        switch radio.screen {
+        case .ready: return "READY"
+        case .connecting: return "CONNECTING"
+        case .closed: return "NOT CONNECTED"
+        }
+    }
+
+    private var detail: String? {
+        if !radio.settings.isComplete { return "Open Settings to choose a name, a Channel and the token." }
+        switch radio.screen {
+        case .closed(.wrongToken): return "The token isn't right. Check it in Settings."
+        case .closed(.noSuchChannel): return "The service turned down #\(radio.channel). Check the Channel name in Settings."
+        case .closed(.channelGone): return "\(radio.channel) was archived or deleted."
+        default: return nil
+        }
+    }
+}
+
+/// The settings sheet: the Member name, the Channel name and the token.
+struct SettingsView: View {
+    @State var settings: RadioSettings
+    var save: (RadioSettings) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Your name", text: $settings.name)
+                        .textContentType(.name)
+                } header: {
+                    Text("Your name")
+                } footer: {
+                    Text("Everyone on the Channel sees and hears it.")
+                }
+                Section("Channel") {
+                    TextField("kitchen", text: $settings.channel)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                Section {
+                    SecureField("Token", text: $settings.token)
+                } header: {
+                    Text("Token")
+                } footer: {
+                    Text("Typed once and kept in this iPhone's Keychain.")
+                }
+                #if DEBUG
+                Section {
+                    TextField("http://127.0.0.1:8787", text: $settings.service)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                } header: {
+                    Text("Channel service (debug)")
+                } footer: {
+                    Text("Empty for the live service. Only this computer is allowed otherwise.")
+                }
+                #endif
+            }
+            .navigationTitle("Settings")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        save(settings)
+                        dismiss()
+                    }
+                    .disabled(!settings.isComplete)
+                }
+            }
+        }
+    }
+}
+
+extension Color {
+    init(hex: UInt32) {
+        self.init(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
     }
 }
