@@ -1,9 +1,11 @@
 #include "wifi.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_event.h"
+#include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -34,14 +36,20 @@ static const char *TAG = "wifi";
 #define TICK_MS 500
 #define MAX_NETWORKS 20
 
+/* STACKS_IN_PSRAM: the screen needs one 32 KB block of internal DMA memory for each strip it draws
+ * (sdkconfig.defaults), and main's build leaves only about 34 KB. So everything here that can lives
+ * in PSRAM: the Wi-Fi task's, the setup page's and the DNS responder's stacks, and the scan's
+ * results. With no phone on the access point, the page isn't running at all (portal_start). */
+
 /* The event handler and the HTTP server write these; the Wi-Fi task acts on them. */
-static volatile bool s_up, s_setup, s_submitted;
+static volatile bool s_up, s_setup, s_submitted, s_unsaved;
 static volatile int64_t s_down_since, s_submitted_at;
 static volatile int s_phones; /* stations on the access point */
 static SemaphoreHandle_t s_got_ip;
 
 /* The Wi-Fi task's own. */
-static bool s_have_network, s_ap_on, s_unsaved;
+static bool s_have_network, s_ap_on;
+static httpd_handle_t s_server; /* the setup page, only while a phone may be on the access point */
 static char s_ap_name[33];
 static esp_netif_t *s_ap_netif;
 static char s_networks[MAX_NETWORKS][33]; /* what the last scan saw, for the page's list */
@@ -111,6 +119,10 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data) {
         const ip_event_got_ip_t *e = data;
         ESP_LOGI(TAG, "Wi-Fi up, " IPSTR, IP2STR(&e->ip_info.ip));
         s_up = true;
+        /* Saved here and not on the Wi-Fi task: this handler's task has an internal stack, and
+         * writing NVS needs one. */
+        if (s_unsaved) save_network();
+        s_unsaved = false;
         board_set_wifi(true);
         xSemaphoreGive(s_got_ip);
     }
@@ -125,7 +137,7 @@ static void dns_task(void *arg) {
     struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons(53), .sin_addr.s_addr = htonl(INADDR_ANY)};
     if (sock < 0 || bind(sock, (struct sockaddr *)&at, sizeof at) != 0) {
         ESP_LOGE(TAG, "DNS: no socket on port 53");
-        vTaskDelete(NULL);
+        for (;;) vTaskDelay(portMAX_DELAY);
     }
     uint8_t buf[256];
     for (;;) {
@@ -239,10 +251,14 @@ static esp_err_t page_elsewhere(httpd_req_t *req, httpd_err_code_t err) {
     return httpd_resp_send(req, NULL, 0);
 }
 
+/* The setup page costs about 9 KB of internal memory even with its stack in PSRAM, so it runs only
+ * from the first phone joining the access point until the access point closes. */
 static void portal_start(void) {
+    if (s_server) return;
     httpd_handle_t server;
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.lru_purge_enable = true; /* phones open many sockets and leave them */
+    config.task_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT; /* see STACKS_IN_PSRAM */
     if (httpd_start(&server, &config) != ESP_OK) {
         ESP_LOGE(TAG, "the setup page did not start");
         return;
@@ -250,7 +266,15 @@ static void portal_start(void) {
     httpd_register_uri_handler(server, &(httpd_uri_t){.uri = "/", .method = HTTP_GET, .handler = page_form});
     httpd_register_uri_handler(server, &(httpd_uri_t){.uri = "/join", .method = HTTP_POST, .handler = page_join});
     httpd_register_err_handler(server, HTTPD_404_NOT_FOUND, page_elsewhere);
-    xTaskCreate(dns_task, "dns", 3072, NULL, 4, NULL);
+    s_server = server;
+    ESP_LOGI(TAG, "setup page up");
+}
+
+static void portal_stop(void) {
+    if (!s_server) return;
+    httpd_stop(s_server);
+    s_server = NULL;
+    ESP_LOGI(TAG, "setup page down");
 }
 
 /* ---- the access point and the SET UP WI-FI screen */
@@ -266,21 +290,26 @@ static void ap_set(bool on) {
         ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
     } else {
         s_phones = 0;
+        portal_stop();
     }
     ESP_LOGI(TAG, "access point \"%s\" %s", s_ap_name, on ? "open" : "closed");
 }
 
 static void scan(void) {
-    wifi_ap_record_t found[MAX_NETWORKS];
     uint16_t count = MAX_NETWORKS;
     s_network_count = 0;
-    if (esp_wifi_scan_start(NULL, true) != ESP_OK || esp_wifi_scan_get_ap_records(&count, found) != ESP_OK) return;
+    wifi_ap_record_t *found = heap_caps_malloc(MAX_NETWORKS * sizeof *found, MALLOC_CAP_SPIRAM);
+    if (!found || esp_wifi_scan_start(NULL, true) != ESP_OK || esp_wifi_scan_get_ap_records(&count, found) != ESP_OK) {
+        free(found);
+        return;
+    }
     for (int i = 0; i < count; i++) {
         const char *ssid = (const char *)found[i].ssid;
         bool seen = !ssid[0];
         for (int j = 0; j < s_network_count && !seen; j++) seen = !strcmp(s_networks[j], ssid);
         if (!seen) strlcpy(s_networks[s_network_count++], ssid, sizeof s_networks[0]);
     }
+    free(found);
     ESP_LOGI(TAG, "%d networks in sight", s_network_count);
 }
 
@@ -300,6 +329,7 @@ static void wifi_task(void *arg) {
     int64_t last_try = 0;
     for (;;) {
         int64_t now = now_ms();
+        if (s_ap_on && s_phones > 0) portal_start();
         if (s_submitted && now - s_submitted_at >= SUBMIT_DELAY_MS) {
             wifi_config_t cfg = {0};
             strlcpy((char *)cfg.sta.ssid, s_new_ssid, sizeof cfg.sta.ssid);
@@ -316,8 +346,6 @@ static void wifi_task(void *arg) {
             s_submitted = false;
         }
         if (s_up) {
-            if (s_unsaved) save_network();
-            s_unsaved = false;
             setup_set(false);
             if (now >= AP_AFTER_BOOT_MS) ap_set(false);
         } else if (!s_setup && (!s_have_network || now - s_down_since >= WIFI_GIVE_UP_MS)) {
@@ -363,8 +391,8 @@ void wifi_start(void) {
     /* Modem sleep off: the Radio answers `granted` and incoming Frames without waiting for the next
      * beacon. This trades battery for latency; revisit when the puck runs from its battery. */
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
-    portal_start();
-    xTaskCreate(wifi_task, "wifi", 6144, NULL, 5, NULL);
+    xTaskCreateWithCaps(dns_task, "dns", 3072, NULL, 4, NULL, MALLOC_CAP_SPIRAM);
+    xTaskCreateWithCaps(wifi_task, "wifi", 4096, NULL, 5, NULL, MALLOC_CAP_SPIRAM);
 }
 
 void wifi_wait_up(void) {

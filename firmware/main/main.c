@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 #include <string.h>
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -58,7 +59,11 @@ void app_main(void) {
     /* An idle Radio logs nothing else, so this is how a serial port opened at any time learns which
      * build is running. */
     for (;;) {
-        ESP_LOGI(TAG, "firmware %s, %s board", PR_VERSION, BOARD_NAME);
+        /* The largest block of internal DMA memory: the screen needs 32 KB of it for each strip it
+         * draws, and when it runs short the draws fail with ESP_ERR_NO_MEM. */
+        ESP_LOGI(TAG, "firmware %s, %s board, largest DMA block %u KB, internal free %u KB", PR_VERSION, BOARD_NAME,
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) / 1024,
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024);
         vTaskDelay(pdMS_TO_TICKS(VERSION_LOG_MS));
     }
 }
