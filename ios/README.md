@@ -67,9 +67,15 @@ xcodebuild test -project PopsRadio.xcodeproj -scheme PopsRadio \
 
 Change targets, settings and Info.plist keys in `project.yml`, never in the generated project: it is thrown away on the next `xcodegen generate`. `App/Info-Debug.plist` holds only what build settings can't say, for debug builds: App Transport Security's local-network allowance, for a local `wrangler dev` over `ws://`.
 
+### The pairing screen
+
+An iPhone that isn't set up for the hack day path shows its pairing screen (#307, RFC 0003): the Pairing code in large type as two groups of three, its QR code (Core Image's `CIQRCodeGenerator`, carrying the service's `qr` string, the Portal's add link) and "Ask an Admin to add this Radio". `PairingController` in PopsRadioKit does the asking: a signed `POST /radio/pair` with `{"alg":"Ed25519","model":"iPhone"}` and no token, every 5 s while the screen is in front and the app active, once straight away on coming back, no sooner than a 429's `Retry-After`, and at once with a new key after a 410. Once an Admin adds it, the screen says PAIRED and "Added as" its name, until the Channel list arrives (#308).
+
+`LivePairingTests` pair a new key against a local `wrangler dev`, claiming its code through the local-only `/admin/radios`, with the same three variables as `LiveChannelTests`. CI's macOS job runs them, then launches the app with only `POPSRADIO_SERVICE`, screenshots the pairing screen, adds the Radio through the admin API with the code the debug build writes to stderr (`PAIRING waiting K7P2XM`), and screenshots it paired.
+
 ### Settings and the token
 
-On first launch the app opens its settings: your name, the Channel name and the shared test token. The token is typed once and kept in the Keychain; it is never built into the app or committed. A debug build also takes a local Channel service, such as `http://127.0.0.1:8787`; anything but this machine or the live service is ignored, since the token goes wherever it points.
+The pairing screen's settings hold the hack day path: your name, the Channel name and the shared test token. With all three, the app joins that Channel by name instead. The token is typed once and kept in the Keychain; it is never built into the app or committed. A debug build also takes a local Channel service, such as `http://127.0.0.1:8787`; anything but this machine or the live service is ignored, since the token goes wherever it points.
 
 A debug build also reads `POPSRADIO_NAME`, `POPSRADIO_CHANNEL`, `POPSRADIO_TOKEN` and `POPSRADIO_SERVICE` from its environment for that run, without saving them. CI passes them with `SIMCTL_CHILD_` to take the READY screenshot, with [`ci/second-member.mjs`](ci/second-member.mjs) as the second Member.
 

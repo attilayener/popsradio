@@ -4,11 +4,17 @@ import PopsRadioKit
 @main
 struct PopsRadioApp: App {
     @StateObject private var radio = RadioModel()
+    @StateObject private var pairing = PairingModel(service: ChannelAddress.service(override: SettingsStore.load().service))
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
-            RadioView(radio: radio)
+            // An iPhone set up for the hack day path joins by name; any other shows its pairing screen (#307).
+            if radio.settings.isComplete {
+                RadioView(radio: radio)
+            } else {
+                PairingView(pairing: pairing, radio: radio)
+            }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             switch phase {
