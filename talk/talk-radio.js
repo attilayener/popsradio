@@ -99,7 +99,11 @@ export class Radio {
 
   start() {
     this.running = true;
-    this.#connect();
+    if (!this.shut) return this.#connect();
+    // Started while closed (left, and joined again): no check before the gate allows.
+    this.#refresh();
+    if (this.connectUrl) this.onListStale?.("closed"); // the page's list waits for the gate
+    else this.#timer("reconnect", this.gate.waitLeft(), () => this.#connect());
   }
 
   stop() {
@@ -329,11 +333,11 @@ export class Radio {
   #dropped(why) {
     const wasMember = this.#teardown();
     if (this.running && this.shut) {
-      // A join that failed while closed: no reason shown. By name it checks again in a minute
-      // (longer than the backoff's 30 s); by reference, once the page's list said it's open,
-      // it joins with the usual backoff.
+      // A join that failed while closed: no reason shown. By name the join was the check, so the
+      // next, a press's included, is a minute on (longer than the backoff's 30 s); by reference,
+      // once the page's list said it's open, it joins with the usual backoff.
       this.note = "";
-      const wait = this.connectUrl ? backoffMs(this.attempt++) : CLOSED_WAIT_MS;
+      const wait = this.connectUrl ? backoffMs(this.attempt++) : this.gate.closed(CLOSED_WAIT_MS);
       this.#timer("reconnect", wait, () => this.#connect());
       return this.#refresh();
     }

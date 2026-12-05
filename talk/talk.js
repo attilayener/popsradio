@@ -106,7 +106,7 @@ async function sendOwnTurn(turn) {
     } else await sendTurn(base, store.get("token"), store.get("channel"), turn);
   } catch (e) {
     if (e instanceof TranscriptsPaused) return radio?.pause(e.resumes); // the paused line says it, not an error
-    if (e instanceof AccountIsClosed) return accountClosed(closedWait(e.retryAfter), "a Transcript refused"); // the line, not an error
+    if (e instanceof AccountIsClosed) return lateClosed(e, "a Transcript refused"); // the line, not an error
     console.warn("talk: no Transcript:", e.message);
     addTranscript({ name: myName(), you: true, text: `(No Transcript: ${e.message})` });
     if (paired && [403, 404, 410].includes(e.status)) refreshList("transcribe"); // RFC 0004: the list is out of date
@@ -147,7 +147,7 @@ async function loadOlder() {
   } catch (e) {
     if (e instanceof AccountIsClosed) {
       loading = false;
-      return accountClosed(closedWait(e.retryAfter), "older Transcripts refused");
+      return lateClosed(e, "older Transcripts refused");
     }
     console.warn("talk: no older Transcripts:", e.message);
     if (paired && [403, 404, 410].includes(e.status)) refreshList("transcripts");
@@ -333,7 +333,7 @@ function showPairing() {
     },
     onClosed: (got) => {
       pairing = null;
-      accountClosed(closedWait(got.retryAfter), "pairing");
+      closedBy(got, "pairing");
     },
     onProblem: (why) => { $("pair-note").textContent = `Can't get a Pairing code: ${why}. Trying again…`; },
   });
@@ -422,7 +422,7 @@ async function toList() {
     got = await list();
   }
   if (got.state === "error") console.warn("talk: no Channel list:", got.why);
-  if (got.state === "closed") return accountClosed(closedWait(got.retryAfter), "the Channel list");
+  if (got.state === "closed") return closedBy(got, "the Channel list");
   return show(got) || (signedIn ? showEmpty(got.why) : params.get("channel") ? showSetup() : showPairing());
 }
 
@@ -468,7 +468,7 @@ async function lookForChannels() {
   looking = false;
   clearTimeout(emptyTimer);
   if ($("empty").hidden) return;
-  if (got.state === "closed") return accountClosed(closedWait(got.retryAfter), "the Channel list");
+  if (got.state === "closed") return closedBy(got, "the Channel list");
   const s = screenFor(got, signedIn);
   if (s && s.screen !== "empty") return show(got);
   if (s) $("empty-line").textContent = emptyLine(signedIn);
@@ -525,8 +525,7 @@ let closedTimer = 0;
 function gated(fn) {
   const wait = gate.waitLeft();
   if (!wait) return false;
-  clearTimeout(closedTimer);
-  closedTimer = setTimeout(fn, wait);
+  checkAgainIn(fn, wait);
   return true;
 }
 
@@ -543,6 +542,37 @@ function accountClosed(retryMs, why) {
   showClosed();
   gated(checkClosed);
 }
+
+/** A Channel list answered 423: the Account is closed for its Retry-After. */
+const closedBy = (got, why) => accountClosed(closedWait(got.retryAfter), why);
+
+/**
+ * A 423 from /transcribe or /transcripts (AccountIsClosed). On the Channel, CLOSED; off it
+ * (the answer came after leaving), the gate waits, but the screen shown stays.
+ */
+function lateClosed(e, why) {
+  if (radio) return accountClosed(closedWait(e.retryAfter), why);
+  gate.closed(closedWait(e.retryAfter));
+}
+
+/** The one check waiting, `ms` from now: the list again, or the closed screen's check. */
+function checkAgainIn(fn, ms) {
+  clearTimeout(closedTimer);
+  closedTimer = setTimeout(fn, ms);
+}
+
+/** A list came while closed: the Account is open again. */
+function reopened() {
+  console.info("talk: the Account is open again");
+  gate.opened();
+}
+
+// Coming back into use while CLOSED checks once, never sooner than the gate allows.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || !closedShown) return;
+  if (!radio) checkClosed();
+  else if (paired) refreshList("back in use");
+});
 
 /** CLOSED with no Radio: the Channel last joined, the line, and nothing else to do but wait. */
 function showClosed() {
@@ -564,16 +594,13 @@ async function checkClosed() {
   if (gated(checkClosed) || $("radio").hidden || radio) return;
   const got = await service.channels().catch((e) => ({ state: "error", why: e.message || String(e) }));
   if ($("radio").hidden || radio) return; // left meanwhile
-  if (got.state === "closed") return accountClosed(closedWait(got.retryAfter), "the Channel list");
+  if (got.state === "closed") return closedBy(got, "the Channel list");
   if (got.state === "busy" || got.state === "error") {
     // No answer while closed: still CLOSED as far as it knows, and a minute on, not sooner.
     if (got.state === "error") console.warn("talk: no Channel list while closed:", got.why);
-    clearTimeout(closedTimer);
-    closedTimer = setTimeout(checkClosed, got.state === "busy" ? got.retryAfter * 1000 : CLOSED_WAIT_MS);
-    return;
+    return checkAgainIn(checkClosed, got.state === "busy" ? got.retryAfter * 1000 : CLOSED_WAIT_MS);
   }
-  console.info("talk: the Account is open again");
-  gate.opened();
+  reopened();
   show(got);
 }
 
@@ -643,17 +670,12 @@ function refreshList(why) {
 /** Acts on a fetched list: stays, moves, relabels, or goes to the pairing screen. */
 function act(got, why) {
   if (!paired) return; // left meanwhile
-  if (got.state === "closed") return accountClosed(closedWait(got.retryAfter), `the Channel list (${why})`);
-  if (got.state === "error" && gate.isClosed) {
-    // No answer while closed: still CLOSED as far as it knows, and a minute on, not sooner.
-    clearTimeout(closedTimer);
-    closedTimer = setTimeout(() => refreshList(why), CLOSED_WAIT_MS);
-  }
-  const wasClosed = gate.isClosed && got.state !== "busy" && got.state !== "error";
-  if (wasClosed) {
-    console.info("talk: the Account is open again");
-    gate.opened();
-  }
+  if (got.state === "closed") return closedBy(got, `the Channel list (${why})`);
+  // No answer while closed: still CLOSED as far as it knows, and a minute on, not sooner. A
+  // closed Radio joined by reference doesn't try to join, so this is its next check.
+  if (got.state === "error" && gate.isClosed) return checkAgainIn(() => refreshList(why), CLOSED_WAIT_MS);
+  const wasClosed = gate.isClosed && got.state !== "busy";
+  if (wasClosed) reopened();
   if (got.state === "pairing" || got.state === "removed") {
     console.info(`talk: ${got.state === "removed" ? "removed: a new key" : "no Channels"}, so ${signedIn && got.empty ? "asking for Channels" : "the pairing screen"}`);
     return show(got);

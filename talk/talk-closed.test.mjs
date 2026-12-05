@@ -112,7 +112,7 @@ test("still closed, it keeps CLOSED and tries again every 60 s, then a join that
   r.stop();
 });
 
-test("a press while closed shows CLOSED, sends nothing, and checks at most once a minute", (t) => {
+test("a press while closed shows CLOSED and sends nothing; by name, a join is the check, so none comes sooner than a minute after the last", (t) => {
   const { r } = byName(t);
   last().shut(1000, "closed");
   r.press();
@@ -122,26 +122,54 @@ test("a press while closed shows CLOSED, sends nothing, and checks at most once 
   t.mock.timers.tick(60_000);
   last().shut(1006); // the check at 60 s: still closed
   assert.equal(FakeWS.made.length, 2);
+  t.mock.timers.tick(1000);
   r.press();
   r.release();
-  assert.equal(FakeWS.made.length, 3, "someone just told it's open can try at once");
-  last().shut(1006);
-  r.press();
-  r.release();
-  assert.equal(FakeWS.made.length, 3, "but at most once a minute");
+  assert.equal(FakeWS.made.length, 2, "a press a second after that check doesn't make another");
+  t.mock.timers.tick(59_000);
+  assert.equal(FakeWS.made.length, 3, "the next check, a minute after the last");
   r.stop();
 });
 
-test("a press while closed that reaches the Channel joins it", (t) => {
-  const { r } = byName(t);
-  last().shut(1000, "closed");
-  t.mock.timers.tick(60_000);
-  last().shut(1006);
+test("joined by reference, a press while closed asks for the list once the wait is up, at most once a minute", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const stale = [];
+  const gate = new AccountClosed();
+  gate.closed(60_000);
+  const r = new Radio({ base: "http://x", token: "t", channel: "kitchen", name: "Nana's laptop", WebSocketImpl: FakeWS, gate, connectUrl: async () => "ws://x/ref/abc/ws", onListStale: (why) => stale.push(why) });
+  r.start();
+  stale.length = 0;
   r.press();
-  last().join();
   r.release();
-  assert.equal(r.view().state, STATES.READY);
+  assert.deepEqual(stale, [], "never before Retry-After");
+  t.mock.timers.tick(60_000); // the page's list didn't answer: still closed as far as it knows
+  r.press();
+  r.release();
+  r.press();
+  r.release();
+  assert.deepEqual(stale, ["press"], "once, and not again within the minute");
   r.stop();
+});
+
+test("a Radio started while closed (left and joined again) waits for the gate too", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  FakeWS.made = [];
+  const gate = new AccountClosed();
+  gate.closed(60_000);
+  t.mock.timers.tick(20_000);
+  const r = new Radio({ base: "http://x", token: "t", channel: "kitchen", name: "Me", WebSocketImpl: FakeWS, gate });
+  r.start();
+  assert.equal(r.view().state, STATES.CLOSED);
+  assert.equal(FakeWS.made.length, 0, "no join before Retry-After");
+  t.mock.timers.tick(40_000);
+  assert.equal(FakeWS.made.length, 1, "then it joins");
+  r.stop();
+  const stale = [];
+  const byRef = new Radio({ base: "http://x", token: "t", channel: "kitchen", name: "Nana's laptop", WebSocketImpl: FakeWS, gate: Object.assign(new AccountClosed(), { isClosed: true, notBefore: Date.now() + 5000 }), connectUrl: async () => "ws://x/ref/abc/ws", onListStale: (why) => stale.push(why) });
+  byRef.start();
+  assert.equal(FakeWS.made.length, 1, "by reference, no join: the list is asked for, through the page's gate");
+  assert.deepEqual(stale, ["closed"]);
+  byRef.stop();
 });
 
 test("the network coming back while closed doesn't join before the wait", (t) => {
