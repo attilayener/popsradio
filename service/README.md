@@ -16,7 +16,7 @@ The shared test token isn't in the repo. Ask Chris for it.
 | `src/params.ts` | The rules for a Channel's name and a Member's name, `/transcribe`'s `channel`, `who` and `spurt`, `/transcripts`' `channel` and `before`, and `ref` in place of `channel` (RFC 0004) |
 | `src/account.ts` | The Account's register of Channels: each one's reference, Channel name, order and archived flag, and the Durable Object that holds it. See [The Account's Channels](#the-accounts-channels-203) |
 | `src/channel-list.ts` | A paired Radio's Channel list, `GET /radio/channels`, from its own Account, and telling a Radio its list changed with `{"t":"channels"}`, within the Account. See [A paired Radio's Channel list](#a-paired-radios-channel-list-and-joining-by-reference-207) |
-| `src/by-reference.ts` | Joining by reference, `/ref/<ref>/ws` (RFC 0004), looked up in the Radio's own Account |
+| `src/by-reference.ts` | Joining by reference, `/ref/<ref>/ws` (RFC 0004), looked up in the Radio's own Account, with `replay=1` to hear the kept Turn from its start (#314) |
 | `src/admin.ts` | The admin API for an Account: its Channels (list, create, rename, reorder, archive and delete), its record of changes, its Persons' roles, adding Persons and Invites (#338), its Radios, each route with its role rule, and the Accounts a Person is in. Deployed only behind Cloudflare Access, under `/portal/api` |
 | `src/outbox.ts` | The outbox seam (#338): send an email. TEMPORARY(#329): sends nothing until email sending is set up. See [Bringing people in](#bringing-people-in-338) |
 | `src/beta.ts` | The beta (#331): applying from the site's beta page, and the Steward routes of the Portal's Beta area. See [The beta](#the-beta-331-spec-327) |
@@ -45,7 +45,7 @@ The shared test token isn't in the repo. Ask Chris for it.
 | `test/turn-level.mjs` | `src/turn-level.ts` for the laptop tools and tests |
 | `test/no-speech.test.mjs` | POSTs every Turn in `test/fixtures/turns/` to `/transcribe`, with the model's saved answers standing in for Workers AI: noise gives no Transcript, speech does (#164) |
 | `test/turn-fixtures.mjs` | Makes the synthetic noise Turns, and with `--tts` the spoken ones (needs ffmpeg) |
-| `test/*.test.mjs` | Unit tests for the test Radio and the laptop tools, and `private.test.mjs` and `transcripts.test.mjs`, which run the Channel's Durable Object against a fake of its state (`fake-channel.mjs`) to check the mode and the kept Transcripts survive a fresh instance; and `access.test.mjs` and `admin.test.mjs`, for the Access check and which Admin a change through the Portal is recorded as; `which-account.test.mjs`, `roles.test.mjs` and `pairing-accounts.test.mjs`, for Accounts, roles and pairing a Radio in an Account; and `channel-list`, `list-changed`, `channels-message`, `join-by-reference` and `transcripts-by-reference`, for #207, which pair Radios for real and run real Channel objects (`paired-world.mjs`) (`npm run test:unit`) |
+| `test/*.test.mjs` | Unit tests for the test Radio and the laptop tools, and `private.test.mjs` and `transcripts.test.mjs`, which run the Channel's Durable Object against a fake of its state (`fake-channel.mjs`) to check the mode and the kept Transcripts survive a fresh instance; and `access.test.mjs` and `admin.test.mjs`, for the Access check and which Admin a change through the Portal is recorded as; `which-account.test.mjs`, `roles.test.mjs` and `pairing-accounts.test.mjs`, for Accounts, roles and pairing a Radio in an Account; `replay.test.mjs`, for hearing a Turn from its start (#314); and `channel-list`, `list-changed`, `channels-message`, `join-by-reference` and `transcripts-by-reference`, for #207, which pair Radios for real and run real Channel objects (`paired-world.mjs`) (`npm run test:unit`) |
 
 
 ## Setup (task 5, done 29 November 2026)
@@ -407,6 +407,10 @@ As [RFC 0004](../docs/rfcs/0004-channel-list-and-join-by-reference.md) sets out.
 **The name URL** stays as it was for unpaired Radios and talk.html, and the Worker logs `joined by name: name="Pop" channel=family` for each join by name, so we can see who still uses it (RFC 0004, "Until when").
 
 **The token beside a signature.** The identity seam takes the first credential that checks out, so a good signature is enough and the test token beside it isn't checked. `TEMPORARY(hack day):` as on every route since #330. A refused signature is answered as such, even with the right token beside it.
+
+### Hearing a Turn from its start (#314, RFC 0005)
+
+As the protocol's "Hearing a Turn from Its Start" sets out, so a Radio woken by a push misses nothing. The Channel's object keeps one Turn per Channel, in memory only (a restart or hibernation loses it): from `granted`, a copy of each Frame it forwards, at most 3,000 (`KEPT_FRAMES`), until 10 s after the Turn's `end` (`KEEP_AFTER_END_MS`). A new `granted` drops the last Turn's at once. A join by reference with `replay=1` (inside the signed query) gets `joined`, `transcripts`, any `paused`, then `{"t":"replay","who","name","spurt","frames"}` and the kept Frames, all sent with no `await` between them, so no live Frame lands in between and none is doubled or skipped. An ended Turn's `replay` carries `ended` (its `end` reason) and no `end` follows; with nothing kept it is `{"t":"replay","frames":0}`. `replay` with any value other than `1` is 400 before the upgrade; the join by name ignores it. The Floor doesn't change: the late Member is a listener. `test/replay.test.mjs` tests it, and the smoke checks join 1 s into a real 3 s Turn.
 
 ## Pairing a Radio (#206)
 
