@@ -392,7 +392,7 @@ async function peekCode(c: Ctx, [, encoded]: RegExpExecArray): Promise<Response>
 
 /**
  * Removes a Radio (#206), then closes its connections on every Channel in use (#280, RFC
- * 0003 "Removal"): it reconnects, meets 410 `removed`, and goes back to its pairing screen.
+ * 0003 "Removal"): it reconnects, meets 410 `Removed`, and goes back to its pairing screen.
  */
 async function removeRadio(c: Ctx, [, ref]: RegExpExecArray): Promise<Response> {
   const gone = await c.reg.removeRadio(ref, c.by);

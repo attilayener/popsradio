@@ -40,13 +40,13 @@ test("a changed byte anywhere is a bad signature", async () => {
     VECTOR_URL.replace(`ts=${VECTOR.ts}`, `ts=${VECTOR.ts + 1}`),
     VECTOR_URL.replace("&sig=", "&token=x&sig="),
   ];
-  for (const url of swaps) assert.deepEqual(await checkSigned(new Request(url), null, VECTOR.ts), { status: 401, error: "bad signature" }, url);
+  for (const url of swaps) assert.deepEqual(await checkSigned(new Request(url), null, VECTOR.ts), { status: 401, error: "Bad signature" }, url);
   const post = await checkSigned(new Request(VECTOR_URL, { method: "POST" }), new TextEncoder().encode("{}"), VECTOR.ts);
-  assert.deepEqual(post, { status: 401, error: "bad signature" }, "a method and body it didn't sign");
+  assert.deepEqual(post, { status: 401, error: "Bad signature" }, "a method and body it didn't sign");
 });
 
-test("a ts more than 5 minutes off is 401 clock, either way", async () => {
-  for (const off of [-6, 6]) assert.deepEqual(await checkSigned(new Request(VECTOR_URL), null, VECTOR.ts + off * 60_000), { status: 401, error: "clock" });
+test("a ts more than 5 minutes off is 401 Clock, either way", async () => {
+  for (const off of [-6, 6]) assert.deepEqual(await checkSigned(new Request(VECTOR_URL), null, VECTOR.ts + off * 60_000), { status: 401, error: "Clock" });
   assert.equal((await checkSigned(new Request(VECTOR_URL), null, VECTOR.ts + 4 * 60_000)).key, VECTOR.key);
 });
 
