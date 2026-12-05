@@ -301,7 +301,9 @@ function roleBadge(role) {
 
 function personItem(p) {
   const mine = p.who === who;
-  const head = el("div", { className: "head" }, el("span", { className: "email", textContent: mine ? `${p.who} (you)` : p.who }));
+  // "(you)" sits beside the email, so a long email's ellipsis (#420) doesn't hide it.
+  const head = el("div", { className: "head" }, el("span", { className: "email", textContent: p.who, title: p.who }),
+    ...(mine ? [el("span", { className: "you", textContent: "(you)" })] : []));
   if (myRole() === "owner") {
     const select = el("select", { disabled: busy }, ...["owner", "admin", "none"].map((r) => el("option", { value: r, textContent: roleText(r), selected: r === p.role })));
     select.setAttribute("aria-label", `Role for ${p.who}`);
@@ -352,7 +354,7 @@ function personChannelsEditor(p) {
 }
 
 function inviteItem(i) {
-  const head = el("div", { className: "head" }, el("span", { className: "email", textContent: i.email }));
+  const head = el("div", { className: "head" }, el("span", { className: "email", textContent: i.email, title: i.email }));
   head.append(roleBadge(i.role));
   const mayRevoke = rolesToGive(myRole()).includes(i.role);
   const revoke = button("Revoke…", () => confirm(revokeWarning(i.email), "Revoke", () => actPeople(() => api.revoke(i.id), `Revoked the Invite for ${i.email}.`)), "btn small danger");
