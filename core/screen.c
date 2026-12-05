@@ -53,7 +53,7 @@ void pr_detail_line(pr_detail kind, const pr_detail_facts *f, char *out, size_t 
         snprintf(out, cap, "%s", PR_CLOSED_LINE);
         break;
     case PR_DETAIL_CHANNEL:
-        snprintf(out, cap, "#%s \xE2\x80\xA2 %s", f->channel, f->name);
+        if (f->channel[0]) snprintf(out, cap, "#%s \xE2\x80\xA2 %s", f->channel, f->name);
         break;
     case PR_DETAIL_TALKER:
         snprintf(out, cap, "%s", f->talker);

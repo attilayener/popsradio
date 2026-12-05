@@ -69,6 +69,14 @@ void board_set_wifi(bool up) {
     ui_set_wifi(up);
 }
 
+void board_show_pairing(const char *code, const char *qr) {
+    ui_show_pairing(code, qr);
+}
+
+void board_set_channel(const pr_channel_list *list, int on) {
+    ui_set_channel(list->list[on].name, list->radio);
+}
+
 /* ---- the speaker's codec and the microphone's ES7210, as the BSP sets them up. Both halves share
  * one I2S port, so they must open with the same format. Mono here is the left slot of a two-slot
  * I2S frame: the codec layer picks channel 0 on its own. */

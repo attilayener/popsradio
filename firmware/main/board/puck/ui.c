@@ -66,6 +66,21 @@ static SemaphoreHandle_t s_lock;
 static session_view s_view = {.state = PR_NO_LINK};
 static bool s_wifi_up, s_changed = true;
 
+/* The Channel and this Radio's name, for READY. They come from the Channel list; a build that
+ * joins by name (the development fallback) starts with the ones it was given. */
+#ifndef CONFIG_PR_CHANNEL
+#define CONFIG_PR_CHANNEL ""
+#define CONFIG_PR_NAME ""
+#endif
+static char s_channel[72] = CONFIG_PR_CHANNEL, s_radio[136] = CONFIG_PR_NAME;
+
+/* The pairing screen, while s_pairing. An empty code: the puck is still asking for one. */
+#define PAIR_COLOUR 0x1F3550
+#define QR_SIZE 176
+static bool s_pairing;
+static char s_pair_code[8], s_pair_qr[256];
+static lv_obj_t *s_pair, *s_pair_code_label, *s_pair_qr_code;
+
 static lv_obj_t *s_word, *s_detail, *s_version, *s_private, *s_spinner, *s_vu, *s_bar[VU_BARS], *s_ctl_button[4];
 static void (*s_on_touch)(bool down);
 
@@ -146,8 +161,28 @@ static void render(lv_timer_t *timer) {
     bool changed = s_changed, wifi_up = s_wifi_up;
     const session_view view = s_view;
     s_changed = false;
+    const bool pairing = s_pairing;
+    char channel[sizeof s_channel], radio[sizeof s_radio], code[sizeof s_pair_code], qr[sizeof s_pair_qr];
+    strlcpy(channel, s_channel, sizeof channel);
+    strlcpy(radio, s_radio, sizeof radio);
+    strlcpy(code, s_pair_code, sizeof code);
+    strlcpy(qr, s_pair_qr, sizeof qr);
     xSemaphoreGive(s_lock);
-    light(view.held || view.state > PR_READY);
+    /* The pairing screen stays lit: someone is reading the code off it. */
+    light(view.held || view.state > PR_READY || pairing);
+
+    if (pairing) {
+        if (!changed) return;
+        s_shown = -1; /* so the screen under it is drawn afresh when pairing ends */
+        lv_obj_set_hidden(s_pair, false);
+        lv_obj_set_hidden(s_spinner, true);
+        lv_label_set_text(s_pair_code_label, code[0] ? code : "...");
+        lv_obj_set_hidden(s_pair_qr_code, !code[0]);
+        if (code[0]) lv_qrcode_update(s_pair_qr_code, qr, (uint32_t)strlen(qr));
+        ESP_LOGI(TAG, "screen: pairing %s", code[0] ? code : "(waiting for a code)");
+        return;
+    }
+    lv_obj_set_hidden(s_pair, true);
 
     /* Off the Channel, as core/screen.h has it for every Radio: grey CONNECTING; amber NOT
      * CONNECTED only while a press made off the Channel is held; a drop from being on keeps the
@@ -170,7 +205,7 @@ static void render(lv_timer_t *timer) {
     if (!changed && !grace_over) return;
 
     char detail[80];
-    const pr_detail_facts facts = {wifi_up, view.detail, view.talker, CONFIG_PR_CHANNEL, CONFIG_PR_NAME};
+    const pr_detail_facts facts = {wifi_up, view.detail, view.talker, channel, radio};
     pr_detail_line(SCREENS[screen].detail, &facts, detail, sizeof detail);
 
     /* Every label takes the screen's text colour; the rest carry their own. */
@@ -211,6 +246,23 @@ static void render(lv_timer_t *timer) {
 void ui_show(const session_view *view) {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_view = *view;
+    s_changed = true;
+    xSemaphoreGive(s_lock);
+}
+
+void ui_show_pairing(const char *code, const char *qr) {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_pairing = code != NULL;
+    strlcpy(s_pair_code, code ? code : "", sizeof s_pair_code);
+    strlcpy(s_pair_qr, qr ? qr : "", sizeof s_pair_qr);
+    s_changed = true;
+    xSemaphoreGive(s_lock);
+}
+
+void ui_set_channel(const char *channel, const char *radio) {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    strlcpy(s_channel, channel, sizeof s_channel);
+    strlcpy(s_radio, radio, sizeof s_radio);
     s_changed = true;
     xSemaphoreGive(s_lock);
 }
@@ -318,6 +370,43 @@ static void spinner_create(lv_obj_t *screen) {
     lv_obj_set_style_arc_rounded(s_spinner, true, LV_PART_INDICATOR);
 }
 
+/* ---- the pairing screen: the whole glass, over the talk button and both control rows, since a
+ * Radio that isn't on a Channel has nothing to talk to. It takes the touches that land on it. Top
+ * to bottom: what to do, the QR code, and the code to type. */
+static void pair_create(lv_obj_t *screen) {
+    s_pair = lv_obj_create(screen);
+    lv_obj_remove_style_all(s_pair);
+    lv_obj_set_floating(s_pair, true);
+    lv_obj_set_size(s_pair, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(s_pair, lv_color_hex(PAIR_COLOUR), 0);
+    lv_obj_set_style_bg_opa(s_pair, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(s_pair, lv_color_white(), 0);
+    lv_obj_set_flex_flow(s_pair, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_pair, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(s_pair, 14, 0);
+    lv_obj_set_scrollable(s_pair, false);
+    lv_obj_set_hidden(s_pair, true);
+
+    lv_obj_t *ask = lv_label_create(s_pair);
+    lv_obj_set_width(ask, 280);
+    lv_obj_set_style_text_font(ask, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_align(ask, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(ask, LV_LABEL_LONG_MODE_WRAP);
+    lv_label_set_text_static(ask, "Ask an Admin\nto add this Radio");
+
+    /* Dark on white with its quiet zone, as a phone's camera expects, whatever the glass colour. */
+    s_pair_qr_code = lv_qrcode_create(s_pair);
+    lv_qrcode_set_size(s_pair_qr_code, QR_SIZE);
+    lv_qrcode_set_dark_color(s_pair_qr_code, lv_color_black());
+    lv_qrcode_set_light_color(s_pair_qr_code, lv_color_white());
+    lv_qrcode_set_quiet_zone(s_pair_qr_code, true);
+    lv_obj_set_clickable(s_pair_qr_code, false);
+
+    s_pair_code_label = lv_label_create(s_pair);
+    lv_obj_set_style_text_font(s_pair_code_label, &lv_font_montserrat_48, 0);
+    lv_obj_set_style_text_letter_space(s_pair_code_label, 4, 0);
+}
+
 static void vu_create(lv_obj_t *screen) {
     s_vu = lv_obj_create(screen);
     lv_obj_remove_style_all(s_vu);
@@ -418,6 +507,7 @@ void ui_start(void (*on_touch)(bool down)) {
 
     ctl_row(screen, CTL_VOLUME, true);
     ctl_row(screen, CTL_MIC, false);
+    pair_create(screen);
     spinner_create(screen);
     s_curtain = lv_obj_create(screen);
     lv_obj_remove_style_all(s_curtain);

@@ -9,7 +9,7 @@
 #include "lcd.h"
 #include "ui.h"
 
-enum { W = LCD_H_RES, H = LCD_V_RES, GAP = 24, COLS = 4, ROWS = 3 };
+enum { W = LCD_H_RES, H = LCD_V_RES, GAP = 24, COLS = 6, ROWS = 3 };
 enum { SHEET_W = COLS * (W + GAP) + GAP, SHEET_H = ROWS * (H + GAP) + GAP };
 #define SHEET_GREY 0x60 /* between the black and the white, so each screen's edge shows */
 
@@ -123,6 +123,18 @@ int main(int argc, char **argv) {
     ui_set_channels(THREE, 3, 1);
     right += shot(PR_LISTENING, false, "Chris", "", 100);
     if (right != 15) return 1;
+
+    /* Pairing (RFC 0003): asking for a code, then the code and its QR code; then added, on the
+     * first Channel of its list. */
+    ui_set_modes(TALK, 1, 0);
+    ui_show_pairing("", "");
+    right += shot(PR_NO_LINK, false, "", "not on a Channel", 100);
+    ui_show_pairing("K7P 2XM", "https://popsradio.chrisbarlow.nz/portal/add?code=K7P2XM");
+    right += shot(PR_NO_LINK, false, "", "not on a Channel", 100);
+    ui_show_pairing(NULL, NULL);
+    ui_set_channels(THREE, 3, 0);
+    right += shot(PR_READY, false, "", "", 100);
+    if (right != 18) return 1;
 
     /* The backlight: dim after 30 s left alone, never dark; a held button or a Turn keeps it lit,
      * and a Turn coming in lights it again. */

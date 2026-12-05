@@ -126,6 +126,8 @@ static void test_detail_lines(void) {
     assert(strcmp(line(PR_DETAIL_LINK, &f), "Wi-Fi...") == 0);
     f.talker = "";
     assert(strcmp(line(PR_DETAIL_TALKER_IS_TALKING, &f), "") == 0); /* nobody named: no line */
+    f.channel = "";
+    assert(strcmp(line(PR_DETAIL_CHANNEL, &f), "") == 0); /* not on a Channel yet, as while pairing: no line */
 }
 
 static void test_detail_line_is_cut_to_fit(void) {

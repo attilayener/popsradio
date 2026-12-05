@@ -46,6 +46,7 @@ static const struct {
 #define LIST_ROW_HEIGHT 40
 #define LIST_ROWS 3 /* the current Channel, with the one before and the one after */
 #define INSET 8
+#define QR_SIZE 176 /* with its quiet zone, as on the puck: easy for a phone across a table */
 
 /* What to show next. Other tasks only write here, under s_lock, and the LVGL task picks it up on
  * a timer, as on the puck: a full-screen redraw takes tens of milliseconds, and the session task
@@ -55,10 +56,13 @@ static session_view s_view = {.state = PR_NO_LINK};
 static bool s_wifi_up, s_changed = true;
 static char s_modes[UI_MAX_MODES][UI_NAME_LEN], s_channels[UI_MAX_CHANNELS][UI_NAME_LEN];
 static int s_mode_count, s_mode, s_channel_count, s_channel;
+static bool s_pairing;                     /* the pairing screen is up */
+static char s_pair_code[8], s_pair_qr[256]; /* an empty code: still asking for one */
 
 static lv_obj_t *s_mode_row, *s_mode_label[UI_MAX_MODES];
 static lv_obj_t *s_band, *s_word, *s_detail, *s_private, *s_version;
 static lv_obj_t *s_list_row[LIST_ROWS];
+static lv_obj_t *s_pair, *s_pair_code_label, *s_pair_qr_code;
 
 static void light(bool busy) {
     static int shown = -1;
@@ -108,8 +112,23 @@ static void render(lv_timer_t *timer) {
         draw_modes();
         draw_channels();
     }
+    const bool pairing = s_pairing;
+    char code[sizeof s_pair_code], qr[sizeof s_pair_qr];
+    strlcpy(code, s_pair_code, sizeof code);
+    strlcpy(qr, s_pair_qr, sizeof qr);
     xSemaphoreGive(s_lock);
-    light(view.held || view.state > PR_READY);
+    /* The pairing screen stays lit: someone is reading the code off it. */
+    light(view.held || view.state > PR_READY || pairing);
+
+    if (changed) {
+        lv_obj_set_hidden(s_pair, !pairing);
+        if (pairing) {
+            lv_label_set_text(s_pair_code_label, code[0] ? code : "...");
+            lv_obj_set_hidden(s_pair_qr_code, !code[0]);
+            if (code[0]) lv_qrcode_update(s_pair_qr_code, qr, (uint32_t)strlen(qr));
+            ESP_LOGI(TAG, "screen: pairing %s", code[0] ? code : "(waiting for a code)");
+        }
+    }
 
     /* Off the Channel, as core/screen.h has it for every Radio: CONNECTING; NOT CONNECTED only
      * while a press made off the Channel is held; a drop from being on keeps the screen for a
@@ -188,6 +207,54 @@ void ui_set_channels(const char *const *names, int count, int current) {
     s_channel = current;
     s_changed = true;
     xSemaphoreGive(s_lock);
+}
+
+void ui_show_pairing(const char *code, const char *qr) {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_pairing = code != NULL;
+    strlcpy(s_pair_code, code ? code : "", sizeof s_pair_code);
+    strlcpy(s_pair_qr, qr ? qr : "", sizeof s_pair_qr);
+    s_changed = true;
+    xSemaphoreGive(s_lock);
+}
+
+/* The pairing screen: the whole panel, over the rest. The QR code on the left, the words and the
+ * code on the right, white on black like every other screen. */
+static void pairing_start(lv_obj_t *screen) {
+    s_pair = lv_obj_create(screen);
+    lv_obj_remove_style_all(s_pair);
+    lv_obj_set_floating(s_pair, true);
+    lv_obj_set_size(s_pair, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(s_pair, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_pair, LV_OPA_COVER, 0);
+    lv_obj_set_flex_flow(s_pair, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_pair, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_scrollable(s_pair, false);
+    lv_obj_set_hidden(s_pair, true);
+
+    s_pair_qr_code = lv_qrcode_create(s_pair);
+    lv_qrcode_set_size(s_pair_qr_code, QR_SIZE);
+    lv_qrcode_set_dark_color(s_pair_qr_code, lv_color_black());
+    lv_qrcode_set_light_color(s_pair_qr_code, lv_color_white());
+    lv_qrcode_set_quiet_zone(s_pair_qr_code, true);
+
+    lv_obj_t *words = lv_obj_create(s_pair);
+    lv_obj_remove_style_all(words);
+    lv_obj_set_size(words, LCD_H_RES - QR_SIZE - 3 * INSET, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(words, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(words, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_row(words, 12, 0);
+    lv_obj_t *ask = lv_label_create(words);
+    lv_obj_set_width(ask, LV_PCT(100));
+    lv_obj_set_style_text_font(ask, &lv_font_montserrat_20, 0);
+    lv_label_set_long_mode(ask, LV_LABEL_LONG_MODE_WRAP);
+    lv_label_set_text_static(ask, "Ask an Admin to add this Radio");
+    /* "K7P 2XM" breaks at its space, a group of three to a line. */
+    s_pair_code_label = lv_label_create(words);
+    lv_obj_set_width(s_pair_code_label, LV_PCT(100));
+    lv_obj_set_style_text_font(s_pair_code_label, &lv_font_montserrat_40, 0);
+    lv_obj_set_style_text_letter_space(s_pair_code_label, 2, 0);
+    lv_label_set_long_mode(s_pair_code_label, LV_LABEL_LONG_MODE_WRAP);
 }
 
 /* A label in a box, the size of a row, that pick() can turn black on white. */
@@ -274,6 +341,8 @@ void ui_start(void) {
         lv_obj_set_style_pad_left(s_list_row[row], 12, 0);
         lv_obj_set_style_pad_top(s_list_row[row], (LIST_ROW_HEIGHT - lv_font_get_line_height(&lv_font_montserrat_28)) / 2, 0);
     }
+
+    pairing_start(screen);
 
     render(NULL);
     lv_timer_create(render, 20, NULL);
