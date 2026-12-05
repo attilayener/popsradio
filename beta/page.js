@@ -113,6 +113,7 @@ function offerWithdraw(token) {
     if (said.done) {
       $("withdraw-title").textContent = "Withdrawn.";
       $("withdraw-yes").hidden = true;
+      $("withdraw-lead").hidden = true;
       $("withdraw-no").textContent = "Back to Pop's Radio";
     } else {
       $("withdraw-yes").disabled = false;
