@@ -638,8 +638,11 @@ export class Account extends DurableObject<Env> {
     return true;
   }
 
-  /** The Account's name, or null until it has one: the first Account has none; a new one is named as it starts (#336). */
-  name(): string | null {
+  /**
+   * The Account's name, or null until it has one: the first Account has none; a new one is named as it starts (#336).
+   * Not `name()`: a Durable Object stub has its own `name` property, which hides a method of that name over RPC.
+   */
+  accountName(): string | null {
     return this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'name'").toArray()[0]?.value ?? null;
   }
 
@@ -874,7 +877,7 @@ export class Account extends DurableObject<Env> {
   startDeletion(typed: unknown, id: string, by: string, now: number): { changed: boolean; deletion: Deletion; objects: string[] } | { wrong: string } {
     const was = this.deletion();
     if (was !== null) return { changed: false, deletion: was, objects: this.channelObjects() };
-    const want = this.name() ?? id;
+    const want = this.accountName() ?? id;
     if (typeof typed !== "string" || typed.trim() !== want) return { wrong: want };
     const deletion: Deletion = { started: now, by: by.toLowerCase() };
     this.sql.exec("INSERT INTO settings (key, value) VALUES ('deleting', ?)", JSON.stringify(deletion));
