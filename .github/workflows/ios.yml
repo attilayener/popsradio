@@ -4,7 +4,8 @@
 # Nothing is signed for a device and no secret is used.
 name: iOS
 
-# PopsRadioKit's tests read the spec's examples and core's Frame vectors (#298), and the
+# PopsRadioKit's tests read the spec's examples and core's Frame vectors (#298), core's sound
+# values and client-behaviour.md's screen colours (#302), and the
 # macOS job joins a local Channel service (#299), so a change to any of them runs them too.
 on:
   pull_request:
@@ -13,6 +14,8 @@ on:
       - ".github/workflows/ios.yml"
       - "docs/protocol.md"
       - "core/test_core.c"
+      - "core/sounds.h"
+      - "docs/client-behaviour.md"
       - "service/src/**"
       - "service/test/radio.mjs"
       - "service/test/tone-talker.mjs"
@@ -25,6 +28,8 @@ on:
       - ".github/workflows/ios.yml"
       - "docs/protocol.md"
       - "core/test_core.c"
+      - "core/sounds.h"
+      - "docs/client-behaviour.md"
       - "service/src/**"
       - "service/test/radio.mjs"
       - "service/test/tone-talker.mjs"
@@ -114,7 +119,10 @@ jobs:
         working-directory: ios/PopsRadioKit
         shell: bash # -eo pipefail, so a failing swift test fails the step through tee
         run: |
-          swift test 2>&1 | tee ../swift-test-macos.log
+          # The five Radio sounds as Playback mixes them out, written by RadioSoundTests (#302).
+          mkdir -p ../build
+          POPSRADIO_SOUNDS_WAV="$PWD/../build/sounds-as-played.wav" swift test 2>&1 | tee ../swift-test-macos.log
+          grep "SOUNDS-WAV" ../swift-test-macos.log
           grep -E "LiveChannelTests.*(passed|failed|skipped)" ../swift-test-macos.log
           if grep -q "LiveChannelTests.*skipped" ../swift-test-macos.log; then echo "The join checks were skipped"; exit 1; fi
           grep -E "LIVE-PAIRING|LivePairingTests.*(passed|failed|skipped)" ../swift-test-macos.log
@@ -205,9 +213,16 @@ jobs:
           cat build/app.log
           if [ "$status" != 0 ]; then echo "The tone talker's Turn failed ($status)"; exit 1; fi
           # Every Frame accounted for: played, or skipped by the catch-up after a stall on the
-          # runner (as the R1 does), and none lost as a gap, with no underruns.
+          # runner (as the R1 does), and none lost as a gap.
+          #
+          # At most one underrun (#302). An underrun is a buffer the audio thread gave silence for
+          # because the main queue held Playback's lock. The main queue holds it for microseconds
+          # (a Frame pushed, `end`), and the audio thread tries 1,000 times without waiting, so a
+          # miss means the main thread was taken off the CPU while holding it: on this runner,
+          # with the simulator, wrangler, node and ffmpeg on three cores. Waiting on the audio
+          # thread would be worse. One in a Turn is 20 ms of silence; more is a real fault.
           line=$(grep -m1 '^PopsRadio: Turn played:' build/app.log || true)
-          echo "$line" | grep -E '^PopsRadio: Turn played: [0-9]+ Frames, 0 gaps, [0-9]+ stalls, [0-9]+ skipped, 0 underruns$'
+          echo "$line" | grep -E '^PopsRadio: Turn played: [0-9]+ Frames, 0 gaps, [0-9]+ stalls, [0-9]+ skipped, [01] underruns$'
           played=$(echo "$line" | sed -E 's/.*played: ([0-9]+) Frames.*/\1/')
           skipped=$(echo "$line" | sed -E 's/.* ([0-9]+) skipped.*/\1/')
           if [ $((played + skipped)) != 150 ]; then echo "$played played + $skipped skipped isn't the 150 sent"; exit 1; fi
@@ -233,7 +248,8 @@ jobs:
           grep "PopsRadio: Turn play" build/app.log
           if [ "$status" != 0 ]; then echo "The Opus talker's Turn failed ($status)"; exit 1; fi
           line=$(grep '^PopsRadio: Turn played: .*, codec 1, ' build/app.log | tail -1)
-          echo "$line" | grep -E '^PopsRadio: Turn played: [0-9]+ Frames, 0 gaps, [0-9]+ stalls, [0-9]+ skipped, 0 underruns, codec 1, 2 concealed$'
+          # At most one underrun, for the reason in the step before.
+          echo "$line" | grep -E '^PopsRadio: Turn played: [0-9]+ Frames, 0 gaps, [0-9]+ stalls, [0-9]+ skipped, [01] underruns, codec 1, 2 concealed$'
           played=$(echo "$line" | sed -E 's/.*played: ([0-9]+) Frames.*/\1/')
           skipped=$(echo "$line" | sed -E 's/.* ([0-9]+) skipped.*/\1/')
           # ffmpeg's encoder may give a packet more than 150 at the end; each one is a seq.
@@ -369,6 +385,83 @@ jobs:
           grep -q '"t":"private","on":false,"who":[0-9]*,"name":"Pop"' build/second-member.log || { echo "The app's tap didn't reach Nana"; exit 1; }
           grep -q "^PopsRadio: Pop turned transcripts back on$" build/app-private.log || { echo "The app didn't show its own flip"; exit 1; }
 
+      # Every screen state (#302), each with RadioState's colour and word: the debug build's
+      # POPSRADIO_TEST_STATE shows one in place of the real one, on the Channel with Nana on.
+      # Then LISTENING again at the largest text size: the names follow Dynamic Type, and the
+      # state word stays big.
+      - name: Screenshot every screen state
+        shell: bash
+        run: |
+          mkdir -p build/states
+          shot() { # the state, the file
+            xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+            SIMCTL_CHILD_POPSRADIO_TEST_STATE=$1 \
+            SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+            SIMCTL_CHILD_POPSRADIO_TOKEN=$POPSRADIO_LIVE_TOKEN \
+            SIMCTL_CHILD_POPSRADIO_CHANNEL=$POPSRADIO_LIVE_CHANNEL \
+            SIMCTL_CHILD_POPSRADIO_NAME=Pop \
+              xcrun simctl launch --stderr="$PWD/build/states/$2.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+            for i in $(seq 1 30); do grep -q "^PopsRadio: Private: off on joining$" "build/states/$2.log" && break; sleep 0.5; done
+            sleep 1
+            xcrun simctl io "$SIM_UDID" screenshot "build/states/$2.png"
+            echo "$2: $(grep '^PopsRadio: Screen: ' "build/states/$2.log" | tail -1)"
+          }
+          for s in connecting ready asking talking wait not-connected; do shot "$s" "$s"; done
+          shot listening:Nana listening
+          xcrun simctl ui "$SIM_UDID" content_size accessibility-extra-extra-extra-large
+          shot listening:Nana listening-largest-text
+          xcrun simctl ui "$SIM_UDID" content_size large
+          for s in ready asking talking wait not-connected listening; do
+            [ -s "build/states/$s.png" ] || { echo "No screenshot of $s"; exit 1; }
+          done
+          grep -q "^PopsRadio: Screen: WAIT (test)$" build/states/wait.log
+
+      # The sounds (#302), from the app's log of each as it starts to play. Off the Channel (a
+      # service that isn't there), a press is the low double buzz and NOT CONNECTED. On it, the
+      # tone talker's Turn is a kerchunk before its speech; a press during it is denied, with the
+      # busy tone and WAIT; its end is the roger once it has played out; then the app's own Turn
+      # chirps on `granted`. Nothing is heard: the simulator here plays to nowhere.
+      - name: The sounds of a scripted Turn
+        shell: bash
+        run: |
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          SIMCTL_CHILD_POPSRADIO_TEST_PRESS_OFFLINE=3 \
+          SIMCTL_CHILD_POPSRADIO_SERVICE=http://127.0.0.1:9 \
+          SIMCTL_CHILD_POPSRADIO_TOKEN=$POPSRADIO_LIVE_TOKEN \
+          SIMCTL_CHILD_POPSRADIO_CHANNEL=$POPSRADIO_LIVE_CHANNEL \
+          SIMCTL_CHILD_POPSRADIO_NAME=Pop \
+            xcrun simctl launch --stderr="$PWD/build/app-offline.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          for i in $(seq 1 30); do grep -q "^PopsRadio: Sound: no-link$" build/app-offline.log && break; sleep 0.5; done
+          sleep 1.5
+          echo "--- off the Channel"; grep -E "^PopsRadio: (Sound|Screen|test)" build/app-offline.log || true
+          grep -q "^PopsRadio: Sound: no-link$" build/app-offline.log || { echo "No buzz for a press off the Channel"; exit 1; }
+          grep -q "^PopsRadio: Screen: NOT CONNECTED$" build/app-offline.log || { echo "No NOT CONNECTED for it"; exit 1; }
+
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          SIMCTL_CHILD_POPSRADIO_TEST_PRESSES=5:2,16:2 \
+          SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+          SIMCTL_CHILD_POPSRADIO_TOKEN=$POPSRADIO_LIVE_TOKEN \
+          SIMCTL_CHILD_POPSRADIO_CHANNEL=$POPSRADIO_LIVE_CHANNEL \
+          SIMCTL_CHILD_POPSRADIO_NAME=Pop \
+            xcrun simctl launch --stderr="$PWD/build/app-sounds.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          for i in $(seq 1 30); do grep -q "^PopsRadio: Private: off on joining$" build/app-sounds.log && break; sleep 0.5; done
+          # A 10 s Turn from the moment the app is on: the app's press 5 s in is denied.
+          status=0
+          BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN \
+            node ../service/test/tone-talker.mjs --channel "$POPSRADIO_LIVE_CHANNEL" --name Tone --seconds 10 \
+            > build/tone-talker-sounds.log 2>&1 || status=$?
+          # The app's own Turn, 16 s in, held 2 s.
+          for i in $(seq 1 40); do grep -q "^PopsRadio: Turn sent: " build/app-sounds.log && break; sleep 0.5; done
+          sleep 1
+          cat build/tone-talker-sounds.log
+          echo "--- on the Channel"; grep -E "^PopsRadio: (Sound|Screen|Turn|test)" build/app-sounds.log || true
+          if [ "$status" != 0 ]; then echo "The tone talker's Turn failed ($status)"; exit 1; fi
+          sounds=$(sed -n 's/^PopsRadio: Sound: //p' build/app-sounds.log | tr '\n' ' ')
+          echo "Sounds, in order: $sounds"
+          [ "$sounds" = "kerchunk busy roger chirp " ] || { echo "Expected: kerchunk busy roger chirp"; exit 1; }
+          grep -q "^PopsRadio: Screen: WAIT$" build/app-sounds.log || { echo "No WAIT for the denied press"; exit 1; }
+          grep -q "^PopsRadio: Screen: TALKING$" build/app-sounds.log || { echo "No TALKING for the app's Turn"; exit 1; }
+
       # The pairing screen (#307): the app again with no hack day settings, so it shows its
       # Pairing code; then an Admin adds it through the admin API, as #206's scripted test
       # does, and it shows it was added. The debug build writes PAIRING lines to stderr.
@@ -495,5 +588,10 @@ jobs:
             ios/build/recorder.log
             ios/build/app-turn.log
             ios/build/recordings/
+            ios/build/states/
+            ios/build/app-offline.log
+            ios/build/app-sounds.log
+            ios/build/tone-talker-sounds.log
+            ios/build/sounds-as-played.wav
             ios/swift-test-macos.log
           if-no-files-found: warn
