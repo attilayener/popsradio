@@ -26,7 +26,7 @@ public struct ChannelMode: Equatable, Sendable {
 
         /// What the screen says for 5 s.
         public var line: String {
-            let n = (name?.isEmpty ?? true) ? "Someone" : name!
+            let n = name.flatMap { $0.isEmpty ? nil : $0 } ?? "Someone"
             return on ? "\(n) turned Private on" : "\(n) turned transcripts back on"
         }
     }
@@ -40,11 +40,10 @@ public struct ChannelMode: Equatable, Sendable {
 
     public init() {}
 
-    /// Joined (or joined again): the Channel's mode now, with no line.
+    /// Joined (or joined again): the Channel's mode now. Joining is not a flip, so it brings
+    /// no line of its own.
     public mutating func joined(isPrivate: Bool) {
         set(isPrivate)
-        lastFlip = nil
-        flippedAt = nil
     }
 
     /// A Member flipped it: the new mode, and a line saying who.

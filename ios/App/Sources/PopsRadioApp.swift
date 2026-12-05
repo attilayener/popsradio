@@ -40,7 +40,7 @@ struct RadioView: View {
                         .font(.title2.bold())
                     Spacer()
                     if radio.settings.isComplete {
-                        PrivateChip(on: radio.isPrivate) { radio.togglePrivate() }
+                        PrivateChip(on: radio.isPrivate, text: radio.privateChip) { radio.togglePrivate() }
                     }
                     Button { showingSettings = true } label: {
                         Image(systemName: "gearshape").font(.title2)
@@ -147,6 +147,8 @@ struct RadioView: View {
 /// filled chip is the steady marker while the Channel is Private. One tap flips it, no confirm.
 struct PrivateChip: View {
     let on: Bool
+    /// ChannelMode's words for it.
+    let text: String
     let tap: () -> Void
 
     var body: some View {
@@ -154,7 +156,7 @@ struct PrivateChip: View {
             HStack(spacing: 6) {
                 Image(systemName: on ? "lock.fill" : "lock.open")
                     .frame(width: 18)
-                Text(on ? "Private: on" : "Private: off")
+                Text(text)
                     .font(.subheadline.weight(on ? .bold : .regular))
             }
             .frame(width: 136, height: 32)

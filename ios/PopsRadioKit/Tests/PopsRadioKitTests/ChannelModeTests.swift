@@ -47,11 +47,11 @@ final class ChannelModeTests: XCTestCase {
         XCTAssertEqual(m.banner(now: t0 + 8), "Pop turned transcripts back on")
     }
 
-    func testJoiningAgainClearsTheLine() {
+    func testJoiningAgainLeavesTheLineItsFiveSeconds() {
         var m = ChannelMode()
         m.flipped(flip(true), at: t0)
         m.joined(isPrivate: true)
-        XCTAssertNil(m.banner(now: t0 + 1))
+        XCTAssertEqual(m.banner(now: t0 + 1), "Chris turned Private on")
     }
 
     func testAFlipWithoutANameSaysSomeone() {

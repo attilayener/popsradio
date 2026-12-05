@@ -19,6 +19,8 @@ final class RadioModel: ObservableObject {
     @Published private(set) var pausedLine: String?
     /// The Channel is Private (#305): the chip is filled.
     @Published private(set) var isPrivate = false
+    /// The chip's words: "Private: on" or "Private: off".
+    @Published private(set) var privateChip = ""
     /// "Bob turned Private on" for 5 s after a flip, or nil.
     @Published private(set) var privateLine: String?
 
@@ -109,7 +111,7 @@ final class RadioModel: ObservableObject {
                     t?.heard(message)
                     self?.playback.heard(message)
                     self?.transcriptsController.heard(message)
-                    self?.privateModeChanged(message)
+                    self?.channelModeHeard(message)
                     if case .joined = message {
                         self?.testTurn?.begin(press: { self?.press() }, release: { self?.release() },
                                               togglePrivate: { self?.togglePrivate() })
@@ -135,7 +137,7 @@ final class RadioModel: ObservableObject {
     }
 
     /// On joining, say the mode for the log; on a flip, chime and show who for 5 s.
-    private func privateModeChanged(_ message: ServiceMessage) {
+    private func channelModeHeard(_ message: ServiceMessage) {
         switch message {
         case .joined(let j):
             AppLog.line("Private: \(j.isPrivate ? "on" : "off") on joining")
@@ -187,6 +189,7 @@ final class RadioModel: ObservableObject {
         if line != pausedLine, let line { AppLog.line(line) }
         pausedLine = line
         isPrivate = transcriptsController.isPrivate
+        privateChip = transcriptsController.chip
         privateLine = transcriptsController.privateLine()
     }
 }

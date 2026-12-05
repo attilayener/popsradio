@@ -1,6 +1,7 @@
 // A scripted Member that flips a Channel's Private mode for the iOS simulator checks (#305):
 // joins by name, sends {"t":"private","on":...}, waits for the service's `private` back, and
-// leaves.
+// leaves. If the Channel is already in that mode it leaves at once, since the service sends
+// nothing for a flip that changes nothing.
 //
 //   BASE=http://127.0.0.1:8787 TOKEN=... node ios/ci/flip-private.mjs <channel> <name> on|off
 //
@@ -25,6 +26,10 @@ ws.addEventListener("message", (e) => {
   const m = JSON.parse(e.data);
   if (m.t === "joined") {
     console.log(`${name} joined #${channel}; it was ${m.private ? "Private" : "Transcribe"}`);
+    if (m.private === on) {
+      ws.close(1000);
+      process.exit(0);
+    }
     ws.send(JSON.stringify({ t: "private", on }));
   } else if (m.t === "private") {
     console.log(`${name} heard ${e.data}`);
