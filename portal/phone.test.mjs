@@ -1,0 +1,247 @@
+// The Portal on a phone (#420): nothing is wider than the screen, so the page never
+// scrolls sideways, at 320, 375 and 430 px, on every tab, the region form, a Radio's
+// Channels editor and the Start page.
+//   node --test portal/phone.test.mjs
+// It serves the repo with a fake /portal/api of test data (no service needed) and drives
+// headless Chrome over the DevTools protocol, so it needs Chrome or Chromium: $CHROME, or
+// one on the PATH. Without one it skips, except in CI, where it fails.
+// PORTAL_SHOTS=<folder> also saves full-page screenshots at 375 px there.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { readFile, mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
+import { spawn, execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join, extname, normalize, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const WIDTHS = [320, 375, 430];
+const SHOTS = process.env.PORTAL_SHOTS;
+
+// Test data, with the long things a phone has to fit: an email, a Channel name of 32, a Radio's name.
+const LONG_EMAIL = "margaret.featherstonehaugh-wilberforce@example-family.co.nz";
+const ME = "chris.barlow.at.home@example.co.nz";
+const ref = (c) => c.repeat(32);
+const CHANNELS = [
+  { ref: ref("a"), name: "family", position: 0, archived: false },
+  { ref: ref("b"), name: "the-grandchildren-at-nanas-house", position: 1, archived: false },
+  { ref: ref("c"), name: "kitchen", position: 2, archived: false },
+  { ref: ref("d"), name: "the-old-shed-down-by-the-orchard", position: 3, archived: true },
+];
+const live = CHANNELS.filter((c) => !c.archived).map(({ ref, name }) => ({ ref, name }));
+const RADIOS = [
+  { ref: ref("1"), name: "Nana's kitchen by the back door", model: "R1", channels: live, addedBy: ME, addedAt: new Date().toISOString(), person: LONG_EMAIL },
+  { ref: ref("2"), name: "Workshop", model: "R1", channels: live.slice(0, 1), addedBy: "service:popsradio-portal-cli", addedAt: "2026-11-30T21:00:00Z" },
+];
+const PEOPLE = [
+  { who: ME, role: "owner", channels: [] },
+  { who: "richard.someone@example.com", role: "admin", channels: [] },
+  { who: LONG_EMAIL, role: "none", channels: [ref("a"), ref("b")] },
+];
+const INVITES = [
+  { id: "inv1", email: "another.very.long.address.indeed@example-family.co.nz", role: "none", channels: [ref("b")], by: ME, made: "2026-12-04T00:00:00Z", expires: new Date(Date.now() + 5 * 86400000).toISOString() },
+];
+const CHANGES = [
+  { at: new Date().toISOString(), admin: ME, action: "linked Radio", ref: ref("1"), name: "Nana's kitchen by the back door", to: LONG_EMAIL },
+  { at: "2026-12-04T03:00:00Z", admin: LONG_EMAIL, action: "renamed", ref: ref("b"), name: "the-grandchildren-at-nanas-house", from: "grandchildren" },
+  { at: "2026-12-03T03:00:00Z", admin: "service:popsradio-portal-cli", action: "added", ref: "", name: LONG_EMAIL, role: "none" },
+];
+
+/** The fake admin API: GET answers from the data above; anything else is a 404. */
+function api(method, path) {
+  const json = (body, status = 200) => ({ status, body });
+  if (method === "POST" && path === "/portal/api/invites/open") {
+    return json({ newAccount: true, email: LONG_EMAIL, role: "owner", expires: new Date(Date.now() + 7 * 86400000).toISOString(), region: "oc" });
+  }
+  if (method !== "GET") return json({ error: "Not in the test data" }, 404);
+  const members = path.match(/^\/portal\/api\/channels\/(\w+)\/members$/);
+  if (members) return json({ list: RADIOS.filter((r) => r.channels.some((c) => c.ref === members[1])).map((r) => ({ ref: r.ref, name: r.name, model: r.model, on: r.ref === ref("1") })) });
+  const routes = {
+    "/portal/api/accounts": { who: ME, steward: true, list: [
+      { account: "acct-1", name: "The Featherstonehaugh-Wilberforces", role: "owner" },
+      { account: "acct-2", name: "Grandma's place", role: "admin" },
+    ] },
+    "/portal/api/channels": { list: CHANNELS },
+    "/portal/api/radios": { list: RADIOS },
+    "/portal/api/people": { list: PEOPLE },
+    "/portal/api/invites": { list: INVITES },
+    "/portal/api/changes": { list: CHANGES },
+    "/portal/api/quota": { minutes: 60, usedSeconds: 1260, paused: false, resumes: null },
+    "/portal/api/region": { region: "oc" },
+  };
+  return routes[path] ? json(routes[path]) : json({ error: "Not found" }, 404);
+}
+
+const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".mjs": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png" };
+
+/** The repo's files, as GitHub Pages serves them, and the fake API under /portal/api. */
+function serve() {
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, "http://localhost");
+    if (url.pathname.startsWith("/portal/api/")) {
+      const { status, body } = api(req.method, url.pathname);
+      res.writeHead(status, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify(body));
+    }
+    let path = normalize(decodeURIComponent(url.pathname));
+    if (path.endsWith("/")) path += "index.html";
+    try {
+      const body = await readFile(join(ROOT, path));
+      res.writeHead(200, { "Content-Type": TYPES[extname(path)] ?? "application/octet-stream" });
+      res.end(body);
+    } catch {
+      res.writeHead(404).end();
+    }
+  });
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server)));
+}
+
+/** Chrome or Chromium: $CHROME, or the first on the PATH. */
+function findChrome() {
+  if (process.env.CHROME) return process.env.CHROME;
+  for (const name of ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"]) {
+    try {
+      return execFileSync("which", [name], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    } catch {}
+  }
+  return null;
+}
+
+/** A headless Chrome and a DevTools protocol session on one page. */
+async function launch(bin) {
+  const profile = await mkdtemp(join(tmpdir(), "portal-phone-"));
+  const proc = spawn(bin, [
+    "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
+    "--no-default-browser-check", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "about:blank",
+  ], { stdio: ["ignore", "ignore", "pipe"], detached: true }); // its own group, so closing ends its helpers too
+  const wsUrl = await new Promise((resolve, reject) => {
+    let err = "";
+    const timer = setTimeout(() => reject(new Error(`Chrome didn't start:\n${err}`)), 30000);
+    proc.stderr.on("data", (d) => {
+      err += d;
+      const m = err.match(/DevTools listening on (ws:\/\/\S+)/);
+      if (m) clearTimeout(timer), resolve(m[1]);
+    });
+    proc.on("exit", (code) => reject(new Error(`Chrome exited (${code}):\n${err}`)));
+  });
+  const ws = new WebSocket(wsUrl);
+  await new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = reject)));
+  let id = 0;
+  const pending = new Map();
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    const p = pending.get(m.id);
+    if (!p) return;
+    pending.delete(m.id);
+    m.error ? p.reject(new Error(m.error.message)) : p.resolve(m.result);
+  };
+  const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+    pending.set(++id, { resolve, reject });
+    ws.send(JSON.stringify({ id, method, params, ...(sessionId && { sessionId }) }));
+  });
+  const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+  const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
+  const page = (method, params) => send(method, params, sessionId);
+  return {
+    page,
+    /** The value of `expression` in the page, awaited. */
+    async eval(expression) {
+      const r = await page("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+      if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+      return r.result.value;
+    },
+    async close() {
+      ws.close();
+      proc.stderr.destroy();
+      try {
+        process.kill(-proc.pid, "SIGKILL");
+      } catch {} // gone already
+      await rm(profile, { recursive: true, force: true });
+    },
+  };
+}
+
+/** Waits in the page until `condition` holds, then a moment for layout. */
+const until = (condition) => `new Promise((resolve, reject) => {
+  const t0 = Date.now();
+  (function check() {
+    if (${condition}) return requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
+    if (Date.now() - t0 > 15000) return reject(new Error("Timed out waiting for: " + ${JSON.stringify(condition)}));
+    setTimeout(check, 50);
+  })();
+})`;
+
+/**
+ * How wide the page is, and what sticks out past the screen's right edge at `w` px. A phone
+ * zooms out to show a page wider than its screen, so innerWidth alone can't tell.
+ */
+const measure = (w) => `(() => {
+  const w = ${w};
+  const out = [...document.querySelectorAll("body *")].filter((e) => {
+    if (!e.getClientRects().length) return false;
+    return e.getBoundingClientRect().right > w + 0.5;
+  }).map((e) => e.tagName.toLowerCase() + (e.id ? "#" + e.id : "") + (e.className && typeof e.className === "string" ? "." + e.className.trim().split(/\\s+/).join(".") : ""));
+  return { scrollWidth: document.documentElement.scrollWidth, innerWidth: w, out: out.slice(0, 8) };
+})()`;
+
+const chrome = findChrome();
+if (!chrome && process.env.CI) throw new Error("No Chrome or Chromium for the Portal's phone check: set $CHROME");
+
+test("the Portal fits a phone's screen: nothing scrolls sideways", { skip: !chrome && "no Chrome or Chromium on this machine" }, async (t) => {
+  const server = await serve();
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const browser = await launch(chrome);
+  t.after(async () => {
+    await browser.close();
+    server.closeAllConnections();
+    server.close();
+  });
+  if (SHOTS) await mkdir(SHOTS, { recursive: true });
+
+  for (const width of WIDTHS) {
+    await browser.page("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 2, mobile: true });
+
+    /** Checks the page as it is now; `what` names it. */
+    const fits = async (what) => {
+      const m = await browser.eval(measure(width));
+      assert.ok(m.scrollWidth <= width && m.scrollWidth <= m.innerWidth,
+        `${what} at ${width} px is ${m.scrollWidth} px wide (innerWidth ${m.innerWidth}). Past the edge: ${m.out.join(", ")}`);
+      if (SHOTS && width === 375) {
+        const height = await browser.eval("document.documentElement.scrollHeight");
+        const shot = await browser.page("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: 0, y: 0, width, height, scale: 1 } });
+        await writeFile(join(SHOTS, `${what.replace(/\W+/g, "-").toLowerCase()}-375.png`), Buffer.from(shot.data, "base64"));
+      }
+    };
+
+    // The Account's page, with every tab's data drawn.
+    await browser.page("Page.navigate", { url: `${base}/portal/` });
+    await browser.eval(until(`document.querySelector("#live li") && document.querySelector("#radios li") && document.querySelector("#people-list li") && !document.getElementById("region-bar").hidden`));
+    const tabs = await browser.eval(`[...document.querySelectorAll('[role="tab"]')].map((b) => b.id)`);
+    assert.ok(tabs.length >= 4, "the tabs are there");
+    for (const tab of tabs) {
+      await browser.eval(`document.getElementById(${JSON.stringify(tab)}).click()`);
+      const panel = await browser.eval(`document.getElementById(${JSON.stringify(tab)}).getAttribute("aria-controls")`);
+      await browser.eval(until(`!document.getElementById(${JSON.stringify(panel)}).hidden && (${JSON.stringify(tab)} !== "tab-changes" || document.querySelector("#changes li"))`));
+      await fits(tab.replace(/^tab-/, ""));
+    }
+
+    // A Radio's Channels editor, open.
+    await browser.eval(`document.getElementById("tab-radios").click()`);
+    await browser.eval(`[...document.querySelectorAll("#radios button")].find((b) => b.textContent === "Channels…").click()`);
+    await browser.eval(until(`document.querySelector("#radios .channels-editor")`));
+    await fits("radios channels editor");
+
+    // The Owner's region form, open.
+    await browser.eval(`document.getElementById("region-change").click()`);
+    await browser.eval(until(`!document.getElementById("region-form").hidden`));
+    await fits("region form");
+
+    // The Start page: an Invite to start a new Account, accepted, asking for its name and region.
+    await browser.page("Page.navigate", { url: `${base}/portal/?invite=test-token` });
+    await browser.eval(until(`!document.getElementById("new-invite").hidden`));
+    await browser.eval(`document.getElementById("start-accept").click()`);
+    await browser.eval(until(`!document.getElementById("start-form").hidden`));
+    await fits("start");
+  }
+});
