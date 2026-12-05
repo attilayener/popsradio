@@ -1,5 +1,6 @@
 package nz.chrisbarlow.popsradio
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.time.ZonedDateTime
@@ -100,9 +101,9 @@ class RadioLink(
         return when (a.status) {
             200 -> {
                 val j = json(a.body) ?: return Listed.Problem("a 200 that isn't a Channel list")
-                val arr = j.optJSONArray("list")
-                val list = (0 until (arr?.length() ?: 0)).mapNotNull { i ->
-                    val c = arr!!.optJSONObject(i) ?: return@mapNotNull null
+                val arr = j.optJSONArray("list") ?: JSONArray()
+                val list = (0 until arr.length()).mapNotNull { i ->
+                    val c = arr.optJSONObject(i) ?: return@mapNotNull null
                     val ref = c.opt("ref") as? String
                     val name = c.opt("name") as? String
                     if (ref != null && name != null && REF.matches(ref)) Channel(ref, name) else null

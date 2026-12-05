@@ -2,10 +2,10 @@ package nz.chrisbarlow.popsradio
 
 import android.app.Activity
 import android.content.Intent
-import android.media.AudioManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.os.Bundle
 import android.view.Gravity
 import android.widget.Button
