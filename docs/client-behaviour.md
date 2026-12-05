@@ -51,7 +51,7 @@ Only a Radio that can be woken ([Overline](protocol.md#waking-a-radio)), such as
 
 When the Account's Transcripts are paused ([Overline](protocol.md#transcripts-paused)):
 
-- **A steady line where the newest Transcript sits:** "Transcripts paused until 1:00 pm". The time is `resumes` in the Radio's own time zone, in the format it shows Transcript times in, with "tomorrow" when it falls on the next day there. 00:00 UTC is 1:00 pm in New Zealand in summer and 4:00 pm the day before in California, so the Radio never says "until midnight" or "until tomorrow" on its own. Older Transcripts stay listed above it.
+- **A steady line where the newest Transcript sits:** "Transcripts paused until 1:00 pm". The time is `resumes` in the Radio's own time zone, in the format it shows Transcript times in, with "tomorrow" when it falls on the next day there. 00:00 UTC is 1:00 pm in New Zealand in summer and 4:00 pm the day before in California, so the Radio never says "until midnight" or "until tomorrow" on its own. Older Transcripts stay listed below it.
 - **No sound, no colour, nothing on the talk button.** Nobody on the Channel did anything, so there is no chime as there is for Private. The screen states and sounds of every Turn are as before.
 - **The Talker whose Turn was refused** sees the same line, not an error.
 - **When it clears,** at `resumes` or on `paused` with `on: false`, the line goes quietly, and the next Turn's Transcript appears as usual.
