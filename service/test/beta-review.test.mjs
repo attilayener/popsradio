@@ -124,7 +124,7 @@ test("the applicant withdraws by their link: withdrawn, with one entry by the ap
   const withdraw = (token) => b.w.call("/beta/withdraw", { method: "POST", body: { token }, headers: { Origin: SITE } });
   const was = b.record().length;
 
-  for (const [token, status] of [["not-the-token", 404], [Pat.withdraw.slice(0, -1) + "A", 404], ["", 400]]) {
+  for (const [token, status] of [["not-the-token", 404], [Pat.withdraw.slice(0, -1) + (Pat.withdraw.endsWith("A") ? "B" : "A"), 404], ["", 400]]) {
     const before = state(b);
     const r = await withdraw(token);
     assert.equal(r.status, status, token);
