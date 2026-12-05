@@ -49,6 +49,9 @@
 //   DELETE /radios/<ref>           204: removed, and its key refused for good. 404 if unknown       Owner, Admin
 //   POST   /radios/forget-waiting  {"forgot": n}: every key still waiting for an Admin             Owner, Admin
 //
+// Every change that alters a paired Radio's Channel list sends {"t":"channels"} to that
+// Radio's connections by reference, within the Account (#207, RFC 0004; see src/channel-list.ts).
+//
 // A Radio is {"ref", "name", "model", "channels": [{"ref", "name"}, …], "addedBy", "addedAt"}.
 // A code may be typed in either case, with spaces or hyphens; a character outside its
 // alphabet is 400. A key waiting for an Admin is in no Account: it waits in the directory
@@ -68,6 +71,7 @@ import type { Refused } from "./radios.ts";
 import { CHANNEL_RE } from "./params.ts";
 import { hasTestToken, identify } from "./identity.ts";
 import { ACCOUNT_HEADER, accountOf, directory, registerOf, seatOf } from "./which-account.ts";
+import { changed } from "./channel-list.ts";
 
 type Register = DurableObjectStub<Account>;
 
@@ -183,7 +187,9 @@ function serve(routes: readonly Route[], c: Ctx, path: string): Promise<Response
   const route = here.find((r) => r.method === c.request.method);
   if (!route) return json({ error: `Only ${here.map((r) => r.method).join(" or ")}` }, 405);
   if (!route.roles?.includes(c.role)) return json({ error: "Your role in this Account can't do that" }, 403);
-  return route.run(c, route.path.exec(path)!);
+  const run = () => route.run(c, route.path.exec(path)!);
+  // A change may alter a paired Radio's Channel list, which it then hears (#207). A GET changes nothing.
+  return c.request.method === "GET" ? run() : changed(c.env, c.account, run);
 }
 
 /** The Accounts `who` is in, oldest first, with their role in each as its register has it. */

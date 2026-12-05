@@ -24,7 +24,7 @@
 // always has an Owner: the last one can't stop being one or leave.
 
 import { DurableObject } from "cloudflare:workers";
-import { Radios, type CodeEntry, type PairAnswer, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
+import { Radios, type CodeEntry, type PairAnswer, type PairedRadio, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
 
 export interface ChannelEntry {
   ref: string;
@@ -148,6 +148,8 @@ const entry = (r: Row): ChannelEntry => ({ ref: r.ref, name: r.name, position: r
 export class Account extends DurableObject<Env> {
   private sql: SqlStorage;
   private radios: Radios;
+  /** When each key last had its Channel list (#207). */
+  private lastList = new Map<string, number>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -279,6 +281,26 @@ export class Account extends DurableObject<Env> {
     return this.radios.remove(ref, admin);
   }
 
+  /** Every paired Radio as a signed route knows it, for telling them their lists changed (#207). */
+  pairedRadios(): PairedRadio[] {
+    return this.radios.store().paired().map(({ ref, key, name, channels }) => ({ ref, key, name, channels }));
+  }
+
+  /**
+   * RFC 0004's limit on GET /radio/channels: false if `key` had a list within the last
+   * `ms`. Kept in memory: a new instance forgets it, which lets one more list through.
+   */
+  allowList(key: string, ms: number): boolean {
+    const now = Date.now();
+    if (now - (this.lastList.get(key) ?? -Infinity) < ms) return false;
+    this.lastList.set(key, now);
+    return true;
+  }
+
+  /** The objects of the Channels in use, for telling their Members something (#207). */
+  objectsInUse(): string[] {
+    return this.sql.exec<Row>("SELECT * FROM channels WHERE archived = 0 ORDER BY position").toArray().map((r) => r.object);
+  }
 
   /**
    * Adds a Person with `role`, from the service's own config (#334): one `added` entry.
@@ -345,6 +367,13 @@ export class Account extends DurableObject<Env> {
     const row = this.byName(name);
     if (!row) return "unknown";
     return row.archived ? "archived" : { object: row.object, ref: row.ref };
+  }
+
+  /** A Channel's reference, as a Radio joins by (RFC 0004): its object and name, or why there is none. */
+  resolveRef(ref: string): { object: string; ref: string; name: string } | "unknown" | "archived" {
+    const row = this.byRef(ref);
+    if (!row) return "unknown";
+    return row.archived ? "archived" : { object: row.object, ref: row.ref, name: row.name };
   }
 
   /** Every Channel, archived ones included, in order. */

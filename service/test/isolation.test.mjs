@@ -154,6 +154,9 @@ function state(w) {
 const portalOnly = (status) => ({ owner: status, admin: status, person: 403, "service token": status, "radio key": 401, "test token": 401 });
 const radioOnly = (status, radioKey = status) => ({ owner: 401, admin: 401, person: 401, "service token": 401, "radio key": radioKey, "test token": status });
 const localOnly = (status) => ({ owner: 404, admin: 404, person: 404, "service token": 404, "radio key": 404, "test token": status });
+// By reference (RFC 0004) only a Radio's own key gets as far as the lookup: 404 for a reference
+// not in its Account. The test token alone is a signature missing, 400; anyone else 401.
+const byReference = { owner: 401, admin: 401, person: 401, "service token": 401, "radio key": 404, "test token": 400 };
 const preflight = { owner: 204, admin: 204, person: 204, "service token": 204, "radio key": 204, "test token": 204 };
 
 const channelRoutes = (base, refused) => ({
@@ -196,17 +199,21 @@ export const CASES = {
   "GET /": { implicit: () => [{ path: "/" }] },
   "HEAD /": { implicit: () => [{ path: "/", method: "HEAD" }] },
   "GET /channel/:channel/ws": { aimed: (t) => [{ path: `/channel/${t.name}/ws?name=Pop`, headers: UPGRADE }], refused: radioOnly(400) },
-  // TEMPORARY(#207): /transcribe doesn't hand the seam its body yet, so a Radio's signature, which covers the body, is refused: 401.
+  // By name and by reference (#207). The seam is handed the body, which a Radio's signature covers.
   "POST /transcribe": {
-    aimed: (t) => [{ path: `/transcribe?channel=${t.name}&who=1&spurt=1`, method: "POST", rawBody: wav(), headers: { "Content-Type": "audio/wav" } }],
-    refused: radioOnly(400, 401),
+    aimed: (t) => [`channel=${t.name}`, `ref=${t.ref}`].map((at) => ({ path: `/transcribe?${at}&who=1&spurt=1`, method: "POST", rawBody: wav(), headers: { "Content-Type": "audio/wav" } })),
+    refused: [radioOnly(400), byReference],
   },
   "OPTIONS /transcribe": { aimed: (t) => [{ path: `/transcribe?channel=${t.name}&who=1&spurt=1`, method: "OPTIONS" }], refused: preflight },
-  "GET /transcripts": { aimed: (t) => [{ path: `/transcripts?channel=${t.name}&before=${MAX}` }], refused: radioOnly(400) },
+  "GET /transcripts": { aimed: (t) => [`channel=${t.name}`, `ref=${t.ref}`].map((at) => ({ path: `/transcripts?${at}&before=${MAX}` })), refused: [radioOnly(400), byReference] },
   "OPTIONS /transcripts": { aimed: (t) => [{ path: `/transcripts?channel=${t.name}&before=${MAX}`, method: "OPTIONS" }], refused: preflight },
   // A Radio registering names nothing: as A's Radio it hears about A's Radio only (or is told to poll less often).
   "POST /radio/pair": { implicit: () => [{ path: "/radio/pair", method: "POST", body: { alg: "Ed25519" } }] },
   "OPTIONS /radio/pair": { implicit: () => [{ path: "/radio/pair", method: "OPTIONS" }] },
+  // A paired Radio's Channel list names nothing (#207): as A's Radio it lists A's Channels only.
+  "GET /radio/channels": { implicit: () => [{ path: "/radio/channels" }] },
+  // Joining by reference (#207): B's reference is looked up in A only, so it is as one in no Account.
+  "GET /ref/:reference/ws": { aimed: (t) => [{ path: `/ref/${t.ref}/ws`, headers: UPGRADE }], refused: byReference },
   ...channelRoutes("/admin", localOnly),
   ...channelRoutes("/portal/api", portalOnly),
   ...radioRoutes("/admin", localOnly),
@@ -309,7 +316,7 @@ for (const route of ROUTES) {
     for (const method of METHODS.filter((m) => !route.methods.includes(m))) {
       const ctx = await twoAccounts();
       const { credential, ref, name } = owned(route.path, ctx);
-      const path = route.path.replace(":ref", ref).replace(":channel", name).replace(":who", encodeURIComponent(credential.as ?? "x")).replace(":code", "BCDFGH");
+      const path = route.path.replace(":reference", ref).replace(":ref", ref).replace(":channel", name).replace(":who", encodeURIComponent(credential.as ?? "x")).replace(":code", "BCDFGH");
       const before = state(ctx.w);
       const r = await ctx.w.call(`${path}?channel=${name}&who=1&spurt=1&before=${MAX}&name=Pop`, {
         method,

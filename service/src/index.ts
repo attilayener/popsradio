@@ -3,6 +3,8 @@
 // Durable Object, one per channel.
 
 import { admin, portalApi } from "./admin";
+import { joinByReference } from "./by-reference";
+import { radioChannels } from "./channel-list";
 import { CHANNEL_RE, validName } from "./params";
 import { agree, NO_VERSION } from "./subprotocol";
 import { identify } from "./identity";
@@ -17,8 +19,9 @@ export { Directory } from "./directory";
 /** One of the service's routes: its path, the methods it answers, and what answers it. */
 export interface Route {
   /**
-   * The path, with `:ref` for a Channel's or a Radio's reference, `:channel` for a Channel's
-   * name, `:who` for a Person's URL-encoded email, and `:code` for a Pairing code as typed.
+   * The path, with `:ref` for a Channel's or a Radio's reference, `:reference` for one as a
+   * Radio sends it (any segment: the route answers 400 for one that breaks RFC 0004's rule),
+   * `:channel` for a Channel's name, `:who` for a Person's URL-encoded email, and `:code` for a Pairing code as typed.
    */
   path: string;
   methods: string[];
@@ -42,6 +45,8 @@ export const ROUTES: Route[] = [
   { path: "/transcribe", methods: ["POST", "OPTIONS"], handle: transcribe },
   { path: "/transcripts", methods: ["GET", "OPTIONS"], handle: transcripts },
   { path: "/radio/pair", methods: ["POST", "OPTIONS"], handle: radioPair },
+  { path: "/radio/channels", methods: ["GET"], handle: radioChannels },
+  { path: "/ref/:reference/ws", methods: ["GET"], handle: joinByReference },
   { path: "/admin/channels", methods: ["GET", "POST"], handle: admin },
   { path: "/admin/channels/order", methods: ["PUT"], handle: admin },
   { path: "/admin/channels/:ref", methods: ["PATCH", "DELETE"], handle: admin },
@@ -64,7 +69,7 @@ export const ROUTES: Route[] = [
 ];
 
 /** What each `:part` of a route's path matches. */
-const PART: Record<string, string> = { ":ref": "[0-9a-f]{32}", ":channel": "[^/]+", ":who": "[^/]+", ":code": "[^/]{1,32}" };
+const PART: Record<string, string> = { ":ref": "[0-9a-f]{32}", ":reference": "[^/]+", ":channel": "[^/]+", ":who": "[^/]+", ":code": "[^/]{1,32}" };
 /** Each route, with the pattern its path matches. */
 const MATCHES = ROUTES.map((r) => ({ route: r, re: new RegExp(`^${r.path.split("/").map((p) => PART[p] ?? p).join("/")}$`) }));
 
@@ -82,7 +87,10 @@ function home(request: Request): Response {
   return new Response("Pop's Radio channel service, protocol v0.1\n");
 }
 
-/** GET /channel/<channel>/ws: a Radio joins the Channel, and its socket goes to the Channel's object. */
+/**
+ * GET /channel/<channel>/ws: a Radio joins the Channel by name, and its socket goes to the
+ * Channel's object. For unpaired Radios and talk.html during the move to references (RFC 0004).
+ */
 async function join(request: Request, env: Env, url: URL): Promise<Response> {
   if (request.method !== "GET") return new Response("Only GET\n", { status: 405 });
   const who = await identify(request, env);
@@ -105,6 +113,11 @@ async function join(request: Request, env: Env, url: URL): Promise<Response> {
   if (found === "unknown") return new Response("No such Channel\n", { status: 400 });
   if (found === "archived") return new Response("The Channel is archived\n", { status: 400 });
 
+  // RFC 0004: who still joins by name, until every Radio joins by reference.
+  console.log(`joined by name: name=${JSON.stringify(name)} channel=${channel}`);
+  // Only the name goes on to the Channel's object, so a join by name can't pass as a Radio.
+  const inner = new URL("https://channel/ws");
+  inner.searchParams.set("name", name);
   const stub = env.CHANNEL.get(env.CHANNEL.idFromName(found.object));
-  return stub.fetch(request);
+  return stub.fetch(new Request(inner, request));
 }

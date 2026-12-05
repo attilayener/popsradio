@@ -33,7 +33,8 @@ export async function testRadio({ seed = randomBytes(32), base = process.env.BAS
   async function signUrl(method, url, body = "", { ts = Date.now() + offset, nonce = randomBytes(16), query = "" } = {}) {
     const u = new URL(url);
     const signedQuery = `${query ? `${query}&` : ""}key=${key}&ts=${ts}&nonce=${b64url(nonce)}`;
-    const hash = b64url(await webcrypto.subtle.digest("SHA-256", new TextEncoder().encode(body)));
+    const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body; // a string, or the bytes themselves (a WAV)
+    const hash = b64url(await webcrypto.subtle.digest("SHA-256", bytes));
     const text = ["overline-v1", method, u.pathname, signedQuery, hash].join("\n");
     const sig = b64url(await webcrypto.subtle.sign({ name: "Ed25519" }, signer, new TextEncoder().encode(text)));
     return `${u.origin}${u.pathname}?${signedQuery}&sig=${sig}`;

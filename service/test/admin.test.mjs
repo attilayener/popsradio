@@ -42,6 +42,8 @@ function envWith() {
       get: (_, method) => (...args) => {
         // Who is asking, and their role (#337): an Owner, and not one of the calls checked below.
         if (method === "roleOf") return "owner";
+        // The paired Radios a change might tell (#207): none here.
+        if (method === "pairedRadios") return [];
         calls.push([method, ...args]);
         if (method === "changes") return [{ at: "2026-12-05T01:02:03.000Z", admin: "chris@example.com", action: "created", ref: "a".repeat(32), name: "kitchen" }];
         if (method === "reorder") return [];

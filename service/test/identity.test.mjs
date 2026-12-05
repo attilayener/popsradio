@@ -129,8 +129,12 @@ test("no credential at all: nobody", async () => {
 test("the first credential that checks out decides: a refused one beside the test token leaves the token's Radio, as before the seam", async () => {
   const badAccess = { "Cf-Access-Jwt-Assertion": "not.a.token" };
   assert.deepEqual(await identify(req(`?token=${TOKEN}`, badAccess), env()), { kind: "radio", key: null });
-  assert.deepEqual(await identify(req(`?key=${KEY}&ts=1&nonce=n&sig=forged&token=${TOKEN}`), env(), { pairing }), { kind: "radio", key: null });
-  assert.deepEqual(await identify(req(`?key=${KEY}&ts=1&nonce=n&sig=good&token=${TOKEN}`), env()), { kind: "radio", key: null });
+  // The refusal comes with it, for a route that needs a Radio's own key (#207, by reference).
+  assert.deepEqual(await identify(req(`?key=${KEY}&ts=1&nonce=n&sig=forged&token=${TOKEN}`), env(), { pairing }), { kind: "radio", key: null, refused: { status: 401, error: "bad signature" } });
+  const tokenBesideRefused = await identify(req(`?key=${KEY}&ts=1&nonce=n&sig=good&token=${TOKEN}`), env());
+  assert.equal(tokenBesideRefused.kind, "radio");
+  assert.equal(tokenBesideRefused.key, null);
+  assert.equal(tokenBesideRefused.refused.status, 400);
   // A good Access token comes first, as the Portal API has always taken it.
   assert.equal((await identify(await withAccess({ email: "pop@example.com" }).then((r) => req(`?token=${TOKEN}`, Object.fromEntries(r.headers))), env())).kind, "person");
 });
