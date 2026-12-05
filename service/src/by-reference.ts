@@ -14,6 +14,7 @@
 //   426                                not a WebSocket
 //   400 No supported Overline version  RFC 0001
 //   400, 401, 403 Not paired, 410 Removed   the signature (RFC 0003); 400 unsigned; 401 for a Person
+//   423 Account closed                 the Radio's Account is closed (#447), with Retry-After: 60
 //   404 No such Channel                no Channel in the Radio's Account has this reference
 //   404 The Channel is archived        it is archived
 //   409 Channel full                   from the Channel's object, as today
@@ -29,6 +30,7 @@ import { REF_RE } from "./params.ts";
 import { agree, NO_VERSION } from "./subprotocol.ts";
 import { accountOf, registerOf } from "./which-account.ts";
 import { addPaused } from "./quota.ts";
+import { closedJoin } from "./closed.ts";
 
 const text = (body: string, status: number) => new Response(`${body}\n`, { status });
 
@@ -55,6 +57,7 @@ export async function joinByReference(request: Request, env: Env, url: URL): Pro
   if (account === null) return text("Not paired", 403); // the key left its Account since the check
   const reg = registerOf(env, account);
   const found = await reg.resolveRef(ref);
+  if (found === "closed") return closedJoin();
   if (found === "unknown") return text("No such Channel", 404);
   if (found === "archived") return text("The Channel is archived", 404);
 

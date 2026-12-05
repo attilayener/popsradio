@@ -41,8 +41,9 @@
 //                                   suspended). 409 if it isn't being deleted; 410 once the 30
 //                                   days are up and it is being erased
 //
-// Its Radios see it as a suspended Account's do (the protocol has no answer of its own):
-// every Channel closed with 1000 `archived`, joins and Transcripts refused as archived. Once
+// Its Radios see it closed, as a suspended Account's do (#447, RFC 0008, src/closed.ts):
+// every connection closed with 1000 `closed`, and every request answered 423 `Account
+// closed` with Retry-After, saying neither why nor when. Once
 // erased, their keys are in no Account: 403 `Not paired` (docs/protocol.md, "Unknown and
 // Removed Keys"), and they show their pairing screen.
 //
@@ -1014,7 +1015,7 @@ async function cancelDeletion(c: Ctx): Promise<Response> {
 
 /**
  * Tells each of these Channel objects whether its Account is closed (#343, #345): closed, it
- * closes its Members with 1000 `archived` and refuses joins; open, it lets them in again.
+ * closes its Members with 1000 `closed` and refuses joins 423 (#447); open, it lets them in again.
  */
 export async function closeChannels(env: Env, objects: string[], closed: boolean): Promise<void> {
   await Promise.all(

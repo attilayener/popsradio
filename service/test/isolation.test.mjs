@@ -686,6 +686,64 @@ test("POST /radio/sign-in (#321) with A's Persons' sign-in tokens: B is as an Ac
 });
 
 /**
+ * B closed (#447, RFC 0008): a Steward suspends it. Its Channels' objects are told, and no
+ * one else's; A's Radio lists, joins and is transcribed as before; and every request A
+ * aims at B's things, with every credential, answers exactly as it did while B was open.
+ * So B's 423 `Account closed` says nothing to a key not in B.
+ */
+test("with B closed, A's Radios and connections are unchanged, and B's 423 says nothing to a key not in B", async (t) => {
+  const ctx = await twoAccounts();
+  const { w } = ctx;
+  w.env.STEWARDS = "stew@example.com";
+  // Each list is a second after the last, past its limit of one a second.
+  const real = Date.now;
+  let ahead = 0;
+  Date.now = () => real() + ahead;
+  t.after(() => void (Date.now = real));
+  /** Every aimed case's answer to every credential, at B's things and at things in no Account. */
+  const aimedAnswers = async () => {
+    const got = {};
+    for (const [route, c] of Object.entries(CASES)) {
+      if (!c.aimed) continue;
+      const [targets, nowhere] = { people: [ctx.people, ctx.nobody], invites: [ctx.invites, ctx.noInvite], radios: [ctx.radios, ctx.nowhereRadio], applications: [ctx.applications, ctx.noApplication], accounts: [ctx.accounts, ctx.noAccount] }[c.on] ?? [ctx.targets, ctx.nowhere];
+      for (const [kind, credential] of Object.entries(CREDENTIALS)) {
+        for (const target of [...targets, nowhere]) {
+          for (const [i, req] of c.aimed(target, ctx).entries()) got[`${route} #${i} ${kind} at ${target.name ?? target.who}`] = await answer(await send(w, req, credential));
+        }
+      }
+    }
+    return got;
+  };
+  /** A's own Radio, by its key and by the test token: its list, a join by reference and by name, and a Turn. */
+  const aOwn = async () => {
+    const radio = CREDENTIALS["radio key"];
+    ahead += 1001;
+    return [
+      (await send(w, { path: "/radio/channels" }, radio)).status,
+      await answer(await send(w, { path: `/ref/${ctx.a.kitchen.ref}/ws`, headers: UPGRADE }, radio)),
+      await answer(await send(w, { path: "/channel/kitchen/ws?name=Pop", headers: UPGRADE }, CREDENTIALS["test token"])),
+      (await send(w, { path: "/transcribe", method: "POST", rawBody: wav(), headers: { "Content-Type": "audio/wav" } }, CREDENTIALS["test token"])).status,
+    ];
+  };
+  const open = { aimed: await aimedAnswers(), own: await aOwn() };
+  assert.deepEqual(open.own.map((a) => String(a).slice(0, 3)), ["200", "200", "200", "200"]);
+
+  const calls = w.channelCalls.length;
+  const suspended = await w.call(`/portal/api/beta/accounts/${encodeURIComponent(B)}/suspend`, { method: "POST", as: "stew@example.com" });
+  assert.equal(suspended.status, 200);
+  assert.equal(w.register(B).closed(), true);
+  // B's Channels' objects are each told it is closed, and A's none.
+  assert.deepEqual(w.channelCalls.slice(calls), w.register(B).channelObjects().map((object) => ["suspend", object, true]));
+
+  const before = state(w);
+  const closed = { aimed: await aimedAnswers(), own: await aOwn() };
+  assert.deepEqual(closed.own, open.own, "A's Radio as before");
+  assert.deepEqual(closed.aimed, open.aimed, "every request A aims at B answers as while B was open");
+  for (const [what, got] of Object.entries(closed.aimed)) assert.doesNotMatch(got, /^423|Account closed/, what);
+  assert.deepEqual(state(w).B, before.B, "B unchanged");
+});
+
+/**
  * A third Account, C, started the only way a new Account starts (#336): an Invite to start
  * a new Account, accepted. Its Owner, Cat, sees nothing of A or B on any Portal route:
  * aimed at their things, every answer is as for things in no Account and changes nothing;

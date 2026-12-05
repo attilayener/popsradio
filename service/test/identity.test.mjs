@@ -153,7 +153,9 @@ test("a Radio route answers the test token as before, whatever else the request 
   const { transcripts } = await import("../src/transcribe.ts");
   const ask = async (query, headers = {}) => {
     const url = new URL(`https://pops-api.chrisbarlow.nz/transcripts?channel=Bad_Name&before=5${query}`);
-    return (await transcripts(new Request(url, { headers }), env(), url)).status;
+    // One open Account, as a bad channel asks whether the Radio's Account is closed first (#447).
+    const accounts = { DIRECTORY: { idFromName: () => "directory", get: () => ({ firstAccount: async () => "first" }) }, ACCOUNT: { idFromString: (id) => id, get: () => ({ closed: async () => false }) } };
+    return (await transcripts(new Request(url, { headers }), env(accounts), url)).status;
   };
   // Past the check, the bad channel is 400; refused at it, 401.
   assert.equal(await ask(`&token=${TOKEN}`), 400);
