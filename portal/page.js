@@ -1,15 +1,16 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=331-apply";
-import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=331-apply";
-import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=331-apply";
-import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=331-apply";
-import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=331-apply";
-import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=331-apply";
-import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=331-apply";
-import { inviteFromUrl, withoutInvite, acceptedText, roleSetText } from "./portal.js?v=331-apply";
-import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=331-apply";
-import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=331-apply";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=342-quota";
+import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=342-quota";
+import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=342-quota";
+import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=342-quota";
+import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=342-quota";
+import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=342-quota";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=342-quota";
+import { inviteFromUrl, withoutInvite, acceptedText, roleSetText } from "./portal.js?v=342-quota";
+import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=342-quota";
+import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=342-quota";
+import { quotaText } from "./portal.js?v=342-quota";
 
 let accounts = []; // the Person's Accounts, with their role in each (#337)
 let current = null; // the chosen Account's id, which every call names
@@ -744,6 +745,7 @@ function openAccount() {
   $("account-bar").hidden = !a;
   $("manage").hidden = true;
   $("no-role").hidden = true;
+  $("quota").hidden = true;
   $("mine").hidden = true;
   mine = null;
   channels = [];
@@ -775,7 +777,21 @@ function openAccount() {
   }
   $("manage").hidden = false;
   loadPeople();
+  loadQuota();
   return act(() => api.list());
+}
+
+/** Today's use of the quota (#342): one small line, or none if it couldn't be had. */
+async function loadQuota() {
+  const shown = current;
+  try {
+    const q = await api.quota();
+    if (current !== shown) return;
+    $("quota").textContent = quotaText(q);
+    $("quota").hidden = false;
+  } catch {
+    // Only a line: the rest of the page says what's wrong, if anything.
+  }
 }
 
 $("account").onchange = (e) => {

@@ -12,6 +12,7 @@ import { asCode, codeProblem, radioNameProblem, agoText, foundText, tickedInOrde
 import { hasChannel, notMembers, membersText, channelsEditorNote } from "./portal.js";
 import { mayRemove, removePersonWarning, signOutWarning, myAccounts, myChannelsNote, myRadiosNote } from "./portal.js";
 import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js";
+import { quotaText } from "./portal.js";
 
 const ch = (ref, name, position, archived = false) => ({ ref, name, position, archived });
 
@@ -648,4 +649,27 @@ test("linking, unlinking and a Person's Channels are worded in Recent changes", 
   assert.equal(changeText(e("unlinked Radio", "Spare", { person: "pat@x.nz" })), "unlinked Radio Spare from pat@x.nz");
   assert.equal(changeText(e("changed Person Channels", "pat@x.nz", { ref: null, order: ["kitchen", "hall"] })), "gave pat@x.nz the Channels kitchen, hall");
   assert.equal(changeText(e("changed Person Channels", "pat@x.nz", { ref: null, order: [] })), "took pat@x.nz's Channels away");
+});
+
+test("today's use of the quota (#342) is fetched from /portal/api/quota, naming the Account", async () => {
+  const q = { minutes: 15, usedSeconds: 200, paused: false, resumes: 1796515200000 };
+  const f = fakeFetch({ body: q });
+  assert.deepEqual(await portalApi(f, () => "acct").quota(), q);
+  assert.deepEqual(f.calls, [{ url: "/portal/api/quota", method: "GET", body: undefined, account: "acct" }]);
+});
+
+test("today's use is one small line: minutes used of the quota, or paused until when, in local time", () => {
+  const now = new Date(2026, 11, 6, 9, 30);
+  const at = (d, h, m = 0) => new Date(2026, 11, d, h, m).getTime();
+  assert.equal(quotaText({ minutes: 15, usedSeconds: 0, paused: false, resumes: at(6, 13) }, now), "Transcribed today: 0 of 15 minutes");
+  assert.equal(quotaText({ minutes: 15, usedSeconds: 20, paused: false, resumes: at(6, 13) }, now), "Transcribed today: under 1 of 15 minutes");
+  assert.equal(quotaText({ minutes: 15, usedSeconds: 200, paused: false, resumes: at(6, 13) }, now), "Transcribed today: 3 of 15 minutes");
+  assert.equal(quotaText({ minutes: 1, usedSeconds: 61, paused: true, resumes: at(6, 13) }, now), "Transcripts paused until 1:00 pm: 1 of 1 minute used");
+  assert.equal(quotaText({ minutes: 15, usedSeconds: 905, paused: true, resumes: at(7, 9, 5) }, now), "Transcripts paused until 9:05 am tomorrow: 15 of 15 minutes used");
+});
+
+test("a Steward changing the quota is worded in Recent changes", () => {
+  const e = { at: "2026-12-05T01:00:00.000Z", admin: "stew@x.nz", action: "quota changed", ref: null, name: null, from: "15", minutes: 30 };
+  assert.equal(changeText(e), "set the daily Transcripts quota from 15 to 30 minutes");
+  assert.equal(changeText({ ...e, from: "30", minutes: 1 }), "set the daily Transcripts quota from 30 to 1 minute");
 });

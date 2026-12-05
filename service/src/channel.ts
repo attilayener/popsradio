@@ -24,6 +24,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { readHeader } from "./frame";
 import { agree, NO_VERSION } from "./subprotocol";
+import { pausedMessage } from "./quota";
 
 const MAX_MEMBERS = 10;
 export const SILENCE_MS = 1500;
@@ -106,11 +107,13 @@ export class Channel extends DurableObject<Env> {
   // A new client. The Worker has already checked the token, channel, name and subprotocol.
   // A join by reference (RFC 0004) also carries `radio`, the paired Radio's reference,
   // and is refused 404 rather than 400 while the Channel is closed, so the Radio fetches
-  // its list again.
+  // its list again. While the Account's Transcripts are paused (RFC 0007, #342) the Worker
+  // adds `paused`, when they resume, and the Member hears it straight after `transcripts`.
   async fetch(request: Request): Promise<Response> {
     const params = new URL(request.url).searchParams;
     const name = params.get("name") ?? "";
     const radio = params.get("radio") ?? undefined;
+    const paused = params.has("paused") ? Number(params.get("paused")) : null;
     const agreed = agree(request.headers.get("Sec-WebSocket-Protocol"));
     if (!agreed) return new Response(`${NO_VERSION}\n`, { status: 400 });
     const closed = await this.ctx.storage.get<"archived" | "deleted">(CLOSED_KEY);
@@ -139,6 +142,7 @@ export class Channel extends DurableObject<Env> {
       private: isPrivate,
     });
     send(server, { t: "transcripts", list: kept });
+    if (paused !== null) send(server, pausedMessage(paused));
     this.broadcast({ t: "member", id, name, present: true }, server);
     await this.schedule();
     // RFC 0001: the runtime doesn't add the selected subprotocol for us, so the 101 carries it.
@@ -209,6 +213,14 @@ export class Channel extends DurableObject<Env> {
     });
     for (const ws of told) send(ws, { t: "channels" });
     return told.length;
+  }
+
+  /**
+   * Tells every Member that the Account's Transcripts are paused until `resumes`, or (null)
+   * have resumed early (RFC 0007, #342). The Channel keeps nothing of it: the Account does.
+   */
+  async paused(resumes: number | null): Promise<void> {
+    this.broadcast(pausedMessage(resumes));
   }
 
   /** Up to 20 kept Transcripts, oldest first: the last ones, or those that ended before `before`. */

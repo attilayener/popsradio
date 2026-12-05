@@ -69,14 +69,17 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
   let dir = null;
   /** The outbox's recording stand-in (#338): every email the service would send, in order. */
   const outbox = { sent: [], up: true, send: async (email) => (outbox.up ? (outbox.sent.push(email), true) : false) };
-  /** The stand-in clock for Invites (#338): `clock.ahead` ms past the real time. Access tokens keep the real time. */
-  const clock = { ahead: 0 };
+  /**
+   * The stand-in clock for Invites (#338): `clock.ahead` ms past the real time, or `clock.at`
+   * when set, for a quota's day (#342). Access tokens keep the real time.
+   */
+  const clock = { ahead: 0, at: undefined };
   /** Turnstile's stand-in (#331): passes the token "good" while `up`; null (couldn't ask) when not. Every check, in order. */
   const turnstile = { up: true, seen: [], verify: async (token, ip) => (turnstile.seen.push([token, ip]), turnstile.up ? token === "good" : null) };
   const env = {
     TURNSTILE: turnstile,
     OUTBOX: outbox,
-    CLOCK: () => Date.now() + clock.ahead,
+    CLOCK: () => clock.at ?? Date.now() + clock.ahead,
     ACCESS_AUD: AUD,
     ACCESS_TEAM_DOMAIN: TEAM,
     TEST_TOKEN: TOKEN,
@@ -121,7 +124,7 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
     const url = new URL(`https://pops-api.chrisbarlow.nz${path}`);
     if (token) url.searchParams.set("token", token);
     const sent = rawBody ?? (body !== undefined ? JSON.stringify(body) : undefined);
-    return worker.fetch(new Request(url, { method, headers: h, ...(sent !== undefined && { body: sent }) }), env);
+    return worker.fetch(new Request(url, { method, headers: h, ...(sent !== undefined && { body: sent }), ...(sent instanceof ReadableStream && { duplex: "half" }) }), env);
   }
 
   /** Joins a Channel by name as the test token, as a Radio does; the object it reached, or the refusal. */

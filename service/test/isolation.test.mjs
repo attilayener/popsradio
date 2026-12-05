@@ -134,6 +134,9 @@ async function twoAccounts() {
     applications: [{ ref: APPLICATION_ID, name: "an Application" }],
     noApplication: { ref: "fedcba9876543210fedcba9876543210" },
     noInvite: { ref: "fedcba9876543210fedcba9876543210" },
+    /** B itself as A might aim at it, by its id (#342: a quota), and an Account that doesn't exist. */
+    accounts: [{ ref: B, name: "B" }],
+    noAccount: { ref: "id(nowhere)", name: "nowhere" },
     /** What only B has, none of which an answer to A may contain. */
     secrets: ["garden", "shed", "secret in", "bea@example.com", "bo@example.com", "bex@example.com", B_INVITE, garden.ref, shed.ref, B, gardenRadio, shedRadio, shedCode, "Garden R1", "Shed R1", bosPhone.ref, "Bo's phone", w.bosPhone.key],
   };
@@ -143,7 +146,7 @@ async function twoAccounts() {
 function state(w) {
   const account = (id) => {
     const r = w.register(id);
-    return { list: r.list(), changes: r.changes(500), people: r.people(), region: r.region(), radios: r.listRadios() };
+    return { list: r.list(), changes: r.changes(500), people: r.people(), region: r.region(), radios: r.listRadios(), quota: r.quota(Date.now()) };
   };
   const dir = w.directorySql();
   const table = (t) => dir.exec(`SELECT * FROM ${t} ORDER BY rowid`).toArray();
@@ -261,6 +264,14 @@ const stewardRoutes = (base) => ({
   [`PATCH ${base}/applications/:application`]: applicationCases(base, (t) => ["approved", "declined"].map((status) => ({ path: `${base}/applications/${t.ref}`, method: "PATCH", body: { status } }))),
   [`POST ${base}/applications/:application/notes`]: applicationCases(base, (t) => [{ path: `${base}/applications/${t.ref}/notes`, method: "POST", body: { text: "mine" } }]),
   [`GET ${base}/record`]: { implicit: () => [{ path: `${base}/record` }] },
+  // A Steward sets an Account's quota (#342). No credential of A's is a Steward; the local
+  // Steward of /admin/beta (the test token) reaches the first Account only, so B is as an
+  // Account that doesn't exist to it.
+  [`PUT ${base}/accounts/:account/quota`]: {
+    on: "accounts",
+    aimed: (t) => [{ path: `${base}/accounts/${encodeURIComponent(t.ref)}/quota`, method: "PUT", body: { minutes: 0 } }],
+    refused: { owner: 404, admin: 404, person: 404, "service token": 404, "radio key": 404, "test token": 404 },
+  },
 });
 
 export const CASES = {
@@ -313,6 +324,8 @@ export const CASES = {
   },
   // My Channels (#339) names nothing: the credential's own role, Channels and Radios in A.
   "GET /portal/api/me": { implicit: () => [{ path: "/portal/api/me" }] },
+  // Today's use of the quota (#342) names nothing: the credential's own Account's.
+  "GET /portal/api/quota": { implicit: () => [{ path: "/portal/api/quota" }] },
   // Signing out a Radio (#339): B's Radio is no Radio of anyone's in A. Every role gets as far as that.
   "DELETE /portal/api/me/radios/:ref": { on: "radios", aimed: (t) => [{ path: `/portal/api/me/radios/${t.ref}`, method: "DELETE" }], refused: { ...portalOnly(404), person: 404 } },
   // Adding a Person or making an Invite (#338) with one of B's Channels: no such Channel in A.
@@ -388,7 +401,13 @@ for (const [route, c] of Object.entries(CASES)) {
       const { w } = ctx;
       if (c.aimed) {
         const before = state(w);
-        const [targets, nowhere] = { people: [ctx.people, ctx.nobody], invites: [ctx.invites, ctx.noInvite], radios: [ctx.radios, ctx.nowhereRadio], applications: [ctx.applications, ctx.noApplication] }[c.on] ?? [ctx.targets, ctx.nowhere];
+        const [targets, nowhere] = {
+          people: [ctx.people, ctx.nobody],
+          invites: [ctx.invites, ctx.noInvite],
+          radios: [ctx.radios, ctx.nowhereRadio],
+          applications: [ctx.applications, ctx.noApplication],
+          accounts: [ctx.accounts, ctx.noAccount],
+        }[c.on] ?? [ctx.targets, ctx.nowhere];
         for (const target of targets) {
           target.name ??= target.who;
           for (const [i, req] of c.aimed(target, ctx).entries()) {
@@ -454,7 +473,7 @@ const isSteward = (path) => /^\/(portal\/api|admin)\/beta\//.test(path);
 test("A's Persons naming B in the Pops-Account header get 404 No such Account on every Portal route, and nothing changes", async () => {
   const ctx = await twoAccounts();
   const before = state(ctx.w);
-  const sample = { ":ref": ctx.targets[0].ref, ":radio": ctx.radios[0].ref, ":who": encodeURIComponent("bea@example.com"), ":invite": B_INVITE, ":code": ctx.radios[0].code, ":application": APPLICATION_ID };
+  const sample = { ":ref": ctx.targets[0].ref, ":radio": ctx.radios[0].ref, ":who": encodeURIComponent("bea@example.com"), ":invite": B_INVITE, ":code": ctx.radios[0].code, ":application": APPLICATION_ID, ":account": encodeURIComponent(B) };
   for (const route of ROUTES.filter((r) => r.path.startsWith("/portal/api/"))) {
     const path = route.path.replace(/:\w+/g, (p) => sample[p]);
     for (const method of route.methods) {
