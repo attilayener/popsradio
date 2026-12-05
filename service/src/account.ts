@@ -12,7 +12,8 @@
 // and `puck-test`, moved into the first Account only, that is the object they have
 // always had (made from their name), so their kept Transcripts stay. A new Channel's
 // object is made from its reference, so a rename never moves its data, and no two
-// Accounts' Channels share one.
+// Accounts' Channels share one. A Channel moved to another region (#415) gets a new
+// object there, named afresh, and keeps its reference.
 //
 // It also keeps the record of Admins' changes (#252): one entry for each change an
 // Admin makes, written in the same call as the change, so a refused change writes
@@ -42,6 +43,12 @@
 // suspended Account is, and apart from that: a Steward restoring it doesn't cancel the
 // deletion, and an Owner cancelling it doesn't restore a suspension. Once they're up the
 // directory erases it (src/directory.ts): every Channel's object, then everything here.
+//
+// And each Channel's move to another region while it is under way (#415, spec #327
+// "Regions"), in `channel_moves`: the object it is leaving, the new one it is going to,
+// and the region. A move copies, then switches the Channel's row to the new object, then
+// forgets the old one, in that order, as a delete keeps to its order; so one that stops
+// part way is started again from its row, to the same new object, and loses nothing.
 
 import { DurableObject } from "cloudflare:workers";
 import { DELETE_MS } from "./clock.ts";
@@ -146,7 +153,9 @@ export interface PersonEntry {
  * their Invite, its first Owner: `ref` null, `name` the Account's name, and `region` its region.
  *
  * `region changed` (#344), by the Owner who changed it, has `ref` and `name` null, the
- * region before in `from` and after in `region`. It applies to new Channels only.
+ * region before in `from` and after in `region`. It applies to new Channels only. A
+ * Channel moved to another region (#415), by the Owner or Admin who moved it, has the same
+ * entry with the Channel's `ref` and `name`.
  *
  * `suspended` and `restored` (#343), by the Steward who did it, have `ref` and `name` null.
  *
@@ -166,6 +175,23 @@ export interface ChangeEntry {
   minutes?: number;
   region?: string;
 }
+
+/**
+ * A Channel's move to another region (#415), under way: the object it is leaving (`from`),
+ * the one made for it in `region` (`to`), and whether the Channel's row has switched to it.
+ */
+export interface Move {
+  from: string;
+  to: string;
+  region: string;
+  switched: boolean;
+}
+
+/**
+ * Why a move can't start (#415): no such Channel; archived, or being deleted; in that
+ * region already; or another move of it, to the region named, isn't finished.
+ */
+export type MoveRefusal = "unknown" | "archived" | "deleting" | "same" | { moving: string };
 
 /** Why an Admin's change was refused, or the Channel it made or changed. */
 export type Change = ChannelEntry | "taken" | "unknown" | "not archived" | "bad order" | "deleting";
@@ -341,6 +367,13 @@ export class Account extends DurableObject<Env> {
     }
     // A Person's Channels (#338), by ref: for a Person with no role.
     this.sql.exec("CREATE TABLE IF NOT EXISTS person_channels (who TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY (who, ref))");
+    // Each Channel's move to another region while it is under way (#415): one row a Channel.
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS channel_moves (
+      ref TEXT PRIMARY KEY,
+      from_object TEXT NOT NULL,
+      to_object TEXT NOT NULL,
+      region TEXT NOT NULL,
+      switched INTEGER NOT NULL DEFAULT 0)`);
     // The Account's Radios (#206), in the same storage so their Channels are these.
     this.radios = new Radios(this.sql, (admin, action, c) => this.record(admin, action, c));
   }
@@ -808,10 +841,11 @@ export class Account extends DurableObject<Env> {
    * this change's number, which rises with every change: the caller passes both on to
    * the object, which applies only the newest (#256).
    */
-  setArchived(ref: string, archived: boolean, admin: string): { entry: ChannelEntry; object: string; change: number } | "unknown" | "deleting" {
+  setArchived(ref: string, archived: boolean, admin: string): { entry: ChannelEntry; object: string; change: number } | "unknown" | "deleting" | "moving" {
     const row = this.byRef(ref);
     if (!row) return "unknown";
     if (row.archived === DELETING) return "deleting";
+    if (this.moveOf(ref)) return "moving"; // its objects are changing hands (#415): finish the move first
     this.sql.exec("UPDATE channels SET archived = ? WHERE ref = ?", archived ? ARCHIVED : IN_USE, ref);
     this.sql.exec("INSERT INTO changes (n) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM changes)");
     const change = this.sql.exec<{ n: number }>("UPDATE changes SET n = n + 1 RETURNING n").one().n;
@@ -851,6 +885,55 @@ export class Account extends DurableObject<Env> {
     this.radios.dropChannel(ref);
     this.record(admin, "deleted", { ref, name: row.name });
     return true;
+  }
+
+  /**
+   * Starts moving a Channel in use to `region` (#415), one of src/region.ts's the caller
+   * has checked, or goes on with its move under way: the objects it is leaving and going
+   * to, the new one named once here, so a move started again goes to the same object. A
+   * move under way to another region is refused until it is finished.
+   */
+  startMove(ref: string, region: string): Move | MoveRefusal {
+    const row = this.byRef(ref);
+    if (!row) return "unknown";
+    const going = this.moveOf(ref);
+    if (going) return going.region === region ? going : { moving: going.region };
+    if (row.archived === DELETING) return "deleting";
+    if (row.archived) return "archived";
+    if (row.region === region) return "same";
+    this.sql.exec("INSERT INTO channel_moves (ref, from_object, to_object, region) VALUES (?, ?, ?, ?)", ref, row.object, newRef(), region);
+    return this.moveOf(ref)!;
+  }
+
+  /**
+   * Switches a Channel's row to its move's new object, in the move's region, once its kept
+   * things are there (#415): from now its joins and Transcripts go there. One `region
+   * changed` entry, naming the region before and after. Done already, it writes nothing.
+   */
+  switchMove(ref: string, admin: string): ChannelEntry | "unknown" {
+    const row = this.byRef(ref);
+    const move = this.moveOf(ref);
+    if (!row || !move) return "unknown";
+    if (move.switched) return entry(row);
+    this.sql.exec("UPDATE channels SET object = ?, region = ? WHERE ref = ?", move.to, move.region, ref);
+    this.sql.exec("UPDATE channel_moves SET switched = 1 WHERE ref = ?", ref);
+    this.record(admin, "region changed", { ref, name: row.name, ...(row.region !== null && { from: row.region }), region: move.region });
+    return entry(this.byRef(ref)!);
+  }
+
+  /** Ends a switched move once its old object is forgotten (#415): the Channel as it is now. */
+  endMove(ref: string): ChannelEntry | "unknown" {
+    const row = this.byRef(ref);
+    if (!row || !this.moveOf(ref)?.switched) return "unknown";
+    this.sql.exec("DELETE FROM channel_moves WHERE ref = ?", ref);
+    return entry(row);
+  }
+
+  private moveOf(ref: string): Move | null {
+    const m = this.sql
+      .exec<{ from_object: string; to_object: string; region: string; switched: number }>("SELECT from_object, to_object, region, switched FROM channel_moves WHERE ref = ?", ref)
+      .toArray()[0];
+    return m ? { from: m.from_object, to: m.to_object, region: m.region, switched: m.switched === 1 } : null;
   }
 
   /** The daily quota of transcribed minutes (#342): a Steward's, or the default. */
@@ -985,9 +1068,15 @@ export class Account extends DurableObject<Env> {
     return d && { started: new Date(d.started).toISOString(), erases: new Date(d.started + DELETE_MS).toISOString() };
   }
 
-  /** Every Channel's object, archived ones and any being deleted included: for closing, opening and erasing them all. */
+  /**
+   * Every Channel's object, archived ones and any being deleted included, and both of a
+   * Channel's while it is moving (#415): for closing, opening and erasing them all.
+   */
   channelObjects(): string[] {
-    return this.sql.exec<Row>("SELECT object FROM channels").toArray().map((r) => r.object);
+    return this.sql
+      .exec<{ object: string }>("SELECT object FROM channels UNION SELECT from_object FROM channel_moves UNION SELECT to_object FROM channel_moves")
+      .toArray()
+      .map((r) => r.object);
   }
 
   /**
@@ -1067,7 +1156,7 @@ export class Account extends DurableObject<Env> {
       c.region ?? null,
     );
     const what = c.region !== undefined
-      ? c.name === undefined ? `${c.from ?? "none"} -> ${c.region}` : `${c.name} in ${c.region}`
+      ? c.name === undefined ? `${c.from ?? "none"} -> ${c.region}` : c.from !== undefined ? `${c.ref} ${c.name} ${c.from} -> ${c.region}` : `${c.name} in ${c.region}`
       : c.minutes !== undefined
       ? `${c.from} -> ${c.minutes} minutes`
       : c.order

@@ -1,19 +1,19 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=417-archived";
-import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=417-archived";
-import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js?v=417-archived";
-import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=417-archived";
-import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=417-archived";
-import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=417-archived";
-import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=417-archived";
-import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=417-archived";
-import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=417-archived";
-import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=417-archived";
-import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=417-archived";
-import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=417-archived";
-import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=417-archived";
-import { regionText, channelRegionLine, newChannelChoices, newChannelRegionNote } from "./region.js?v=417-archived";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=415-move";
+import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=415-move";
+import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js?v=415-move";
+import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=415-move";
+import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=415-move";
+import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=415-move";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=415-move";
+import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=415-move";
+import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=415-move";
+import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=415-move";
+import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=415-move";
+import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=415-move";
+import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=415-move";
+import { regionText, channelRegionLine, newChannelChoices, newChannelRegionNote, moveChoices, moveWarning } from "./region.js?v=415-move";
 
 let accounts = []; // the Person's Accounts, with their role in each (#337)
 let current = null; // the chosen Account's id, which every call names
@@ -152,9 +152,29 @@ function liveItem(c, i, count) {
       Object.assign(button("↑", () => act(() => api.reorder(moved(channels, c.ref, -1)), `Moved ${c.name} up.`), "btn small icon-only", `Move ${c.name} up`), { disabled: busy || i === 0 }),
       Object.assign(button("↓", () => act(() => api.reorder(moved(channels, c.ref, +1)), `Moved ${c.name} down.`), "btn small icon-only", `Move ${c.name} down`), { disabled: busy || i === count - 1 }),
       button("Rename", () => startRename(li, c)),
+      ...(c.region ? [button("Move…", () => startMove(li, c), "btn small", `Move ${c.name} to another region`)] : []),
       button("Archive", () => act(() => api.archive(c.ref, true), `Archived ${c.name}. It's off every Radio and keeps its Transcripts.`))),
     membersBlock(c));
   return li;
+}
+
+/** Moving a Channel to another region (#415): pick the region, then confirm, since it goes off the air for a moment. */
+function startMove(li, c) {
+  say("");
+  const select = el("select", {}, ...optionsOf(moveChoices(c.region, accountRegion)));
+  select.setAttribute("aria-label", `Region to move ${c.name} to`);
+  const form = el("form", { className: "row move" },
+    select,
+    el("button", { type: "submit", className: "btn small primary", textContent: "Move…" }),
+    button("Cancel", () => { say(""); draw(); }));
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const to = select.value;
+    confirm(moveWarning(c.name, c.region, to), "Move", () =>
+      act(() => api.move(c.ref, to), `Moved ${c.name} to ${regionText(to)}. Its Radios are back on it within a few seconds.`));
+  };
+  li.querySelector(".actions").replaceWith(form);
+  select.focus();
 }
 
 /** A Channel's Members (#280): the Radios with it, who's on now, and adding or taking one off. */

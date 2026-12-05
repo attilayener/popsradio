@@ -5,7 +5,7 @@
 // The API is at the same origin, behind the same Cloudflare Access sign-in as the page,
 // so there's no token and no CORS. Every answer is JSON; an error is {"error": "..."}.
 
-import { regionText } from "./region.js?v=417-archived";
+import { regionText } from "./region.js?v=415-move";
 
 const API = "/portal/api/channels";
 const CHANGES = "/portal/api/changes"; // the record of Admins' changes (#252)
@@ -72,6 +72,7 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account
     create: (name, region) => call("POST", "", { name, ...(region && { region }) }), // in the Account's region unless one is chosen (#414)
     rename: (ref, name) => call("PATCH", `/${ref}`, { name }),
     archive: (ref, archived) => call("PATCH", `/${ref}`, { archived }),
+    move: (ref, region) => call("PUT", `/${ref}/region`, { region }), // to another region (#415)
     reorder: async (refs) => (await call("PUT", "/order", { refs })).list,
     remove: (ref) => call("DELETE", `/${ref}`),
     changes: async (limit) => (await call("GET", `?limit=${limit}`, undefined, CHANGES)).list,
@@ -457,7 +458,8 @@ export function changeParts(e) {
       return ["cancelled deleting the Account"];
     case "created Account": // its first entry (#336), by its first Owner
       return ["started the Account ", name, ...(e.region ? [` in ${regionText(e.region)}`] : [])];
-    case "region changed": // by an Owner (#344): for new Channels only
+    case "region changed": // by an Owner (#344): for new Channels only; or a Channel moved (#415)
+      if (e.ref) return ["moved ", name, ` from ${regionText(e.from)} to ${regionText(e.region)}`];
       return e.from
         ? [`changed the Account's region from ${regionText(e.from)} to ${regionText(e.region)}, for new Channels`]
         : [`set the Account's region to ${regionText(e.region)}, for new Channels`];

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { portalApi, changeText } from "./portal.js";
 import * as start from "./start.js";
-import { REGIONS, regionText, regionNote, regionChoices, regionLine, regionChangeNote, regionChangedText, channelRegionLine, newChannelChoices, newChannelRegionNote } from "./region.js";
+import { REGIONS, regionText, regionNote, regionChoices, regionLine, regionChangeNote, regionChangedText, channelRegionLine, newChannelChoices, newChannelRegionNote, moveChoices, moveWarning } from "./region.js";
 
 test("one list of regions: start.js's is region.js's, and it is the service's nine hints", async () => {
   // start.js re-exports region.js's (with its ?v=, so a copy of the same module under Node).
@@ -94,8 +94,8 @@ test("Making a Channel: the Account's region is the default, and marked so", () 
 test("Making a Channel: what picking a region says", () => {
   assert.equal(newChannelRegionNote("oc", "oc"), null, "the default says nothing more");
   assert.equal(newChannelRegionNote("sam", "sam"), regionNote("sam"), "the default served from elsewhere says so");
-  assert.equal(newChannelRegionNote("oc", "weur"), "This Channel will be made in Western Europe, not the Account's region, Oceania. It stays there.");
-  assert.equal(newChannelRegionNote("oc", "me"), `This Channel will be made in Middle East, not the Account's region, Oceania. It stays there. ${regionNote("me")}`);
+  assert.equal(newChannelRegionNote("oc", "weur"), "This Channel will be made in Western Europe, not the Account's region, Oceania. It stays there until an Owner or Admin moves it.");
+  assert.equal(newChannelRegionNote("oc", "me"), `This Channel will be made in Middle East, not the Account's region, Oceania. It stays there until an Owner or Admin moves it. ${regionNote("me")}`);
 });
 
 test("making a Channel sends its region when one is chosen, and none otherwise", async () => {
@@ -118,4 +118,41 @@ test("Recent changes: a Channel created names its region", () => {
   assert.equal(changeText(e), "created kitchen in Western Europe");
   const { region, ...older } = e;
   assert.equal(changeText(older), "created kitchen", "an entry from before #414 names none");
+});
+
+// Moving a Channel to another region (#415): its Move control, its confirm, its call and its entry.
+
+test("Moving a Channel: every region but its own, the Account's marked, and chosen first when it's another", () => {
+  const choices = moveChoices("oc", "weur");
+  assert.deepEqual(choices.map((c) => c.value), REGIONS.map((r) => r.value).filter((r) => r !== "oc"), "every other region, in the Portal's order");
+  assert.deepEqual(choices.filter((c) => c.selected).map((c) => c.text), ["Western Europe (the Account's region)"]);
+  // A Channel in the Account's region: the first other region is chosen, and nothing is marked.
+  const home = moveChoices("oc", "oc");
+  assert.equal(home.filter((c) => c.selected).length, 1);
+  assert.equal(home[0].selected, true);
+  assert.ok(home.every((c) => !c.text.includes("Account's")));
+});
+
+test("Moving a Channel: the confirm says it goes off the air for a moment, and what it keeps", () => {
+  assert.equal(
+    moveWarning("kitchen", "oc", "weur"),
+    "Move kitchen from Oceania to Western Europe? It goes off the air for a moment: every Radio on it is dropped and joins again at once. It keeps its name, Radios, Transcripts and Private setting.",
+  );
+  assert.equal(moveWarning("kitchen", "oc", "sam"), `${moveWarning("kitchen", "oc", "weur").replace("Western Europe", "South America")} ${regionNote("sam")}`);
+});
+
+test("moving a Channel is PUT /portal/api/channels/<ref>/region, naming the Account", async () => {
+  const calls = [];
+  const f = async (url, init = {}) => {
+    calls.push({ url, method: init.method, body: init.body && JSON.parse(init.body), account: init.headers?.["Pops-Account"] });
+    return { status: 200, ok: true, headers: { get: () => "application/json" }, json: async () => ({ ref: "a".repeat(32), region: "weur" }) };
+  };
+  const api = portalApi(f, () => "acct-1");
+  assert.equal((await api.move("a".repeat(32), "weur")).region, "weur");
+  assert.deepEqual(calls, [{ url: `/portal/api/channels/${"a".repeat(32)}/region`, method: "PUT", body: { region: "weur" }, account: "acct-1" }]);
+});
+
+test("Recent changes: a Channel moved, from and to", () => {
+  const e = { at: "2026-12-05T01:02:03.000Z", admin: "ada@example.com", action: "region changed", ref: "a".repeat(32), name: "kitchen", from: "oc", region: "weur" };
+  assert.equal(changeText(e), "moved kitchen from Oceania to Western Europe");
 });

@@ -23,6 +23,10 @@
 //
 // It keeps one Turn's Frames, in memory only, so a Radio that joins with `replay=1`
 // hears that Turn from its start (#314, protocol "Hearing a Turn from Its Start").
+//
+// A Channel moved to another region (#415) gets a new object there: the old one hands
+// over what it keeps (keptForMove, then moveOut, which closes its Members so they join
+// again, now at the new one), the new one takes it over, and the old one is erased.
 
 import { DurableObject } from "cloudflare:workers";
 import { readHeader } from "./frame";
@@ -87,6 +91,12 @@ interface Home {
   account: string;
   ref: string;
 }
+// Set once a Member flips the mode here (#415): a move's copy then leaves the mode alone.
+const FLIPPED_KEY = "private-flipped";
+// How a move closes Members (#415): 1012, Service Restart (RFC 6455, 7.4.1). It is a drop
+// to a Radio like any other, not archived, deleted or removed, so it joins again after its
+// usual second (docs/protocol.md, "Reconnecting"), and the Worker sends it to the new object.
+const MOVED_CLOSE = 1012;
 const TRANSCRIPT_PREFIX = "transcript:";
 // Zero-padded to the digits of Number.MAX_SAFE_INTEGER, so the keys sort by time.
 const transcriptKey = (at: number) => TRANSCRIPT_PREFIX + String(at).padStart(16, "0");
@@ -103,6 +113,13 @@ interface KeptTurn {
   spurt?: number; // from its Frames
   frames: ArrayBuffer[];
   ended?: { reason: EndReason; at: number };
+}
+
+/** What a Channel's object hands over when the Channel moves to another region (#415). */
+export interface KeptForMove {
+  private: boolean;
+  transcripts: Transcript[];
+  home: Home | null;
 }
 
 /** What became of a Turn's words: sent to the Channel, or why not. */
@@ -278,6 +295,46 @@ export class Channel extends DurableObject<Env> {
     await this.ctx.storage.put("region", region);
   }
 
+  /**
+   * Everything the Channel keeps, for its move to another region (#415): its mode, every
+   * Transcript, and its Account. Null once erased: it has handed everything over already,
+   * so a move sent again after the erase can't write an empty mode over the new object's.
+   */
+  async keptForMove(): Promise<KeptForMove | null> {
+    if ((await this.ctx.storage.get(CLOSED_KEY)) === "deleted") return null;
+    const all = await this.ctx.storage.list<Transcript>({ prefix: TRANSCRIPT_PREFIX });
+    const home = this.home ?? (await this.ctx.storage.get<Home>(HOME_KEY)) ?? null;
+    return { private: await this.isPrivate(), transcripts: [...all.values()], home };
+  }
+
+  /**
+   * The Channel's move away (#415): closes every Member, so each joins again, at the new
+   * object now that the register points there; then everything it keeps, as keptForMove().
+   */
+  async moveOut(): Promise<KeptForMove | null> {
+    await this.closeSockets("", MOVED_CLOSE);
+    return this.keptForMove();
+  }
+
+  /**
+   * The new object of a Channel moved to `region` (#415) takes over what the old one kept.
+   * Run again, it adds only what it hasn't got: a Transcript it has is skipped, and one
+   * whose time is taken by another of its own is kept just after, as transcript() does.
+   * The mode is the old one's unless a Member has flipped it here since.
+   */
+  async takeOver(kept: KeptForMove | null, region: string): Promise<void> {
+    await this.place(region);
+    if (!kept) return; // the old object was erased: it handed everything over before
+    if (!(await this.ctx.storage.get(FLIPPED_KEY))) await this.ctx.storage.put("private", kept.private);
+    if (kept.home && !(await this.ctx.storage.get(HOME_KEY))) await this.ctx.storage.put(HOME_KEY, kept.home);
+    for (const t of kept.transcripts) {
+      let at = t.at;
+      let here: Transcript | undefined;
+      while ((here = await this.ctx.storage.get<Transcript>(transcriptKey(at))) !== undefined && !sameWords(here, t)) at++;
+      if (here === undefined) await this.ctx.storage.put(transcriptKey(at), { ...t, at });
+    }
+  }
+
   /** The Channel's mode: true for Private, false for Transcribe, which it starts as. */
   async isPrivate(): Promise<boolean> {
     return (await this.ctx.storage.get<boolean>("private")) ?? false;
@@ -311,12 +368,12 @@ export class Channel extends DurableObject<Env> {
     await this.closeSockets("archived");
   }
 
-  /** Closes every Member's connection with status 1000 and `reason`, and lets each go. */
-  private async closeSockets(reason: string): Promise<void> {
+  /** Closes every Member's connection with status `code` (1000 unless said) and `reason`, and lets each go. */
+  private async closeSockets(reason: string, code = 1000): Promise<void> {
     for (const ws of this.openSockets()) {
       await this.onLeave(ws);
       try {
-        ws.close(1000, reason);
+        ws.close(code, reason);
       } catch {
         // already closed
       }
@@ -331,9 +388,12 @@ export class Channel extends DurableObject<Env> {
 
   /**
    * Closes every Member and removes everything kept: its Transcripts and mode (#203).
-   * It stays closed for good: a deleted Channel's object is never used again.
+   * It stays closed for good: a deleted Channel's object is never used again. `moved`: the
+   * Channel moved to another region (#415), so a Member that reached this object late is
+   * closed as a drop, as moveOut() closes them, and joins the new object.
    */
-  async erase(): Promise<void> {
+  async erase(moved = false): Promise<void> {
+    if (moved) await this.closeSockets("", MOVED_CLOSE);
     await this.closeAll("deleted");
     this.floor = null;
     this.kept = null;
@@ -432,6 +492,7 @@ export class Channel extends DurableObject<Env> {
   private async onPrivate(me: Member, on: unknown): Promise<void> {
     if (typeof on !== "boolean" || on === (await this.isPrivate())) return;
     await this.ctx.storage.put("private", on);
+    await this.ctx.storage.put(FLIPPED_KEY, true);
     this.broadcast({ t: "private", on, who: me.id, name: me.name });
   }
 
@@ -561,6 +622,11 @@ export class Channel extends DurableObject<Env> {
   private broadcast(message: object | ArrayBuffer, except?: WebSocket): void {
     for (const ws of this.openSockets(except)) send(ws, message);
   }
+}
+
+/** Whether two kept Transcripts are the same Turn's words, wherever each is kept. */
+function sameWords(a: Transcript, b: Transcript): boolean {
+  return a.who === b.who && a.name === b.name && a.spurt === b.spurt && a.text === b.text;
 }
 
 function attachmentOf(ws: WebSocket): Attachment | null {

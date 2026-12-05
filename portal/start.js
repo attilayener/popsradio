@@ -4,9 +4,9 @@
 // if it can't, the browser's time zone is the guess. Plain functions, tested with node.
 // The list of regions and their words are region.js's, which changing the region (#344) shares.
 
-import { isRegion, regionText } from "./region.js?v=417-archived";
+import { isRegion, regionText } from "./region.js?v=415-move";
 
-export { REGIONS, regionChoices, regionText, regionNote } from "./region.js?v=417-archived";
+export { REGIONS, regionChoices, regionText, regionNote } from "./region.js?v=415-move";
 
 /** The longest an Account's name may be (the service's ACCOUNT_NAME_MAX). */
 export const ACCOUNT_NAME_MAX = 60;
