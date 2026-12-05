@@ -21,7 +21,7 @@ The shared test token isn't in the repo. Ask Chris for it.
 | `src/closed.ts` | A closed Account's answers (#447, RFC 0008): the 423 `Account closed`, its `Retry-After: 60`, and the `closed` close reason. See [Deleting an Account](#deleting-an-account-345) |
 | `src/by-reference.ts` | Joining by reference, `/ref/<ref>/ws` (RFC 0004), looked up in the Radio's own Account, with `replay=1` to hear the kept Turn from its start (#314) |
 | `src/admin.ts` | The admin API for an Account: its Channels (list, create, rename, reorder, archive and delete), its record of changes, its Persons' roles, adding Persons and Invites (#338), its Radios, each route with its role rule, and the Accounts a Person is in. Deployed only behind Cloudflare Access, under `/portal/api` |
-| `src/outbox.ts` | The outbox seam (#338): send an email. TEMPORARY(#329): sends nothing until email sending is set up. See [Bringing people in](#bringing-people-in-338) |
+| `src/outbox.ts` | The outbox (#338, #496): send an email, through Mailjet, or nothing when it isn't set up. See [Email](#email-496) |
 | `src/beta.ts` | The beta (#331): applying from the site's beta page, and the Steward routes of the Portal's Beta area. See [The beta](#the-beta-331-spec-327) |
 | `src/turnstile.ts` | The check that a beta Application came from a person: Cloudflare Turnstile's siteverify. TEMPORARY(#329): Cloudflare's test keys |
 | `src/clock.ts` | The time, for what lasts a while (an Invite's 7 days), with a stand-in for tests |
@@ -141,8 +141,10 @@ It exits 0 if every check passed, 1 if any failed or it was stopped early, and 2
 ## Deploy
 
 ```
-npm run deploy                            # to pops-api.chrisbarlow.nz
-npx wrangler secret put TEST_TOKEN        # once, or to change the token
+npm run deploy                              # to pops-api.chrisbarlow.nz
+npx wrangler secret put TEST_TOKEN          # once, or to change the token
+npx wrangler secret put MAILJET_API_KEY     # Mailjet's key pair, for the outbox's emails (#496)
+npx wrangler secret put MAILJET_SECRET_KEY
 ```
 
 The smoke checks can't run against the deployed service. They make their own Channels through `/admin/channels` first, and that is off there.
@@ -207,7 +209,7 @@ An Owner or Admin brings a Person into the Account, either directly by email or 
 
 | Request (under `/portal/api`) | Does |
 |---|---|
-| `POST /people` `{"who", "role", "channels"}` | Adds the Person: 201 `{"who", "role", "channels"}`, and one `added` entry. Next time they sign in, the Account is in their `/accounts`. A pending Invite of theirs to the Account is revoked, with its `invite revoked` entry. 409 if they're in the Account already; 400 for a bad email or role, or a Channel ref that isn't the Account's |
+| `POST /people` `{"who", "role", "channels"}` | Adds the Person: 201 `{"who", "role", "channels", "emailed"}`, and one `added` entry. They're sent a "You've been added" email through the outbox; `emailed` says whether it went, and one that didn't changes nothing else. Next time they sign in, the Account is in their `/accounts`. A pending Invite of theirs to the Account is revoked, with its `invite revoked` entry. 409 if they're in the Account already; 400 for a bad email or role, or a Channel ref that isn't the Account's |
 | `GET /people` | `{"list": [{"who", "role", "channels"}, …]}` |
 | `POST /invites` `{"email", "role", "channels"}` | Makes an Invite and emails it through the outbox: 201 Invite, with its `link` and `emailed` (true if the outbox sent it). One `invite made` entry, and one `invite sent` entry if it was emailed. 409 if they're in the Account, or already have a pending Invite to it |
 | `GET /invites` | `{"list": [Invite, …]}`: the pending ones, oldest first |
@@ -216,11 +218,29 @@ An Owner or Admin brings a Person into the Account, either directly by email or 
 
 - **An Invite** is `{"id", "email", "role", "channels", "by", "made", "expires"}`. It works once, within 7 days, and only for the Person signed in with its email. Its link is `/portal/?invite=<token>`, where the token is 32 random bytes. The link appears only in the answer that makes the Invite and in its email: the directory keeps just the token's SHA-256, so the list never shows a link. A Channel archived or deleted before the Invite is used is left out.
 - **The Invite store is in the directory** (`invites`), not in the Account's register. A link is opened with no Account in hand, and an Invite to start a new Account (#333) has no Account yet: its `account` is null, and it names the Application it came from (see The beta). A Steward's actions on one go in the Steward record. Each Invite's entries in the record of changes are its Account's.
-- **The outbox** (`src/outbox.ts`) is one interface: send an email, which reports whether it went. An outbox that fails outright counts as not sent. Tests give the Worker a recording stand-in as `OUTBOX`. TEMPORARY(#329): until email sending is set up, the real outbox sends nothing. It logs who the email was to, but never the link. `emailed` is then false, and the Portal shows the link to copy.
+- **The outbox** (`src/outbox.ts`, #496) is one interface: send an email, which reports whether it went. Every email the service sends goes through it. See [Email](#email-496).
 - **Both stores stay in step,** as for roles. Adding a Person writes the register first (the truth, with its entry), then the directory's index. Accepting an Invite first uses it up in the directory (once only, so two accepts at once can't both get in), then adds the Person in the register, then indexes them. If the register refuses after that, the Invite is handed back unused.
 - Tests give the Worker a stand-in clock, `CLOCK`, so an Invite can expire in a test while Access tokens keep the real time (`src/clock.ts`).
 
 `test/people.test.mjs` covers adding by email, Invites (made, emailed, refused, accepted, expired, used and revoked), and accepting into a second Account, through the Worker with signed Access tokens and the recording outbox.
+
+### Email (#496)
+
+The service sends three emails, all through the one outbox (`src/outbox.ts`), each as plain text plus simple HTML made from the same paragraphs, in the site's words, with no images, no styles from elsewhere and no tracking:
+
+| Email | Subject | Sent by |
+|---|---|---|
+| An Invite to an Account (#338) | You're invited to Pop's Radio | `POST /invites`: who sent it, the role, the link, and that it works once within 7 days |
+| "You've been added" | You've been added to Pop's Radio | `POST /people`: who added them, to which Account (by its name, or "their Account" for the first, which has none), the role, the Portal's address, and that they sign in with a one-time PIN sent to that email |
+| An Invite to start a new Account (#333) | You're invited to the Pop's Radio beta | A Steward's `…/invite` and `…/invite/resend` |
+
+There is no beta confirmation or withdraw-link email yet.
+
+- **Mailjet.** The outbox posts each email, one message a request, to [Mailjet's Send API v3.1](https://dev.mailjet.com/email/guides/send-api-v31/) (`POST https://api.mailjet.com/v3.1/send`, HTTP Basic with the `MAILJET_API_KEY` and `MAILJET_SECRET_KEY` secrets), from the `EMAIL_FROM` var in `wrangler.jsonc`, `popsradio@chrisbarlow.nz`, named "Pop's Radio". It turns Mailjet's open and click tracking off on each message (`TrackOpens` and `TrackClicks` `disabled`). The address must be a validated sender in Mailjet (Account settings → Sender domains & addresses), with Mailjet's SPF and DKIM records on chrisbarlow.nz. Moving domain (#437) changes only that var and Mailjet's sender. Set the keys with `npx wrangler secret put MAILJET_API_KEY` and `npx wrangler secret put MAILJET_SECRET_KEY`; never commit or print them.
+- **Off when not set up.** Without both keys and the var, as under `wrangler dev` and in CI, the outbox sends nothing and says so: `emailed` is false, and the Portal shows the link to copy. To send real email from `wrangler dev`, put both keys in `.dev.vars` (the smoke checks then fail, as they expect `emailed` false).
+- **Not sent is never a failure of the action.** Only a 2xx answer whose message has `Status` `"success"` is an email that went. Any other status (a 429 included), a 2xx whose message has `"error"`, or no answer at all, is one that didn't: `emailed` is false, an Invite has no `invite sent` entry, and the Invite or the Person is made just the same. The log says the status, Mailjet's error codes and the recipient's domain only, never their whole address, the email's words (an Invite's link is a secret) or a key.
+- **Mailjet's free plan** sends **200 emails a day** and **6,000 a month** for the whole service. So **an Account sends at most 20 emails in any 24 hours** (`EMAILS_A_DAY` in `src/outbox.ts`), a tenth of the day's: the Portal can't be used to flood anyone, or to spend all of the service's. Its register counts the ones that went (`emails`, `mayEmail`, `emailSent`): a failed send costs nothing. Past that, Invites and adds still work, with `emailed` false and the link to copy. A Steward's beta Invites aren't counted against any Account, and nothing caps the service as a whole: eleven Accounts at their limit would pass Mailjet's 200, and Mailjet would then refuse the rest of the day's (not sent, as above).
+- **Tests** give the Worker a stand-in for Mailjet's API as `MAILJET`, a fetch that records each request (`test/accounts-world.mjs`: `outbox.requests`, and `outbox.sent` as `{from, to, subject, text, html}`), with stand-in keys and sender. `test/emails.test.mjs` covers each email's words in text and HTML, the request Mailjet gets, failing sends, and the limit.
 
 ### Removing a Person, and My Channels (#339)
 
@@ -348,7 +368,7 @@ Anyone applies to the beta from the site's beta page, `beta.html`, and Stewards 
 
 **Erased after 90 days.** A declined or withdrawn Application is erased, with its notes, 90 days after it became so (`ERASE_DAYS` in `src/clock.ts`), with one `erased` entry by `service` that names it by id only. Two things do it, both in the directory: every Applications call sweeps first, so none is ever read, listed or withdrawn after its time; and a Durable Object alarm, set for when the next one is due whenever one is declined or withdrawn, sweeps with nobody asking, then sets itself for the next. The tests run both against a stand-in clock (`CLOCK`) and alarm.
 
-**Inviting (#333).** From an approved Application, a Steward makes an **Invite to start a new Account** (`POST …/<id>/invite`): one use, 7 days, role Owner, and no Account yet (its `account` is null; it names its Application). It lives in the directory's Invite store with #338's, and is emailed to the applicant through the outbox; the answer, 201, has its `link` and `emailed`, so the Beta area shows the link to copy when the outbox couldn't send it (until #329, always). The Application is then `invited`. **Resend** (`POST …/<id>/invite/resend`) gives the same Invite a new link that lasts 7 days from then and emails it again; the old link stops working, because the directory keeps only the token's SHA-256 and can't send the same link twice. An expired Invite may be resent. **Revoke** (`DELETE …/<id>/invite`) kills the link, pending or expired, and approves the Application again, so it can be invited afresh or declined. Each writes one entry (`invited`, `resent`, `revoked`); a refused one (not approved, not invited, used, or the email already has a pending Invite to start an Account) writes and sends nothing. An invited Application can't be declined (409): revoke its Invite first, so a link out never dies without the Steward saying so. The applicant withdrawing revokes it, inside the one `withdrawn` entry. `GET …/<id>` shows the Invite (never its link) as `invite`.
+**Inviting (#333).** From an approved Application, a Steward makes an **Invite to start a new Account** (`POST …/<id>/invite`): one use, 7 days, role Owner, and no Account yet (its `account` is null; it names its Application). It lives in the directory's Invite store with #338's, and is emailed to the applicant through the outbox; the answer, 201, has its `link` and `emailed`, so the Beta area shows the link to copy when the outbox couldn't send it (see Email). The Application is then `invited`. **Resend** (`POST …/<id>/invite/resend`) gives the same Invite a new link that lasts 7 days from then and emails it again; the old link stops working, because the directory keeps only the token's SHA-256 and can't send the same link twice. An expired Invite may be resent. **Revoke** (`DELETE …/<id>/invite`) kills the link, pending or expired, and approves the Application again, so it can be invited afresh or declined. Each writes one entry (`invited`, `resent`, `revoked`); a refused one (not approved, not invited, used, or the email already has a pending Invite to start an Account) writes and sends nothing. An invited Application can't be declined (409): revoke its Invite first, so a link out never dies without the Steward saying so. The applicant withdrawing revokes it, inside the one `withdrawn` entry. `GET …/<id>` shows the Invite (never its link) as `invite`.
 
 **Opening the link.** `/portal/?invite=<token>` asks `POST /portal/api/invites/open {"token"}` what it is: `{"newAccount", "email", "role", "expires"}`, refused as accepting is (404, 403 for someone else's, 410 spent, saying which), changing nothing. For an Invite to start a new Account the Portal says "You're invited" and what comes next, and the answer also has `region`: the one to suggest, from where the request came from (`request.cf`), or null.
 

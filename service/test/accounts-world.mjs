@@ -24,6 +24,9 @@ const { Directory } = await import("../src/directory.ts");
 const worker = (await import("../src/index.ts")).default;
 
 export const TOKEN = "the-test-token";
+/** The service's sender, as the EMAIL_FROM var gives it, and stand-ins for the MAILJET_API_KEY and MAILJET_SECRET_KEY secrets (#496). */
+export const SENDER = "popsradio@example.com";
+export const MAILJET_KEYS = { MAILJET_API_KEY: "mj-test-key", MAILJET_SECRET_KEY: "mj-test-secret" };
 const TEAM = "team.cloudflareaccess.com";
 const AUD = "aud-of-the-portal-app";
 
@@ -87,8 +90,27 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
   /** When each object's alarm is set for (#332: the directory's, for erasing Applications). */
   const alarms = { directory: null };
   let dir = null;
-  /** The outbox's recording stand-in (#338): every email the service would send, in order. */
-  const outbox = { sent: [], up: true, send: async (email) => (outbox.up ? (outbox.sent.push(email), true) : false) };
+  /**
+   * The recording stand-in for Mailjet's Send API (#338, #496): every email the outbox
+   * sent, in order, as {from, to, subject, text, html}, and each request as Mailjet got it
+   * in `requests`. While not `up`, it answers 201 with the message's Status "error", as
+   * Mailjet does for a message it won't send. `fetch` may be replaced, say to throw as a
+   * network failure does.
+   */
+  const outbox = {
+    sent: [],
+    requests: [],
+    up: true,
+    async fetch(url, init) {
+      const body = JSON.parse(init.body);
+      outbox.requests.push({ url, method: init.method, headers: init.headers, body });
+      if (!outbox.up) return Response.json({ Messages: [{ Status: "error", Errors: [{ ErrorCode: "send-0008", StatusCode: 403 }] }] }, { status: 201 });
+      for (const m of body.Messages) {
+        outbox.sent.push({ from: m.From.Email, to: m.To[0].Email, subject: m.Subject, text: m.TextPart, html: m.HTMLPart });
+      }
+      return Response.json({ Messages: body.Messages.map((m) => ({ Status: "success", To: [{ Email: m.To[0].Email, MessageUUID: "u", MessageID: 1 }] })) }, { status: 201 });
+    },
+  };
   /**
    * The stand-in clock for Invites (#338): `clock.ahead` ms past the real time, or `clock.at`
    * when set, for a quota's day (#342). Access tokens keep the real time.
@@ -98,7 +120,9 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
   const turnstile = { up: true, seen: [], verify: async (token, ip) => (turnstile.seen.push([token, ip]), turnstile.up ? token === "good" : null) };
   const env = {
     TURNSTILE: turnstile,
-    OUTBOX: outbox,
+    MAILJET: (url, init) => outbox.fetch(url, init),
+    ...MAILJET_KEYS,
+    EMAIL_FROM: SENDER,
     CLOCK: () => clock.at ?? Date.now() + clock.ahead,
     ACCESS_AUD: AUD,
     SIGN_IN_AUD,

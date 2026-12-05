@@ -103,7 +103,7 @@
 // "expires", "state"}: one use, 7 days, to start a new Account as its Owner; "state" is
 // pending, used or expired. Its link, /portal/?invite=<token>, is in the answer that makes
 // or resends it and in its email, and nowhere else: the directory keeps only the token's
-// SHA-256. "emailed" is false when the outbox couldn't send it (until #329, always), and
+// SHA-256. "emailed" is false when the outbox didn't send it (src/outbox.ts), and
 // the Beta area shows the link to copy. Opening and accepting the link are admin.ts's.
 //
 // A Summary is {"id", "made", "status", "changed", "name", "email", "country", "city",
@@ -124,7 +124,7 @@ import type { Usage } from "./account.ts";
 import { INVITE_DAYS, now } from "./clock.ts";
 import { hashOf, newId, newToken } from "./random.ts";
 import { humanCheckOf, siteKey } from "./turnstile.ts";
-import { outboxOf, type Email } from "./outbox.ts";
+import { letter, outboxOf, type Email } from "./outbox.ts";
 import type { Invite } from "./directory.ts";
 
 export const STATUSES = ["new", "approved", "declined", "invited", "joined", "withdrawn"] as const;
@@ -522,30 +522,22 @@ const shown = ({ id, email, role, by, made, expires, state }: Invite) => ({ id, 
 
 /** The applicant's email: what the Invite is, what comes next, and its link. */
 function inviteEmail(name: string, email: string, link: string): Email {
-  return {
-    to: email,
-    subject: "You're invited to the Pop's Radio beta",
-    text: [
-      `Hello ${name},`,
-      "",
-      "Thanks for applying to the Pop's Radio beta. You're invited to start your own Account, as its Owner:",
-      "you'll add its Channels and Radios, and bring your people in.",
-      "",
-      `Open this link and sign in as ${email}. It works once, within ${INVITE_DAYS} days:`,
-      link,
-      "",
-      "If you'd rather not, ignore this email: nothing happens.",
-    ].join("\n"),
-  };
+  return letter(email, "You're invited to the Pop's Radio beta", [
+    `Hello ${name},`,
+    "Thanks for applying to the Pop's Radio beta. You're invited to start your own Account, as its Owner: you'll add its Channels and Radios, and bring your people in.",
+    `Open this link and sign in as ${email}. It works once, within ${INVITE_DAYS} days:`,
+    { link },
+    "If you'd rather not, ignore this email: nothing happens.",
+  ]);
 }
 
 /**
  * Emails the Invite's link to the applicant through the outbox, and answers with it, so
- * the Beta area can show it to copy. An outbox that fails outright is one that didn't send.
+ * the Beta area can show it to copy when it didn't go.
  */
 async function emailInvite(c: StewardCtx, a: Application, i: Invite, token: string, status: number): Promise<Response> {
   const link = new URL(`/portal/?invite=${token}`, c.url.origin).href;
-  const emailed = await outboxOf(c.env).send(inviteEmail(a.name, i.email, link)).catch(() => false);
+  const emailed = await outboxOf(c.env).send(inviteEmail(a.name, i.email, link));
   return json({ ...shown(i), link, emailed }, status);
 }
 

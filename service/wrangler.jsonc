@@ -64,7 +64,11 @@
     // Cloudflare account it is in. Not secrets. The sync also needs the secret
     // CF_ACCESS_API_TOKEN: without it (as under `wrangler dev`) the sync is off.
     "CF_ACCOUNT_ID": "e30340ceb453e4498e205a64f7f94792",
-    "ACCESS_GROUP_ID": "f52a8a01-5708-4650-9086-9daeb65ebeb4"
+    "ACCESS_GROUP_ID": "f52a8a01-5708-4650-9086-9daeb65ebeb4",
+    // The address the service's emails are from, as "Pop's Radio" (#496, src/outbox.ts), sent
+    // through Mailjet with the MAILJET_API_KEY and MAILJET_SECRET_KEY secrets. It must be a
+    // validated sender in Mailjet. Moves to the product's own domain with #437.
+    "EMAIL_FROM": "popsradio@chrisbarlow.nz"
   },
   // Free-plan Durable Objects must be SQLite-backed.
   "migrations": [
@@ -82,4 +86,8 @@
   // CF_ACCESS_API_TOKEN is the Access group sync's secret (#490, src/access-group.ts):
   // `wrangler secret put CF_ACCESS_API_TOKEN`. With CF_ACCOUNT_ID and ACCESS_GROUP_ID above,
   // it turns the sync on; see service/README.md "Getting past Access".
+  //
+  // MAILJET_API_KEY and MAILJET_SECRET_KEY are Mailjet's key pair for the outbox (#496):
+  // `wrangler secret put` each. Without them the service sends no email, and the Portal
+  // shows links to copy.
 }
