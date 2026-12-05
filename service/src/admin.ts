@@ -403,7 +403,7 @@ async function accounts(env: Env, who: string, steward: boolean): Promise<Respon
       const role = await reg.roleOf(who);
       if (role === null) return null;
       const deleting = await reg.deleting();
-      return { account, name: await reg.name(), role, ...(role === "owner" && { suspended: await reg.suspended() }), ...(deleting && { deleting }) };
+      return { account, name: await reg.accountName(), role, ...(role === "owner" && { suspended: await reg.suspended() }), ...(deleting && { deleting }) };
     }),
   );
   return json({ who: who.toLowerCase(), steward, list: list.filter((a) => a !== null) });
