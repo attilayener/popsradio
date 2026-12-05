@@ -139,7 +139,12 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (applyExtras(intent)) { offChannel(); gen++; fetchList("the Channel service changed") }
+        if (applyExtras(intent)) {
+            offChannel()
+            channels = emptyList(); ref = null // another service's Channels
+            refresh()
+            fetchList("the Channel service changed")
+        }
     }
 
     override fun onStart() {
@@ -190,6 +195,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         ticker.removeCallbacks(pollTick); ticker.removeCallbacks(listTick)
         client?.stop()
         client = null
+        onChannel.restarted(); whosOn.clear(); you = 0 // off the Channel: the screen mustn't say READY
         radioService(false)
     }
 
@@ -750,7 +756,11 @@ class MainActivity : Activity(), ChannelClient.Events {
         val who = if (state == State.LISTENING || state == State.WAIT) talker?.let { known[it] ?: "Someone" } else null
         talkerLine.text = who ?: ""
         talkerLine.visibility = if (who != null) View.VISIBLE else View.GONE
-        strip.text = if (whosOn.count == 0) "#$channel" else "#$channel · ${whosOn.count} on"
+        strip.text = when {
+            channel.isEmpty() -> "" // no Channel list yet
+            whosOn.count == 0 -> "#$channel"
+            else -> "#$channel · ${whosOn.count} on"
+        }
         showPanel()
         showMode()
         note.text = extra ?: ""
