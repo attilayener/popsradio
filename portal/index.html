@@ -77,6 +77,23 @@
   </div>
   <!-- Today's use of the daily quota of transcribed minutes (#342), for Owners and Admins. -->
   <p id="quota" class="small muted" hidden></p>
+  <!-- The Account's region (#344), for Owners and Admins: where its new Channels are made.
+       An Owner may change it; existing Channels stay where they are. -->
+  <div id="region-bar" class="region-bar" hidden>
+    <p id="region-line" class="small muted"></p>
+    <button id="region-change" class="btn small" type="button" hidden>Change region</button>
+  </div>
+  <form id="region-form" class="add region-form" novalidate hidden aria-labelledby="region-title">
+    <h3 id="region-title">Change the Account's region</h3>
+    <label for="region-select">Its region</label>
+    <select id="region-select" name="region" aria-describedby="region-note"></select>
+    <p id="region-note" class="small"></p>
+    <div class="row">
+      <button id="region-save" class="btn primary" type="submit">Change the region</button>
+      <button id="region-cancel" class="btn" type="button">Cancel</button>
+    </div>
+    <p id="region-problem" class="problem" role="alert" hidden></p>
+  </form>
 
   <p id="status" class="status" role="status" aria-live="polite" hidden></p>
   <p id="no-role" class="note" hidden></p>

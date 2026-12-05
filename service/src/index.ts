@@ -86,6 +86,8 @@ export const ROUTES: Route[] = [
   { path: "/portal/api/quota", methods: ["GET"], handle: portalApi },
   // An Owner deletes the Account, or cancels that (#345).
   { path: "/portal/api/account/deletion", methods: ["POST", "DELETE"], handle: portalApi },
+  // The Account's region (#344): where its new Channels are made.
+  { path: "/portal/api/region", methods: ["GET", "PUT"], handle: portalApi },
   // The beta (#331): applying from the site, and the Steward area, which names no Account.
   { path: "/beta/turnstile", methods: ["GET", "OPTIONS"], handle: betaPublic },
   { path: "/beta/apply", methods: ["POST", "OPTIONS"], handle: betaPublic },

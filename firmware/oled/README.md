@@ -6,6 +6,10 @@ A test rig for a panel, not a Radio. It shows the platform Radio's screens on a 
 
 *Drawn on a computer by [`render/`](render), from the same code the board runs. Not a photo.*
 
+## Buying the panel
+
+No NZ shop stocked a 2.42 inch SSD1309 when we looked. [This module on AliExpress](https://www.aliexpress.com/item/4000002579405.html) has the 7-pin header. Pick the variant "2.42 SPI White Weld", which looks to come with the header pins soldered on. On 5 December 2026 it cost NZ$7.29 with the new-shopper deal (one per shopper), or about NZ$17.50 normally, plus GST, with free shipping. Get an SPI variant. The I2C ones come set up for I2C, and this rig only speaks SPI.
+
 ## Wiring
 
 | OLED pin | ESP32-S3 pin |

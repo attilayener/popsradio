@@ -663,6 +663,9 @@ check((await fetch(`${BASE}/portal/api/me`)).status === 401, "GET /portal/api/me
 // Linking a Radio to a Person and a Person's Channels (#340) are an Owner's or Admin's, behind Access.
 check((await fetch(`${BASE}/portal/api/radios/${myRef}/person`, { method: "PUT", body: "{}" })).status === 401, "PUT /portal/api/radios/<ref>/person without an Access token is 401");
 check((await fetch(`${BASE}/portal/api/people/x%40example.com/channels`, { method: "PUT", body: "{}" })).status === 401, "PUT /portal/api/people/<who>/channels without an Access token is 401");
+// The Account's region (#344) is an Owner's or Admin's to see and an Owner's to change, behind Access.
+check((await fetch(`${BASE}/portal/api/region`)).status === 401, "GET /portal/api/region without an Access token is 401");
+check((await fetch(`${BASE}/portal/api/region`, { method: "PUT", body: JSON.stringify({ region: "weur" }) })).status === 401, "PUT /portal/api/region without an Access token is 401");
 check((await fetch(`${BASE}/portal/api/me/radios/${"0".repeat(32)}`, { method: "DELETE" })).status === 401, "DELETE /portal/api/me/radios/<ref> without an Access token is 401");
 
 // The beta (#331): an Application from the site, with Turnstile's test keys

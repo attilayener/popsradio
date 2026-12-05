@@ -54,9 +54,12 @@ idf.py menuconfig             # "Pop's Radio": the Channel, this Radio's name, a
 ```sh
 make -C core test          # the protocol, turn-taking, playout and sounds
 make -C firmware/render    # writes render/puck-screens.png, and checks which touches reach the talk button
+make -C firmware/render live   # the screen in a window to press and play with
 ```
 
 `render/` builds the real `main/ui.c` against LVGL, so the picture is what the puck would draw. It needs `idf.py build` to have run once, to fetch LVGL, and it uses `sips`, so it runs on macOS. When a change alters a screen, run it and put the new picture in the pull request.
+
+`make live` opens the same `main/ui.c` in a window, cut to the round glass. It needs SDL2 (`brew install sdl2`). The mouse is the finger, and the window plays the Channel with keys, which it lists when it starts: space is BOOT (hold it), `c` joins or drops the Channel, `t` starts or ends another Member's Turn, `p` is Private, `w` is Wi-Fi, `u` is USB power, and `s` saves the glass to `render/build/live-N.bmp`. `render/build/live "c s"` plays keys a second apart and quits after the last, for a picture without touching anything. The Channel here is a stand-in for `session.c`, enough to reach every screen, and there's no sound.
 
 ## Not done yet
 

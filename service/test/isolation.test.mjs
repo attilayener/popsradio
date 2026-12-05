@@ -358,6 +358,9 @@ export const CASES = {
   // Owner gets past the role rule.
   ...deletionRoutes("/portal/api"),
   ...deletionRoutes("/admin"),
+  // The Account's region (#344) names nothing: the credential's own Account's. Changing it changes A's only.
+  "GET /portal/api/region": { implicit: () => [{ path: "/portal/api/region" }] },
+  "PUT /portal/api/region": { implicit: () => [{ path: "/portal/api/region", method: "PUT", body: { region: "weur" } }, { path: "/portal/api/region", method: "PUT", body: { region: "eeur" } }] },
   // Signing out a Radio (#339): B's Radio is no Radio of anyone's in A. Every role gets as far as that.
   "DELETE /portal/api/me/radios/:ref": { on: "radios", aimed: (t) => [{ path: `/portal/api/me/radios/${t.ref}`, method: "DELETE" }], refused: { ...portalOnly(404), person: 404 } },
   // Adding a Person or making an Invite (#338) with one of B's Channels: no such Channel in A.

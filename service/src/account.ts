@@ -83,6 +83,7 @@ export type Action =
   | "changed Person Channels"
   | "quota changed"
   | "created Account"
+  | "region changed"
   | "suspended"
   | "restored"
   | "deletion started"
@@ -140,6 +141,9 @@ export interface PersonEntry {
  *
  * `created Account` (#336) is an Account's first entry, by the Person who started it from
  * their Invite, its first Owner: `ref` null, `name` the Account's name, and `region` its region.
+ *
+ * `region changed` (#344), by the Owner who changed it, has `ref` and `name` null, the
+ * region before in `from` and after in `region`. It applies to new Channels only.
  *
  * `suspended` and `restored` (#343), by the Steward who did it, have `ref` and `name` null.
  *
@@ -648,6 +652,19 @@ export class Account extends DurableObject<Env> {
     return this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'region'").toArray()[0]?.value ?? null;
   }
 
+  /**
+   * An Owner changes the Account's region (#344, spec #327 "Regions"), with one `region
+   * changed` entry: new Channels are made there from now on. Existing Channels stay where
+   * they are. "same" if it is that region already, which writes nothing.
+   */
+  setRegion(region: string, by: string): { region: string } | "same" {
+    const from = this.region();
+    if (region === from) return "same";
+    this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('region', ?)", region);
+    this.record(by, "region changed", { ...(from !== null && { from }), region });
+    return { region };
+  }
+
   /** The Account's Persons, their roles, and their Channels in the Account's order. */
   people(): PersonEntry[] {
     return this.sql
@@ -965,7 +982,7 @@ export class Account extends DurableObject<Env> {
       c.region ?? null,
     );
     const what = c.region !== undefined
-      ? `${c.name} in ${c.region}`
+      ? c.name === undefined ? `${c.from ?? "none"} -> ${c.region}` : `${c.name} in ${c.region}`
       : c.minutes !== undefined
       ? `${c.from} -> ${c.minutes} minutes`
       : c.order

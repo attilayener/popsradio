@@ -17,8 +17,8 @@
 import { Radio } from "./talk-radio.js";
 import { createPlayer } from "./talk-player.js";
 import { openMic } from "./talk-mic.js";
-import { sendTurn, olderTranscripts } from "./talk-transcript.js";
-import { mergeLines, timeOf, who } from "./talk-log.js";
+import { sendTurn, olderTranscripts, TranscriptsPaused } from "./talk-transcript.js";
+import { mergeLines, timeOf, who, pausedLine } from "./talk-log.js";
 import { safeBase, CODEC_PCM } from "./talk-wire.js";
 import { privateChip } from "./talk-private.js";
 import { chooseSendCodec, codecSource, CODEC_OPUS } from "./talk-codec.js";
@@ -68,11 +68,13 @@ let log = []; // newest first: { name, you, text, at }
 let more = false; // the service may keep Transcripts older than the oldest shown
 let loading = false;
 let joins = 0; // goes up when the list is replaced, so an answer for the old list is dropped
+let paused = null; // when the Account's Transcripts resume, while they're paused (#370)
 
 async function sendOwnTurn(turn) {
   try {
     await sendTurn(base, store.get("token"), store.get("channel"), turn);
   } catch (e) {
+    if (e instanceof TranscriptsPaused) return radio?.pause(e.resumes); // the paused line says it, not an error
     console.warn("talk: no Transcript:", e.message);
     addTranscript({ name: store.get("name"), you: true, text: `(No Transcript: ${e.message})` });
   }
@@ -120,7 +122,15 @@ const atEnd = new IntersectionObserver((seen) => { if (seen.at(-1).isIntersectin
 function drawLog() {
   const now = Date.now();
   older.textContent = loading ? "Loading older Transcripts…" : "";
-  $("transcripts").replaceChildren(...log.map((l) => {
+  // Where the newest Transcript sits; older ones stay listed under it.
+  const pausedItem = [];
+  if (paused != null) {
+    const li = document.createElement("li");
+    li.className = "paused";
+    li.textContent = pausedLine(paused, now);
+    pausedItem.push(li);
+  }
+  $("transcripts").replaceChildren(...pausedItem, ...log.map((l) => {
     const li = document.createElement("li");
     const head = document.createElement("div");
     head.className = "head";
@@ -142,7 +152,7 @@ function drawLog() {
   atEnd.disconnect();
   if (more) atEnd.observe(older);
 }
-setInterval(() => { if (log.length && !$("radio").hidden) drawLog(); }, 60_000); // "7:51" turns into "Yesterday 7:51"
+setInterval(() => { if ((log.length || paused != null) && !$("radio").hidden) drawLog(); }, 60_000); // "7:51" turns into "Yesterday 7:51"
 
 // Private (#125): the Channel's mode is on the Private control (#136), filled when Private.
 // A flip, anyone's, shows who did it for 5 s and plays two notes.
@@ -255,6 +265,10 @@ function render(v) {
   $("private-text").textContent = chip.text;
   $("private").disabled = !v.you; // off the Channel, a flip would go nowhere
   $("radio").classList.toggle("private", v.private);
+  if (v.paused !== paused) {
+    paused = v.paused;
+    drawLog();
+  }
   showMode();
   const ul = $("members");
   ul.replaceChildren(...v.members.map((m) => {

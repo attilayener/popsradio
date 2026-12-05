@@ -11,7 +11,8 @@ import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvi
 import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=345-delete";
 import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=345-delete";
 import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=345-delete";
-import { defaultRegion, regionChoices, regionNote, accountNameProblem, startedText } from "./start.js?v=345-delete";
+import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=345-delete";
+import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=345-delete";
 
 let accounts = []; // the Person's Accounts, with their role in each (#337)
 let current = null; // the chosen Account's id, which every call names
@@ -748,6 +749,8 @@ function openAccount() {
   $("manage").hidden = true;
   $("no-role").hidden = true;
   $("quota").hidden = true;
+  $("region-bar").hidden = true;
+  $("region-form").hidden = true;
   $("mine").hidden = true;
   $("deleting").hidden = true;
   $("delete-account").hidden = true;
@@ -798,6 +801,7 @@ function openAccount() {
   $("manage").hidden = false;
   loadPeople();
   loadQuota();
+  loadRegion(a.role);
   return act(() => api.list());
 }
 
@@ -841,6 +845,63 @@ $("cancel-deletion").onclick = async () => {
   await start(current);
   say("Cancelled. The Account is open again, as it was.");
 };
+/**
+ * The Account's region (#344): one line, and for an Owner a way to change it. The line
+ * says where the region is really served from, when that differs; so does the change.
+ */
+async function loadRegion(role) {
+  const shown = current;
+  try {
+    const region = await api.region();
+    if (current !== shown || !region) return; // every Account has one; an Account without shows no line
+    showRegion(region, role === "owner");
+  } catch {
+    // Only a line, as the quota's is.
+  }
+}
+
+/** The region menu's options, `chosen` selected: starting an Account (#336) and changing its region (#344). */
+const regionOptions = (chosen) => regionChoices(chosen).map((r) => el("option", { value: r.value, textContent: r.text, selected: r.selected }));
+
+function showRegion(region, owner) {
+  $("region-line").textContent = regionLine(region);
+  $("region-bar").hidden = false;
+  $("region-change").hidden = !owner;
+  $("region-form").hidden = true;
+  const select = $("region-select");
+  const note = () => ($("region-note").textContent = regionChangeNote(region, select.value));
+  const close = () => {
+    $("region-form").hidden = true;
+    $("region-change").hidden = false;
+    $("region-change").focus();
+  };
+  $("region-change").onclick = () => {
+    select.replaceChildren(...regionOptions(region));
+    note();
+    $("region-problem").hidden = true;
+    $("region-change").hidden = true;
+    $("region-form").hidden = false;
+    select.focus();
+  };
+  select.onchange = note;
+  $("region-cancel").onclick = close;
+  $("region-form").onsubmit = async (e) => {
+    e.preventDefault();
+    if (select.value === region) return close();
+    $("region-save").disabled = true;
+    try {
+      const got = await api.setRegion(select.value);
+      showRegion(got.region, owner);
+      say(regionChangedText(got.region));
+      loadChanges(); // its `region changed` entry
+    } catch (err) {
+      $("region-problem").textContent = err.message;
+      $("region-problem").hidden = false;
+    } finally {
+      $("region-save").disabled = false;
+    }
+  };
+}
 
 $("account").onchange = (e) => {
   current = e.target.value;
@@ -903,7 +964,7 @@ async function offerInvite(token) {
 function offerStart(token, inv) {
   const region = $("start-region");
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  region.replaceChildren(...regionChoices(defaultRegion(inv.region, timeZone)).map((r) => el("option", { value: r.value, textContent: r.text, selected: r.selected })));
+  region.replaceChildren(...regionOptions(defaultRegion(inv.region, timeZone)));
   const noteRegion = () => {
     const note = regionNote(region.value);
     $("start-region-note").textContent = note ?? "";

@@ -49,6 +49,9 @@ const ROUTES = [
   // A Person's own view and their own Radios (#339), whatever their role.
   ["GET", "/me", undefined, 200, 200, 200],
   ["DELETE", "/me/radios/0123456789abcdef0123456789abcdef", undefined, 404, 404, 404],
+  // The Account's region (#344): Owners and Admins see it; only an Owner changes it.
+  ["GET", "/region", undefined, 200, 200, 403],
+  ["PUT", "/region", { region: "weur" }, 200, 403, 403],
 ];
 
 for (const [i, role] of ["owner", "admin", "none"].entries()) {
