@@ -11,10 +11,13 @@ final class RadioModel: ObservableObject {
     @Published private(set) var settings: RadioSettings
     /// The Floor's screen over READY while talking (#300), or nil for the Channel's own.
     @Published private(set) var talk: TalkScreen?
+    /// The Talker's name while someone else's Turn is heard: LISTENING (#301).
+    @Published private(set) var listeningTo: String?
 
     private var session: ChannelSession?
     private var talkController: TalkController?
     private var inForeground = false
+    private lazy var playback: Playback = makePlayback()
     /// Debug builds in CI: hold the button once on the Channel, with a tone for the microphone.
     private let testTurn: TestTurn?
 
@@ -35,6 +38,7 @@ final class RadioModel: ObservableObject {
         inForeground = false
         talkController?.release()
         session?.stop()
+        playback.stop()
         refresh()
     }
 
@@ -81,21 +85,44 @@ final class RadioModel: ObservableObject {
             s.onMessage = { [weak self, weak t] message in
                 MainActor.assumeIsolated {
                     t?.heard(message)
+                    self?.playback.heard(message)
                     if case .joined = message {
                         self?.testTurn?.begin(press: { self?.press() }, release: { self?.release() })
                     }
                 }
             }
+            s.onFrame = { [weak self] frame in MainActor.assumeIsolated { self?.playback.heard(frame) } }
             session = s
             talkController = t
         }
         session?.start()
+        do {
+            try playback.start()
+        } catch {
+            AppLog.line("Audio: no output: \(error.localizedDescription)")
+        }
         refresh()
+    }
+
+    private func makePlayback() -> Playback {
+        let p = Playback(output: SpeakerOutput(), deliver: { work in DispatchQueue.main.async(execute: work) })
+        p.onChange = { [weak self] in MainActor.assumeIsolated { self?.refresh() } }
+        p.onTurnStarted = { [weak self] talker in
+            MainActor.assumeIsolated { AppLog.line("Turn playing: \(self?.name(of: talker) ?? "Someone")") }
+        }
+        p.onTurnFinished = { report in AppLog.line(report.logLine) }
+        return p
+    }
+
+    /// The last name this Radio saw for the Talker with this sender id, "Someone" only if it never saw one.
+    private func name(of talker: UInt16) -> String {
+        session?.name(of: talker) ?? "Someone"
     }
 
     private func refresh() {
         screen = session?.screen ?? .connecting
         members = session?.members ?? []
         talk = talkController?.screen
+        listeningTo = screen == .ready ? playback.talker.map(name(of:)) : nil
     }
 }

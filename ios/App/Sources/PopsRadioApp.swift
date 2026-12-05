@@ -48,6 +48,9 @@ struct RadioView: View {
                 Text(headline)
                     .font(.system(size: 44, weight: .heavy))
                     .multilineTextAlignment(.center)
+                if let talker = radio.listeningTo {
+                    Text("\(talker) is talking").font(.title2.bold()).multilineTextAlignment(.center)
+                }
                 if let detail {
                     Text(detail).font(.body).multilineTextAlignment(.center)
                 }
@@ -82,6 +85,7 @@ struct RadioView: View {
         case .wait, .notConnected: return Color(hex: 0xC77C02)
         case nil: break
         }
+        if radio.listeningTo != nil { return Color(hex: 0x2E7D32) }
         switch radio.screen {
         case .ready: return Color(hex: 0x4A4A4A)
         default: return Color(hex: 0x555555)
@@ -105,6 +109,7 @@ struct RadioView: View {
         case .notConnected: return "NOT CONNECTED"
         case nil: break
         }
+        if radio.listeningTo != nil { return "LISTENING" }
         switch radio.screen {
         case .ready: return "READY"
         case .connecting: return "CONNECTING"
