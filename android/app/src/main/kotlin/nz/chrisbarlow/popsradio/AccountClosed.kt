@@ -12,7 +12,7 @@ class AccountClosed {
     var isClosed = false
         private set
     private var notBefore = 0L
-    private var lastPress = Long.MIN_VALUE / 2
+    private var lastPress = Long.MIN_VALUE / 2 // no press yet; halved so `now - lastPress` can't overflow
 
     /** Closed with `closed`, or a 423: no check before [retryMs] from [now]. Says how long that is. A later answer never shortens it. */
     fun closed(now: Long, retryMs: Long): Long {

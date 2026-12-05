@@ -191,6 +191,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         client?.stop()
         client = null
         onChannel.restarted(); whosOn.clear(); you = 0 // off the Channel: the screen mustn't say READY
+        if (closed.isClosed) onChannel.accountClosed() // still CLOSED when Pop comes back to it
         radioService(false)
     }
 
@@ -342,7 +343,8 @@ class MainActivity : Activity(), ChannelClient.Events {
             is RadioLink.Listed.Problem -> {
                 Log.w(TAG, "Channel list: ${got.why}")
                 if (client?.live != true) { dropNote = got.why; refresh(wake = !closed.isClosed) }
-                ticker.postDelayed(listTick, listBackoff.next())
+                // Still closed as far as it knows: no sooner than a closed Account's wait (RFC 0008).
+                ticker.postDelayed(listTick, if (closed.isClosed) ChannelPlan.CLOSED_WAIT_MS else listBackoff.next())
             }
         }
     }
@@ -356,10 +358,13 @@ class MainActivity : Activity(), ChannelClient.Events {
         val wait = closed.closed(SystemClock.elapsedRealtime(), retryMs)
         Log.i(TAG, "The Account is closed ($why): checking again in ${wait / 1_000} s")
         client?.stop(); client = null
+        // Off the Channel for what may be days: no microphone service, wake lock or Wi-Fi lock.
+        radioService(false)
         onChannel.accountClosed(); whosOn.clear(); you = 0; waiting = false; dropNote = null
         ticker.removeCallbacks(graceOver)
         ticker.removeCallbacks(listTick)
-        ticker.postDelayed(listTick, wait)
+        // In use, check again after the wait; asleep, onStart checks once it's back in use.
+        if (getSystemService(PowerManager::class.java).isInteractive) ticker.postDelayed(listTick, wait)
         showTranscripts()
         refresh(wake = false)
     }
