@@ -411,7 +411,9 @@ export function changeParts(e) {
     case "created Account": // its first entry (#336), by its first Owner
       return ["started the Account ", name, ...(e.region ? [` in ${regionText(e.region)}`] : [])];
     case "region changed": // by an Owner (#344): for new Channels only
-      return [`changed the Account's region from ${regionText(e.from)} to ${regionText(e.region)}, for new Channels`];
+      return e.from
+        ? [`changed the Account's region from ${regionText(e.from)} to ${regionText(e.region)}, for new Channels`]
+        : [`set the Account's region to ${regionText(e.region)}, for new Channels`];
     case "quota changed": // by a Steward (#342)
       return [`set the daily Transcripts quota from ${e.from} to ${minutesText(e.minutes)}`];
     case "renamed":

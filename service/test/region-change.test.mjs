@@ -67,7 +67,8 @@ test("changing the region writes one `region changed` entry, by the Owner, from 
   assert.deepEqual(e, { admin: AS.owner, action: "region changed", ref: null, name: null, from: "oc", region: "sam" });
   // And the Portal's record shows it.
   const seen = await call(w, "/portal/api/changes?limit=1", { as: AS.owner });
-  assert.equal(seen.body.list[0].action, "region changed");
+  const { at: seenAt, ...shown } = seen.body.list[0];
+  assert.deepEqual(shown, e);
 });
 
 test("an Admin or a plain Person can't change the region, and nothing is written", async () => {

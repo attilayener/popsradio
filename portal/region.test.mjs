@@ -66,4 +66,7 @@ test("the region's calls: GET and PUT /portal/api/region, naming the Account", a
 test("Recent changes: the region changed, from and to, for new Channels", () => {
   const e = { at: "2026-12-05T01:02:03.000Z", admin: "chris@example.com", action: "region changed", ref: null, name: null, from: "oc", region: "weur" };
   assert.equal(changeText(e), "changed the Account's region from Oceania to Western Europe, for new Channels");
+  // An Account that had no region before says only where it is now.
+  const { from, ...first } = e;
+  assert.equal(changeText(first), "set the Account's region to Western Europe, for new Channels");
 });

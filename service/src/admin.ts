@@ -558,10 +558,13 @@ async function changes(c: Ctx): Promise<Response> {
   return json({ list: await c.reg.changes(limit) });
 }
 
+/** The answer to a region not one of src/region.ts's (#336, #344). */
+const badRegion = () => json({ error: `Give a region: one of ${REGIONS.join(", ")}` }, 400);
+
 /** An Owner changes the Account's region (#344): new Channels only; existing ones stay where they are. */
 async function setRegion(c: Ctx): Promise<Response> {
   const b = await body(c.request);
-  if (!isRegion(b?.region)) return json({ error: `Give a region: one of ${REGIONS.join(", ")}` }, 400);
+  if (!isRegion(b?.region)) return badRegion();
   const done = await c.reg.setRegion(b.region, c.by);
   return done === "same" ? json({ error: "The Account is in that region already" }, 409) : json(done);
 }
@@ -785,7 +788,7 @@ function accountName(n: unknown): string | null {
 async function startAccount(env: Env, who: string, hash: string, b: Record<string, unknown> | null, t: number): Promise<Response> {
   const name = accountName(b?.name);
   if (name === null) return json({ error: `Give the Account a name: 1 to ${ACCOUNT_NAME_MAX} characters` }, 400);
-  if (!isRegion(b?.region)) return json({ error: `Give a region: one of ${REGIONS.join(", ")}` }, 400);
+  if (!isRegion(b?.region)) return badRegion();
   const region = b.region;
   const dir = directory(env);
   const used = await dir.useInvite(hash, who, t);

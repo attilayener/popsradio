@@ -809,12 +809,15 @@ async function loadRegion(role) {
   const shown = current;
   try {
     const region = await api.region();
-    if (current !== shown) return;
+    if (current !== shown || !region) return; // every Account has one; an Account without shows no line
     showRegion(region, role === "owner");
   } catch {
     // Only a line, as the quota's is.
   }
 }
+
+/** The region menu's options, `chosen` selected: starting an Account (#336) and changing its region (#344). */
+const regionOptions = (chosen) => regionChoices(chosen).map((r) => el("option", { value: r.value, textContent: r.text, selected: r.selected }));
 
 function showRegion(region, owner) {
   $("region-line").textContent = regionLine(region);
@@ -823,8 +826,13 @@ function showRegion(region, owner) {
   $("region-form").hidden = true;
   const select = $("region-select");
   const note = () => ($("region-note").textContent = regionChangeNote(region, select.value));
+  const close = () => {
+    $("region-form").hidden = true;
+    $("region-change").hidden = false;
+    $("region-change").focus();
+  };
   $("region-change").onclick = () => {
-    select.replaceChildren(...regionChoices(region).map((r) => el("option", { value: r.value, textContent: r.text, selected: r.selected })));
+    select.replaceChildren(...regionOptions(region));
     note();
     $("region-problem").hidden = true;
     $("region-change").hidden = true;
@@ -832,14 +840,10 @@ function showRegion(region, owner) {
     select.focus();
   };
   select.onchange = note;
-  $("region-cancel").onclick = () => {
-    $("region-form").hidden = true;
-    $("region-change").hidden = false;
-    $("region-change").focus();
-  };
+  $("region-cancel").onclick = close;
   $("region-form").onsubmit = async (e) => {
     e.preventDefault();
-    if (select.value === region) return $("region-cancel").onclick();
+    if (select.value === region) return close();
     $("region-save").disabled = true;
     try {
       const got = await api.setRegion(select.value);
@@ -916,7 +920,7 @@ async function offerInvite(token) {
 function offerStart(token, inv) {
   const region = $("start-region");
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  region.replaceChildren(...regionChoices(defaultRegion(inv.region, timeZone)).map((r) => el("option", { value: r.value, textContent: r.text, selected: r.selected })));
+  region.replaceChildren(...regionOptions(defaultRegion(inv.region, timeZone)));
   const noteRegion = () => {
     const note = regionNote(region.value);
     $("start-region-note").textContent = note ?? "";
