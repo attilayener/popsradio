@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The phone flavour's screens (#428, #429), merged into src/main's manifest. -->
+<!-- The phone flavour's screens and service (#428, #429, #430), merged into src/main's manifest. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- RadioService (#430) plays heard Turns with the screen off: Android 14's type for that.
+         src/main has the microphone's type, and POST_NOTIFICATIONS for its notification. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <application>
         <!-- Portrait on any phone (#429). singleTask, so a debug build's `am start` extras
              come to the running screen. -->
@@ -14,5 +17,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Stays on the Channel with the screen off, with its notification and the headset
+             button (#430). Typed for both; it starts as mediaPlayback alone until the
+             microphone is allowed. -->
+        <service
+            android:name=".RadioService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|mediaPlayback" />
     </application>
 </manifest>

@@ -9,7 +9,6 @@ import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
-import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -36,31 +35,28 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.time.LocalDate
-import java.util.concurrent.Executors
 
 /**
  * The phone's radio screen (#429): the same Radio as the R1, on the shared Overline code in
- * src/main, laid out for a touch screen in portrait from 320 dp wide, with large text.
+ * src/main, laid out for a touch screen in portrait from 320 dp wide, with large text. It draws
+ * the [PhoneRadio], which holds the Channel connection and stays on the Channel when this screen
+ * goes, with the screen off or the app in the background ([RadioService], #430).
  *
  * - **Pairing:** with no Channels it shows the pairing screen ([PairingScreen]), and once an
  *   Admin adds it in the Portal it joins the first Channel on its Channel list, by reference.
  * - **Channels:** a swipe left or right moves along the Channel list ([Swipe]); a tap on the
- *   Channel name shows the whole list to pick from.
+ *   Channel name shows the whole list to pick from, and Leave.
  * - **Talking:** a big HOLD TO TALK button, with every state's word and colour ([RadioState]),
  *   the Members' names and the Radio sounds. The microphone is asked for at the first press.
  * - **Transcripts:** newest first, the paused line where the newest sits, and the Private chip.
- *
- * It's on the Channel while it's in front. Staying on with the screen off is the next ticket.
  *
  * A debug build can be pointed at another Channel service, such as `wrangler dev`, and can send
  * a test tone in place of the microphone (CI's emulator has none). Both are remembered:
  *   adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es service ws://10.0.2.2:8787
  *   adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es mic tone   # or voice
  */
-class MainActivity : Activity(), ChannelClient.Events {
-    private val onChannel = OnChannel()
-    /** Why it last went off the Channel, for under CONNECTING. */
-    private var dropNote: String? = null
+class MainActivity : Activity(), PhoneRadio.Screen {
+    private lateinit var radio: PhoneRadio
     /** What the screen shows now, or null before the first state is drawn. */
     private var shown: RadioState? = null
 
@@ -79,37 +75,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     private lateinit var pairing: PairingScreen
     private lateinit var pairingScroll: ScrollView
 
-    private var client: ChannelClient? = null
-    private lateinit var cues: CuePlayer
-    private lateinit var keys: RadioKeys
-    private lateinit var link: RadioLink
-    private val net = Executors.newSingleThreadExecutor()
     private val ticker = Handler(Looper.getMainLooper())
-    /** The Channel service: the built-in one, or a debug build's `--es service`. */
-    private var serviceUrl = BuildConfig.SERVICE_URL
-    /** "tone" in a debug build: the test tone in place of the microphone. */
-    private var testTone = false
-    /** The microphone of the Channel joined last, to mute while a cue plays; null for the test tone. */
-    private var mic: MicSource? = null
-
-    private var channels: List<Channel> = emptyList()
-    private var ref: String? = null
-    private val channel get() = ChannelPlan.nameOf(channels, ref) ?: ""
-    /** Goes up whenever the screen stops or the service changes, so an answer from before is dropped. */
-    private var gen = 0
-    private val listBackoff = ChannelPlan.Backoff()
-
-    private var you = 0
-    private val whosOn = WhosOn()
-    /** The last name each sender id had on this Channel, kept after they leave, for a late Transcript. */
-    private val known = mutableMapOf<Int, String>()
-    private var talker: Int?
-        get() = whosOn.talker
-        set(v) { whosOn.talker = v }
-    private var buttonDown = false
-    private var waiting = false // denied, with the button still down
-
-    private val transcripts = TranscriptList()
     private var drawnOn: LocalDate? = null
     private var chipShows: Boolean? = null
     private var pausedShows: String? = null
@@ -117,180 +83,73 @@ class MainActivity : Activity(), ChannelClient.Events {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         volumeControlStream = AudioManager.STREAM_MUSIC // the volume keys set what Turns play at
-        keys = RadioKeys(this)
-        applyExtras(intent)
+        radio = PhoneRadio.get(this)
         buildUi()
-        cues = CuePlayer()
-    }
-
-    override fun onDestroy() {
-        offChannel()
-        net.shutdownNow()
-        cues.release()
-        super.onDestroy()
+        radio.applyExtras(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val before = testTone
-        if (applyExtras(intent)) {
-            offChannel()
-            channels = emptyList(); ref = null // another service's Channels
-            refresh()
-            fetchList("the Channel service changed")
-        } else if (testTone != before && client?.live == true) ref?.let { join(it) }
+        radio.applyExtras(intent)
     }
 
     override fun onStart() {
         super.onStart()
-        // The Channel list says where to be, or that it's the pairing screen (RFC 0004: fetched at start).
-        fetchList("starting")
+        radio.attach(this)
         ticker.post(tick)
     }
 
     override fun onStop() {
         ticker.removeCallbacks(tick)
-        offChannel() // on the Channel only while in front, until the next ticket
+        ticker.removeCallbacks(endBanner)
+        radio.detach(this) // on a Channel, it stays on (#430)
         super.onStop()
     }
 
-    /** Reads a debug build's extras and remembers them. Says whether the Channel service changed. */
-    private fun applyExtras(i: Intent): Boolean {
-        val prefs = getSharedPreferences("radio", MODE_PRIVATE)
-        if (BuildConfig.DEBUG) {
-            i.getStringExtra("service")?.let {
-                if (it == "default") prefs.edit().remove("service").apply() else prefs.edit().putString("service", it.trimEnd('/')).apply()
-            }
-            i.getStringExtra("mic")?.let { prefs.edit().putString("mic", it).apply() }
-        }
-        testTone = BuildConfig.DEBUG && prefs.getString("mic", null) == "tone"
-        val service = (if (BuildConfig.DEBUG) prefs.getString("service", null) else null) ?: BuildConfig.SERVICE_URL
-        val changed = !::link.isInitialized || service != serviceUrl
-        if (changed) {
-            serviceUrl = service
-            link = RadioLink(serviceUrl, keys, OkHttpLink(), model = MODEL)
-            Log.i(TAG, "Channel service: $serviceUrl${if (testTone) ", sending a test tone" else ""}")
-        }
-        return changed
+    // PhoneRadio.Screen, all on the main thread.
+
+    override fun draw() {
+        show(radio.shown ?: RadioState.CONNECTING)
+        if (radio.client != null) askForNotifications()
     }
 
-    private fun offChannel() {
-        gen++ // drops any answer still on its way, and stops the pairing screen asking
-        ticker.removeCallbacks(pollTick); ticker.removeCallbacks(listTick)
-        client?.stop()
-        client = null
-        onChannel.restarted(); whosOn.clear(); you = 0
-        buttonDown = false; waiting = false
-    }
-
-    /** Joins the Channel [to], by its reference, leaving the one it was on. */
-    private fun join(to: String) {
-        // Moved while the button is down (the Channel list changed): that press ends with the old Channel.
-        if (buttonDown) { buttonDown = false; onChannel.released() }
-        client?.stop()
-        ref = to
-        hidePairing()
-        Log.i(TAG, "Joining #$channel ($to) of ${channels.joinToString { "#${it.name}" }}")
-        // The last Channel's words and names don't belong on this one (#116).
-        if (transcripts.channel(to)) known.clear()
-        showTranscripts()
-        whosOn.clear(); you = 0; waiting = false
-        onChannel.restarted(); dropNote = null
-        scheduleGraceOver()
-        val source: FrameSource = if (testTone) {
-            mic = null
-            ToneSource { SEND_CODEC }
+    override fun pairing(on: Boolean) {
+        if (on) {
+            if (pairingScroll.visibility != View.VISIBLE) { pairing.waiting(); pairingScroll.visibility = View.VISIBLE }
+            frame.setBackgroundColor(PAIRING_COLOUR)
         } else {
-            val m = MicSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "VOICE_COMMUNICATION", { SEND_CODEC })
-            mic = m
-            OpenAtPress(m)
-        }
-        // TEMPORARY(hack day): the shared test token, baked in from secrets.properties.
-        client = ChannelClient(link, BuildConfig.TEST_TOKEN, to, channel, this, source, SinkFanOut(PlaybackSink(), heardTurns))
-            .also { it.start() }
-        refresh()
-    }
-
-    // The Channel list and the pairing screen (#208, RFC 0003 and 0004), as on the R1. The requests
-    // run one at a time on [net]; their answers come back on the main thread, unless [gen] moved on.
-
-    private fun <T> ask(work: () -> T, then: (T) -> Unit) {
-        val asked = gen
-        net.execute {
-            val answer = try {
-                work()
-            } catch (e: Exception) {
-                Log.w(TAG, "Couldn't ask the Channel service: ${e.message}")
-                ticker.post { if (asked == gen) { ticker.removeCallbacks(listTick); ticker.postDelayed(listTick, listBackoff.next()) } }
-                return@execute
-            }
-            ticker.post { if (asked == gen) then(answer) }
+            pairingScroll.visibility = View.GONE
+            shown?.let { frame.setBackgroundColor(it.colour) }
         }
     }
 
-    private fun fetchList(why: String) {
-        Log.i(TAG, "Fetching the Channel list: $why")
-        ticker.removeCallbacks(listTick)
-        ask({ link.channels() }) { got -> onList(got) }
+    override fun pairingAnswer(got: RadioLink.Pair): Boolean = when (got) {
+        is RadioLink.Pair.Waiting -> pairing.show(got)
+        is RadioLink.Pair.Problem -> { pairing.problem(got.why); false }
+        else -> false
     }
 
-    private val listTick = Runnable { fetchList("checking again") }
-
-    private fun onList(got: RadioLink.Listed) {
-        when (got) {
-            is RadioLink.Listed.Got -> {
-                listBackoff.reset()
-                if (got.changed) Log.i(TAG, "Channel list for ${got.radio}: ${got.list.joinToString { "#${it.name}" }}")
-                channels = got.list
-                val to = ChannelPlan.whereNext(got.list, ref)!!
-                // Still on its Channel: leave the connection alone, and show a new name if it has one.
-                val c = client
-                if (to == ref && c?.live == true) { c.label = channel; refresh() } else join(to)
-                ticker.postDelayed(listTick, ChannelPlan.LIST_EVERY_MS)
-            }
-            RadioLink.Listed.Pairing, RadioLink.Listed.Removed -> showPairing()
-            is RadioLink.Listed.Busy -> ticker.postDelayed(listTick, got.ms)
-            is RadioLink.Listed.Closed -> accountClosed(got.ms)
-            is RadioLink.Listed.Problem -> {
-                Log.w(TAG, "Channel list: ${got.why}")
-                if (client?.live != true) { dropNote = got.why; refresh() }
-                ticker.postDelayed(listTick, listBackoff.next())
-            }
+    override fun transcripts(smooth: Boolean?) {
+        showTranscripts()
+        when (smooth) {
+            true -> transcriptScroll.post { transcriptScroll.smoothScrollTo(0, 0) } // the newest, in view
+            false -> transcriptScroll.post { transcriptScroll.scrollTo(0, 0) }
+            null -> Unit
         }
     }
 
-    /** Off the Channel, onto the pairing screen, asking every 5 s whether an Admin has added this Radio. */
-    private fun showPairing() {
-        if (client != null) Log.i(TAG, "No Channels: the pairing screen")
-        client?.stop(); client = null
-        ticker.removeCallbacks(listTick)
-        channels = emptyList(); ref = null
-        if (pairingScroll.visibility != View.VISIBLE) { pairing.waiting(); pairingScroll.visibility = View.VISIBLE }
-        frame.setBackgroundColor(PAIRING_COLOUR)
-        poll()
+    override fun note(text: String?) = setNote(text)
+
+    override fun modeFlipped() {
+        showMode()
+        ticker.removeCallbacks(endBanner)
+        ticker.postDelayed(endBanner, ChannelMode.BANNER_MS)
     }
 
-    private fun hidePairing() {
-        ticker.removeCallbacks(pollTick)
-        pairingScroll.visibility = View.GONE
-    }
+    private val endBanner = Runnable { showMode() }
 
-    private val pollTick = Runnable { poll() }
-
-    private fun poll() {
-        ticker.removeCallbacks(pollTick)
-        ask({ link.pair() }) { got ->
-            if (pairingScroll.visibility != View.VISIBLE) return@ask
-            when (got) {
-                is RadioLink.Pair.Waiting -> if (pairing.show(got)) Log.i(TAG, "Pairing code ${got.code}")
-                is RadioLink.Pair.Paired -> { Log.i(TAG, "Added as ${got.name}"); fetchList("added in the Portal") }
-                is RadioLink.Pair.Problem -> { Log.w(TAG, "Pairing: ${got.why}"); pairing.problem(got.why) }
-                else -> Unit
-            }
-            if (got !is RadioLink.Pair.Paired) ticker.postDelayed(pollTick, ChannelPlan.pollAfter(got))
-        }
-    }
+    override fun left() = finish()
 
     // The screen.
 
@@ -326,7 +185,7 @@ class MainActivity : Activity(), ChannelClient.Events {
             // The width of the longer label, for both, so the bar doesn't jump on a flip.
             minWidth = (paint.measureText("Private: off") + sp(18) + dp(4) + 2 * dp(10) + 1).toInt()
             setOnClickListener {
-                val c = client
+                val c = radio.client
                 if (c == null || !c.connected) return@setOnClickListener
                 c.setPrivate(!c.mode.private)
             }
@@ -466,17 +325,17 @@ class MainActivity : Activity(), ChannelClient.Events {
                 downX = ev.rawX; downY = ev.rawY
                 val r = android.graphics.Rect()
                 talk.getGlobalVisibleRect(r)
-                mayBeSwipe = !r.contains(ev.rawX.toInt(), ev.rawY.toInt()) && pairingScroll.visibility != View.VISIBLE
+                mayBeSwipe = !r.contains(ev.rawX.toInt(), ev.rawY.toInt()) && !radio.pairing
             }
             MotionEvent.ACTION_UP -> if (mayBeSwipe) {
                 mayBeSwipe = false
                 val step = swipe.step(ev.rawX - downX, ev.rawY - downY)
-                if (step != null && !buttonDown) {
+                if (step != null && !radio.buttonDown) {
                     // The views see it end as a cancel, so a swipe across the Channel name isn't a tap.
                     val cancel = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
                     super.dispatchTouchEvent(cancel)
                     cancel.recycle()
-                    changeChannel(step)
+                    radio.changeChannel(step, "Swipe")
                     return true
                 }
             }
@@ -484,63 +343,27 @@ class MainActivity : Activity(), ChannelClient.Events {
         return super.dispatchTouchEvent(ev)
     }
 
-    /** Leave this Channel and join the next one on the Channel list, and say which. */
-    private fun changeChannel(by: Int) {
-        val from = ref ?: return
-        val to = ChannelPlan.wheel(channels, from, by)
-        if (to == from) return
-        Log.i(TAG, "Swipe: #$channel -> #${ChannelPlan.nameOf(channels, to)}")
-        cues.play(CuePlayer.Cue.TICK)
-        join(to)
-        dropNote = "Channel #$channel"
-        refresh()
-    }
-
-    /** The whole Channel list, the one it's on ticked, to pick from. */
+    /** The whole Channel list, the one it's on ticked, to pick from; and Leave. */
     private fun pickChannel() {
-        if (channels.isEmpty() || buttonDown) return
-        val names = channels.map { (if (it.ref == ref) "✓ " else "    ") + "#${it.name}" }.toTypedArray()
+        val channels = radio.channels
+        if (channels.isEmpty() || radio.buttonDown) return
+        val names = channels.map { (if (it.ref == radio.ref) "✓ " else "    ") + "#${it.name}" }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("Channels")
-            .setItems(names) { _, i ->
-                val to = channels[i].ref
-                if (to == ref) return@setItems
-                Log.i(TAG, "Picked: #$channel -> #${channels[i].name}")
-                join(to)
-                dropNote = "Channel #$channel"
-                refresh()
-            }
+            .setItems(names) { _, i -> radio.pick(channels[i].ref) }
+            .setNeutralButton("Leave") { _, _ -> radio.leave() }
             .show()
     }
 
     // The talk button.
 
     private fun pressed() {
-        if (buttonDown) return
-        if (!testTone && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            askForMicrophone()
-            return
-        }
-        buttonDown = true
-        // A press off the Channel: the low double buzz, and NOT CONNECTED while it's held (#114).
-        if (onChannel.pressed()) {
-            cues.play(CuePlayer.Cue.BUZZ)
-            refresh()
-            return
-        }
-        val c = client ?: return
-        c.talkDown()
-        refresh()
+        if (radio.buttonDown) return
+        if (!radio.mayTalk()) { askForMicrophone(); return }
+        radio.pressed()
     }
 
-    private fun released() {
-        if (!buttonDown) return
-        buttonDown = false
-        waiting = false
-        onChannel.released()
-        client?.talkUp()
-        refresh()
-    }
+    private fun released() = radio.released()
 
     /**
      * The microphone, asked for at the first press, with why. Once Android won't ask again
@@ -565,168 +388,57 @@ class MainActivity : Activity(), ChannelClient.Events {
             .show()
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        if (requestCode != MIC_REQUEST) return
-        val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
-        Log.i(TAG, "Microphone ${if (granted) "allowed" else "refused"}")
-        dropNote = null
-        setNote(if (granted) "Hold the button to talk" else "Talking needs the microphone")
-    }
-
-    // ChannelClient.Events, all on the main thread.
-
-    override fun onConnecting() = refresh()
-
-    override fun onDisconnected(why: String) {
-        you = 0; whosOn.clear(); waiting = false
-        onChannel.dropped(SystemClock.elapsedRealtime())
-        dropNote = why
-        scheduleGraceOver()
-        refresh()
-    }
-
-    private val graceOver = Runnable { refresh() }
-
-    private fun scheduleGraceOver() {
-        ticker.removeCallbacks(graceOver)
-        onChannel.graceLeft(SystemClock.elapsedRealtime())?.let { ticker.postDelayed(graceOver, it) }
-    }
-
-    override fun onJoined(you: Int, members: Map<Int, String>, talking: Int?) {
-        onChannel.joined(); dropNote = null
-        scheduleGraceOver()
-        this.you = you
-        whosOn.joined(you, members, talking)
-        known.putAll(members)
-        Log.i(TAG, "On #$channel as ${members[you] ?: you}, with ${members.size} on")
-        refresh()
-    }
-
-    override fun onMember(id: Int, name: String, present: Boolean) {
-        whosOn.member(id, name, present)
-        if (present) known[id] = name
-        refresh()
-    }
-
-    override fun onGranted() {
-        mic?.muteFor(CHIRP_MUTE_MS) // the chirp mustn't go out in the Turn
-        cues.play(CuePlayer.Cue.CHIRP)
-        talker = you
-        refresh()
-    }
-
-    override fun onDenied(who: Int) {
-        cues.play(CuePlayer.Cue.BUSY)
-        talker = who
-        if (buttonDown) waiting = true // WAIT stays up until the button comes up or the Turn ends
-        refresh()
-    }
-
-    override fun onTalking(who: Int) {
-        talker = who
-        refresh()
-    }
-
-    override fun onEnd(who: Int, reason: String) {
-        waiting = false
-        if (talker == who) talker = null
-        refresh()
-        setNote(if (who == you) "Your turn ended ($reason)" else "${known[who] ?: "Turn"} ended ($reason)")
-    }
-
-    override fun onTranscript(t: Transcript) {
-        Log.i(TAG, "Transcript of ${t.who}'s Turn ${t.spurt}: ${t.line(known)}")
-        transcripts.add(t)
-        showTranscripts()
-        transcriptScroll.post { transcriptScroll.smoothScrollTo(0, 0) } // the newest, in view
-    }
-
-    override fun onTranscripts(list: List<Transcript>) {
-        Log.i(TAG, "Transcripts on join: ${list.size}")
-        transcripts.replace(list)
-        showTranscripts()
-        transcriptScroll.post { transcriptScroll.scrollTo(0, 0) }
-    }
-
-    override fun onPrivate(f: ChannelMode.Flip) {
-        if (buttonDown) mic?.muteFor(CHIME_MUTE_MS)
-        cues.play(if (f.on) CuePlayer.Cue.PRIVATE else CuePlayer.Cue.TRANSCRIBE)
-        showMode()
-        ticker.removeCallbacks(endBanner)
-        ticker.postDelayed(endBanner, ChannelMode.BANNER_MS)
-    }
-
-    private val endBanner = Runnable { showMode() }
-
-    override fun onPaused() = showTranscripts()
-
-    override fun onListChanged(why: String) = fetchList(why)
-
-    override fun onRefused(r: ChannelPlan.Refused, why: String) {
-        Log.w(TAG, "Refused: $why")
-        when (r) {
-            ChannelPlan.Refused.FETCH_LIST -> fetchList(why)
-            ChannelPlan.Refused.PAIRING -> showPairing()
-            ChannelPlan.Refused.NEW_KEY -> ask({ link.removed() }) { showPairing() }
-            ChannelPlan.Refused.RECONNECT -> Unit
-            ChannelPlan.Refused.ACCOUNT_CLOSED -> Unit // comes as onAccountClosed
-        }
-    }
-
-    override fun onAccountClosed(retryMs: Long, why: String) = accountClosed(retryMs)
-
     /**
-     * The Account is closed (RFC 0008): CLOSED, keeping the list and the Channel, and the list
-     * again after [retryMs]. The R1's line, its press check and its gate on every fetch are a
-     * follow-up here.
+     * Android 13's notification permission, asked for once, the first time it's on a Channel:
+     * without it the notification that keeps it on the Channel isn't shown (#430).
      */
-    private fun accountClosed(retryMs: Long) {
-        Log.i(TAG, "The Account is closed: checking again in ${retryMs / 1_000} s")
-        client?.stop(); client = null
-        onChannel.accountClosed(); whosOn.clear(); you = 0; waiting = false
-        ticker.removeCallbacks(listTick)
-        ticker.postDelayed(listTick, retryMs)
-        refresh()
+    private fun askForNotifications() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        val prefs = getSharedPreferences("radio", MODE_PRIVATE)
+        if (prefs.getBoolean(ASKED_NOTIFY, false)) return
+        prefs.edit().putBoolean(ASKED_NOTIFY, true).apply()
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFY_REQUEST)
     }
 
-    /** Counts each heard Turn's Frames for the log. Sink calls come on the network thread. */
-    private val heardTurns = object : FrameSink {
-        private val heard = HeardTurns()
-        override fun frame(header: FrameHeader, audio: ByteArray) = heard.frame(header)
-        override fun ended(who: Int) { heard.ended(who)?.let { Log.i(TAG, it) } }
-        override fun stop() = heard.stop()
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+        when (requestCode) {
+            MIC_REQUEST -> {
+                Log.i(TAG, "Microphone ${if (granted) "allowed" else "refused"}")
+                if (granted) RadioService.micAllowed(this) // the service may now say it uses the microphone
+                radio.dropNote = null
+                setNote(if (granted) "Hold the button to talk" else "Talking needs the microphone")
+            }
+            NOTIFY_REQUEST -> Log.i(TAG, "Notifications ${if (granted) "allowed" else "refused"}")
+        }
     }
 
     // Drawing.
 
-    private fun refresh() {
-        val s = RadioState.of(onChannel.shows(SystemClock.elapsedRealtime()), buttonDown, waiting, talker, you) ?: return
-        show(s)
-    }
-
     private fun show(state: RadioState) {
         val changed = state != shown
-        if (changed) Log.i(TAG, "Screen: ${state.word}")
         val inkChanged = shown?.ink != state.ink
         shown = state
         word.text = state.word
         if (pairingScroll.visibility != View.VISIBLE) frame.setBackgroundColor(state.colour)
         root.setBackgroundColor(state.colour)
-        val who = if (state.namesTalker) talker?.let { known[it] ?: "Someone" } else null
+        val who = if (state.namesTalker) radio.talkerName else null
         talkerLine.text = who ?: ""
         talkerLine.visibility = if (who != null) View.VISIBLE else View.GONE
+        val channel = radio.channel
         channelName.text = if (channel.isEmpty()) "" else "#$channel ▾"
         channelName.contentDescription = if (channel.isEmpty()) null else "Channel $channel. Tap for your Channels"
-        val names = whosOn.lines()
+        val names = radio.whosOn.lines()
         whoIsOn.text = if (names.isEmpty()) "" else "${names.size} on: ${names.joinToString(", ")}"
         // Why it's off the Channel stays up while it is; any other note goes with the state.
         when {
-            state == RadioState.CONNECTING -> setNote(dropNote)
+            state == RadioState.CONNECTING -> setNote(radio.dropNote)
             state == RadioState.NOT_CONNECTED -> setNote("Press again once connected")
             changed -> setNote(null)
         }
         // A Turn keeps the screen on, as the R1 stays bright while busy.
-        if (state in BUSY) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (state in PhoneRadio.BUSY) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (inkChanged) inkText()
         showMode()
@@ -753,7 +465,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     }
 
     private fun showMode() {
-        val c = client
+        val c = radio.client
         val private = c?.mode?.private ?: false
         modeChip.alpha = if (c?.connected == true) 1f else 0.5f
         if (chipShows != private) drawChip(private)
@@ -779,7 +491,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         }
     }
 
-    private fun pausedLine() = client?.let { it.paused.line(it.serviceNow()) }
+    private fun pausedLine() = radio.client?.let { it.paused.line(it.serviceNow()) }
 
     /** The list again, the paused line where the newest sits: at most 21 short rows. */
     private fun showTranscripts() {
@@ -787,8 +499,8 @@ class MainActivity : Activity(), ChannelClient.Events {
         drawnOn = LocalDate.now()
         pausedShows = pausedLine()
         pausedShows?.let { transcriptRows.addView(pausedRow(it)) }
-        transcripts.items.forEachIndexed { i, t -> transcriptRows.addView(transcriptRow(t, newest = i == 0)) }
-        transcriptScroll.visibility = if (transcripts.items.isEmpty() && pausedShows == null) View.GONE else View.VISIBLE
+        radio.transcripts.items.forEachIndexed { i, t -> transcriptRows.addView(transcriptRow(t, newest = i == 0)) }
+        transcriptScroll.visibility = if (radio.transcripts.items.isEmpty() && pausedShows == null) View.GONE else View.VISIBLE
     }
 
     private fun pausedRow(line: String) = TextView(this).apply {
@@ -809,8 +521,8 @@ class MainActivity : Activity(), ChannelClient.Events {
                 append("  ")
             }
             val from = length
-            append(t.line(known))
-            setSpan(StyleSpan(Typeface.BOLD), from, from + t.name(known).length + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            append(t.line(radio.known))
+            setSpan(StyleSpan(Typeface.BOLD), from, from + t.name(radio.known).length + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         textSize = if (newest) 20f else 16f
         setTextColor(if (newest) ink() else ink(0xCC))
@@ -826,27 +538,12 @@ class MainActivity : Activity(), ChannelClient.Events {
         }
     }
 
-    /**
-     * The microphone, opened at each press rather than while on the Channel, so a phone's
-     * microphone-in-use dot shows only while the button is down. [MicSource] keeps it open
-     * on the R1, where opening takes longer than `granted` does to arrive.
-     */
-    private class OpenAtPress(private val mic: MicSource) : FrameSource by mic {
-        override fun open() = mic.prepareEncoder()
-    }
-
     companion object {
-        /** Overline's `model`, shown to the Admin (#427). */
-        const val MODEL = "Android"
-        /** Opus: a phone is often on mobile data (#55's codec 1). */
-        const val SEND_CODEC = FrameHeader.CODEC_OPUS
-        const val CHIRP_MUTE_MS = 360L // the 100 ms chirp, the speaker's latency, and a margin (as the R1's)
-        const val CHIME_MUTE_MS = 600L
         const val MIC_REQUEST = 1
+        const val NOTIFY_REQUEST = 2
         const val ASKED_MIC = "asked_mic"
+        const val ASKED_NOTIFY = "asked_notify"
         val PAIRING_COLOUR = 0xFF222222.toInt()
-        /** The states that keep the screen on. */
-        val BUSY = setOf(RadioState.ASKING, RadioState.TALKING, RadioState.LISTENING, RadioState.WAIT)
-        const val TAG = "PopsRadio"
+        const val TAG = PhoneRadio.TAG
     }
 }

@@ -121,18 +121,20 @@ Everything else, the Channel client, Radio key, pairing screen, screen states an
 ./gradlew testR1DebugUnitTest testPhoneDebugUnitTest assembleR1Debug assemblePhoneDebug
 ```
 
-CI runs that and keeps both debug APKs with the run (`app-r1-debug`, `app-phone-debug`). Then [`ci/phone-on-channel.sh`](ci/phone-on-channel.sh) runs the phone APK on an emulator against `wrangler dev`: it pairs through the admin API, joins its first Channel by reference, hears a scripted Member's Turn, sends its own and changes Channel with a swipe. Its screenshots and logs are the `phone-emulator` artifact.
+CI runs that and keeps both debug APKs with the run (`app-r1-debug`, `app-phone-debug`). Then [`ci/phone-on-channel.sh`](ci/phone-on-channel.sh) runs the phone APK on an emulator against `wrangler dev`: it pairs through the admin API, joins its first Channel by reference, hears a scripted Member's Turn, sends its own, hears and plays one with the screen off and talks there with a headset button, changes Channel with a swipe and leaves. Its screenshots and logs are the `phone-emulator` artifact.
 
 ### The phone app
 
 The same Radio as the R1, laid out for a touch screen in portrait, from 320 dp wide and with large text:
 
 - **Pairing:** with no Channels it shows its Pairing code, large, and its QR code. Once an Admin adds it in the Portal it joins the first Channel on its Channel list. It sends `model` `Android`.
-- **Channels:** swipe left for the next Channel on the list, right for the one before. Tap the Channel name for the whole list.
+- **Channels:** swipe left for the next Channel on the list, right for the one before. Tap the Channel name for the whole list, and **Leave**.
 - **Talking:** hold HOLD TO TALK. Every state's word and colour is the R1's. The microphone is asked for at the first press, and opened only while the button is down. Turns go out as Opus (codec 1).
 - **Transcripts:** newest first, with the paused line where the newest sits, and the Private chip.
+- **With the screen off** (#430): once on a Channel it stays on, with the screen off or the app in the background, until the person leaves. `RadioService`, a foreground service typed `microphone|mediaPlayback` (`mediaPlayback` alone until the microphone is allowed), keeps it going; `PhoneRadio` holds the Channel connection, and the screen draws it. Heard Turns play, holding the audio focus so music ducks under them, and not while another app has taken it, such as a phone call. The service's notification names the Channel and the Talker, with **Talk** (press, then press **End**) and **Leave**. Notifications are asked for the first time it's on a Channel.
+- **A headset's button** talks: a wired headset's button or a Bluetooth one's play/pause, through a MediaSession. Press to talk, press again to end. A Turn left talking ends at 60 s.
 
-It stays on the Channel only while it's in front, for now. A debug build takes the same `--es service` as the R1, and `--es mic tone` sends a 440 Hz tone in place of the microphone, for an emulator with none:
+A debug build takes the same `--es service` as the R1, and `--es mic tone` sends a 440 Hz tone in place of the microphone, for an emulator with none:
 
 ```
 ./gradlew assemblePhoneDebug

@@ -3,7 +3,7 @@
 #   service: typecheck, then the protocol v0.1 smoke checks against `wrangler dev`
 #   android: both flavours of the Android app (r1 and phone, #428): unit tests and debug builds
 #   android-emulator: the phone flavour on an emulator, paired against `wrangler dev`, hearing
-#     and sending Turns, with screenshots (#429)
+#     and sending Turns, with screenshots (#429), and with the screen off (#430)
 #   core: the shared C core's host tests, under the sanitizers (#461)
 # No real token is used or stored: the service and emulator jobs make a throwaway one per run.
 name: CI
@@ -191,8 +191,12 @@ jobs:
       # android/ci/phone-on-channel.sh (#429): the app pairs through the admin API and joins its
       # first Channel by reference; it hears a scripted Member's Turn (its log counts the Frames);
       # its own Turn, a test tone in place of the emulator's missing microphone, held on the
-      # talk button by touch, reaches the scripted Member Nana; a swipe changes Channel.
-      # Screenshots of pairing, READY, LISTENING, TALKING, the Transcripts and large text.
+      # talk button by touch, reaches the scripted Member Nana. With the screen off (#430), its
+      # foreground service keeps it on: a scripted Member's Turn is heard and played (the log
+      # counts the Frames), and a headset button's press-to-talk reaches Nana. A swipe changes
+      # Channel, and Leave stops the service.
+      # Screenshots of pairing, READY, LISTENING, TALKING, the Transcripts, the notification,
+      # large text and the Channel list.
       - name: The phone app on a Channel
         uses: reactivecircus/android-emulator-runner@v2
         env:
