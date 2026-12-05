@@ -46,7 +46,12 @@
 //   POST   /invites/accept          {"token"} → {"account", "role", "channels"}: the Account is
 //                                   now among theirs. 403 if the Invite is for another email;
 //                                   404 for no such Invite; 410 if it has expired, been used or
-//                                   been revoked, saying which; 409 if they're in the Account
+//                                   been revoked, saying which; 409 if they're in the Account.
+//                                   TEMPORARY(#336): 501 for an Invite to start a new Account
+//                                   (#333), which changes nothing, until accepting one is built
+//   POST   /invites/open            {"token"} → {"newAccount", "email", "role", "expires"}: what an
+//                                   Invite's link is, for the Portal to say (#333); `newAccount`
+//                                   for one to start a new Account. Refused as accept is; changes nothing
 //   PATCH  /people/<who>            {"role": "owner"|"admin"|"none"} → {"who", "role"}           Owner
 //   DELETE /people/<who>            204: the Person leaves the Account, or is removed (#339).      Anyone
 //                                   Themselves: anyone. Someone else: an Owner, or an Admin for
@@ -280,6 +285,7 @@ export async function portalApi(request: Request, env: Env, url: URL, routes: re
   const path = url.pathname.replace(/^\/portal\/api/, "");
   if (path === "/accounts") return request.method === "GET" ? accounts(env, who.who, who.kind === "steward") : json({ error: "Only GET" }, 405);
   if (path === "/invites/accept") return request.method === "POST" ? accept(request, env, who.who) : json({ error: "Only POST" }, 405);
+  if (path === "/invites/open") return request.method === "POST" ? openInvite(request, env, who.who) : json({ error: "Only POST" }, 405);
 
   const seat = await seatOf(who.who, request, env);
   if (seat === "unnamed") return json({ error: `You're in more than one Account: say which, in the ${ACCOUNT_HEADER} header` }, 400);
@@ -660,6 +666,34 @@ async function revokeInvite(c: Ctx, [, id]: RegExpExecArray): Promise<Response> 
 }
 
 const ASK = ". Ask whoever sent it for a new one.";
+/** TEMPORARY(#336): what accepting an Invite to start a new Account answers until it's built. */
+const NOT_YET = "Accepting an Invite to start a new Account isn't ready yet. Keep the link: it works once it is, until it runs out";
+
+/**
+ * Invite `found`, if `who` may use it; or why not: none (404); someone else's (403); used,
+ * revoked or expired (410). Whose it is before what became of it: only the invited Person
+ * learns that.
+ */
+function usable(found: Invite | null, who: string): Invite | Response {
+  if (!found) return json({ error: "No such Invite. Check the link, or ask for a new one" }, 404);
+  if (found.email !== who.toLowerCase()) return json({ error: "This Invite is for someone else. Sign in with the email it was sent to" }, 403);
+  if (found.state !== "pending") return json({ error: SPENT[found.state] + ASK }, 410);
+  return found;
+}
+
+/**
+ * `who` opens an Invite's link (#333): what it is, so the Portal can say. Changes nothing.
+ * {"newAccount": true} for an Invite to start a new Account (from the beta), false for one
+ * into an Account; refused as accepting it would be.
+ */
+async function openInvite(request: Request, env: Env, who: string): Promise<Response> {
+  const b = await body(request);
+  if (typeof b?.token !== "string" || b.token.length === 0 || b.token.length > 100) return json({ error: "Give token: the one in the Invite's link" }, 400);
+  const inv = usable(await directory(env).inviteByHash(await hashOf(b.token), now(env)), who);
+  if (inv instanceof Response) return inv;
+  const { account, email, role, expires } = inv;
+  return json({ newAccount: account === null, email, role, expires });
+}
 
 /**
  * `who` accepts an Invite (#338) by its link's token: it must be for them. The directory
@@ -673,12 +707,11 @@ async function accept(request: Request, env: Env, who: string): Promise<Response
   const hash = await hashOf(b.token);
   const t = now(env);
   const dir = directory(env);
-  const found = await dir.inviteByHash(hash, t);
-  // TEMPORARY(#333): an Invite to start a new Account isn't made yet, nor accepted here.
-  if (!found || found.account === null) return json({ error: "No such Invite. Check the link, or ask for a new one" }, 404);
-  // Whose it is before what became of it: only the invited Person learns that.
-  if (found.email !== who.toLowerCase()) return json({ error: "This Invite is for someone else. Sign in with the email it was sent to" }, 403);
-  if (found.state !== "pending") return json({ error: SPENT[found.state] + ASK }, 410);
+  const found = usable(await dir.inviteByHash(hash, t), who);
+  if (found instanceof Response) return found;
+  // TEMPORARY(#336): accepting an Invite to start a new Account (#333) isn't built yet. A
+  // clear "not yet", which changes nothing, so the link still works once it is.
+  if (found.account === null) return json({ error: NOT_YET }, 501);
   const reg = registerOf(env, found.account);
   if ((await reg.roleOf(who)) !== null) return refused("in already");
   const used = await dir.useInvite(hash, who, t);

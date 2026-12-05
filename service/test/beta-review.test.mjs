@@ -47,7 +47,7 @@ test("a Steward reads an Application in full, with its notes", async () => {
   const { code, body } = await call(b, `/applications/${Pat.id}`);
   assert.equal(code, 200);
   const { consent, turnstile, ...answers } = APPLICATION;
-  assert.deepEqual({ ...body, made: 0, changed: 0 }, { id: Pat.id, made: 0, changed: 0, ...answers, name: "Pat", email: "pat@example.com", status: "new", notes: [] });
+  assert.deepEqual({ ...body, made: 0, changed: 0 }, { id: Pat.id, made: 0, changed: 0, ...answers, name: "Pat", email: "pat@example.com", status: "new", notes: [], invite: null });
   assert.equal((await call(b, `/applications/${"0".repeat(32)}`)).code, 404);
 });
 

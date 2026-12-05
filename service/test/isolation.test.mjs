@@ -19,6 +19,7 @@ const { signIn } = await import("../src/sign-in.ts");
 const B = "id(bea)";
 const B_INVITE = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1";
 const APPLICATION_ID = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
+const NEW_ACCOUNT_INVITE = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1";
 const MAX = Number.MAX_SAFE_INTEGER;
 /** Every method a route might answer. */
 const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
@@ -108,6 +109,8 @@ async function twoAccounts() {
   // An Application to the beta (#331), outside every Account.
   await w.env.DIRECTORY.get().apply(APPLICATION_ID, "withdraw-token-hash", { ...BETA_APPLICATION, turnstile: undefined, consent: undefined }, Date.now());
   await w.env.DIRECTORY.get().makeInvite({ id: B_INVITE, hash: "b-invite-token-hash", account: B, email: "bex@example.com", role: "none", channels: [garden.ref], by: "bea@example.com" }, Date.now());
+  // An Invite to start a new Account (#333), in no Account: no Person in A or B may see it.
+  await w.env.DIRECTORY.get().makeInvite({ id: NEW_ACCOUNT_INVITE, hash: "new-account-invite-hash", account: null, application: APPLICATION_ID, email: "newbie@example.com", role: "owner", channels: [], by: "steve@example.com" }, Date.now());
 
   return {
     w,
@@ -129,13 +132,13 @@ async function twoAccounts() {
     people: [{ who: "bea@example.com" }, { who: "bo@example.com" }],
     nobody: { who: "nobody@example.com" },
     /** B's Invites as A might aim at them, by id, and an Invite in no Account. */
-    invites: [{ ref: B_INVITE, name: "B's Invite" }],
+    invites: [{ ref: B_INVITE, name: "B's Invite" }, { ref: NEW_ACCOUNT_INVITE, name: "an Invite to start a new Account" }],
     /** An Application to the beta (#332), outside every Account, as A might aim at it by its id, and one that doesn't exist. */
     applications: [{ ref: APPLICATION_ID, name: "an Application" }],
     noApplication: { ref: "fedcba9876543210fedcba9876543210" },
     noInvite: { ref: "fedcba9876543210fedcba9876543210" },
     /** What only B has, none of which an answer to A may contain. */
-    secrets: ["garden", "shed", "secret in", "bea@example.com", "bo@example.com", "bex@example.com", B_INVITE, garden.ref, shed.ref, B, gardenRadio, shedRadio, shedCode, "Garden R1", "Shed R1", bosPhone.ref, "Bo's phone", w.bosPhone.key],
+    secrets: ["garden", "shed", "secret in", "bea@example.com", "bo@example.com", "bex@example.com", B_INVITE, "newbie@example.com", NEW_ACCOUNT_INVITE, garden.ref, shed.ref, B, gardenRadio, shedRadio, shedCode, "Garden R1", "Shed R1", bosPhone.ref, "Bo's phone", w.bosPhone.key],
   };
 }
 
@@ -260,6 +263,10 @@ const stewardRoutes = (base) => ({
   [`GET ${base}/applications/:application`]: applicationCases(base, (t) => [{ path: `${base}/applications/${t.ref}` }]),
   [`PATCH ${base}/applications/:application`]: applicationCases(base, (t) => ["approved", "declined"].map((status) => ({ path: `${base}/applications/${t.ref}`, method: "PATCH", body: { status } }))),
   [`POST ${base}/applications/:application/notes`]: applicationCases(base, (t) => [{ path: `${base}/applications/${t.ref}/notes`, method: "POST", body: { text: "mine" } }]),
+  // Inviting an applicant (#333): an Invite to start a new Account, in no Account, made, resent and revoked.
+  [`POST ${base}/applications/:application/invite`]: applicationCases(base, (t) => [{ path: `${base}/applications/${t.ref}/invite`, method: "POST" }]),
+  [`DELETE ${base}/applications/:application/invite`]: applicationCases(base, (t) => [{ path: `${base}/applications/${t.ref}/invite`, method: "DELETE" }]),
+  [`POST ${base}/applications/:application/invite/resend`]: applicationCases(base, (t) => [{ path: `${base}/applications/${t.ref}/invite/resend`, method: "POST" }]),
   [`GET ${base}/record`]: { implicit: () => [{ path: `${base}/record` }] },
 });
 
@@ -330,6 +337,12 @@ export const CASES = {
   "POST /portal/api/invites/accept": {
     on: "invites",
     aimed: (t) => [{ path: "/portal/api/invites/accept", method: "POST", body: { token: t.ref } }],
+    refused: { ...portalOnly(404), person: 404 },
+  },
+  // Opening an Invite's link (#333) names no Account either, and changes nothing: B's Invite's id is no token.
+  "POST /portal/api/invites/open": {
+    on: "invites",
+    aimed: (t) => [{ path: "/portal/api/invites/open", method: "POST", body: { token: t.ref } }],
     refused: { ...portalOnly(404), person: 404 },
   },
   // The beta (#331) names no Account. Applying is open to anyone, and keeps the Application
@@ -447,7 +460,7 @@ for (const route of ROUTES) {
 }
 
 /** The Portal routes that name no Account, so have no role rule: any Person signed in may use them. */
-const NO_ACCOUNT = ["/portal/api/accounts", "/portal/api/invites/accept"];
+const NO_ACCOUNT = ["/portal/api/accounts", "/portal/api/invites/accept", "/portal/api/invites/open"];
 /** The Steward's routes (#331): no Account, and no role rule; only a Steward reaches them. */
 const isSteward = (path) => /^\/(portal\/api|admin)\/beta\//.test(path);
 

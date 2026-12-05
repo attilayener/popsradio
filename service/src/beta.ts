@@ -41,12 +41,29 @@
 //                                     {"list": [Summary, …]}, newest first: with a status or a
 //                                     country (its code), those only (#332). 400 for another
 //   GET   /beta/applications/<id>     Application in full, with "notes": [{"by", "at", "text"}, …],
-//                                     oldest first (#332)
+//                                     oldest first (#332), and "invite": its Invite or null (#333)
 //   PATCH /beta/applications/<id>     {"status": "approved"|"declined"} → Application. 409 if it has
-//                                     that status already, or is withdrawn, invited or joined
+//                                     that status already, or is withdrawn or joined; and while
+//                                     it's invited: revoke its Invite first, which approves it again
 //   POST  /beta/applications/<id>/notes  {"text"} (1 to 2000) → 201 Note: private, Stewards only
+//   POST  /beta/applications/<id>/invite         → 201 Invite with "link" and "emailed" (#333): an
+//                                     Invite to start a new Account, emailed to the applicant; the
+//                                     Application is invited. 409 unless it's approved, or if the
+//                                     email has a pending Invite to start one already
+//   POST  /beta/applications/<id>/invite/resend  → Invite with "link" and "emailed": a new link,
+//                                     for 7 days from now, emailed again; the old link dies. An
+//                                     expired one may be resent. 409 unless it's invited
+//   DELETE /beta/applications/<id>/invite        → Application: its Invite revoked, pending or
+//                                     expired, and it's approved again. 409 unless it's invited
 //   GET  /beta/record?limit=N         {"list": [{"at", "by", "action", "application"}, …]}: the
 //                                     Steward record, newest first; N 1 to 500, default 50
+//
+// An Invite here (#333, spec #327 "Invites") is {"id", "email", "role", "by", "made",
+// "expires", "state"}: one use, 7 days, to start a new Account as its Owner; "state" is
+// pending, used or expired. Its link, /portal/?invite=<token>, is in the answer that makes
+// or resends it and in its email, and nowhere else: the directory keeps only the token's
+// SHA-256. "emailed" is false when the outbox couldn't send it (until #329, always), and
+// the Beta area shows the link to copy. Opening and accepting the link are admin.ts's.
 //
 // A Summary is {"id", "made", "status", "changed", "name", "email", "country", "city",
 // "group", "size"}: `changed` is when its status last changed. Statuses: new, approved,
@@ -62,6 +79,9 @@ import { directory } from "./which-account.ts";
 import { now } from "./clock.ts";
 import { hashOf, newId, newToken } from "./random.ts";
 import { humanCheckOf, siteKey } from "./turnstile.ts";
+import { outboxOf, type Email } from "./outbox.ts";
+import { INVITE_DAYS } from "./clock.ts";
+import type { Invite } from "./directory.ts";
 
 export const STATUSES = ["new", "approved", "declined", "invited", "joined", "withdrawn"] as const;
 export type Status = (typeof STATUSES)[number];
@@ -103,7 +123,7 @@ export type Summary = Pick<Application, "id" | "made" | "status" | "changed" | "
 export interface RecordEntry {
   at: string;
   by: string;
-  action: "applied" | "noted" | "approved" | "declined" | "withdrawn" | "erased";
+  action: "applied" | "noted" | "approved" | "declined" | "withdrawn" | "erased" | "invited" | "resent" | "revoked";
   application: string;
 }
 
@@ -280,6 +300,9 @@ export const STEWARD_ROUTES: readonly StewardRoute[] = [
   { method: "GET", path: new RegExp(`^/applications/${ID}$`), run: read },
   { method: "PATCH", path: new RegExp(`^/applications/${ID}$`), run: decide },
   { method: "POST", path: new RegExp(`^/applications/${ID}/notes$`), run: note },
+  { method: "POST", path: new RegExp(`^/applications/${ID}/invite$`), run: invite },
+  { method: "DELETE", path: new RegExp(`^/applications/${ID}/invite$`), run: revokeInvite },
+  { method: "POST", path: new RegExp(`^/applications/${ID}/invite/resend$`), run: resend },
   { method: "GET", path: /^\/record$/, run: record },
 ];
 
@@ -298,7 +321,7 @@ async function list(c: StewardCtx): Promise<Response> {
 /** An Application in full, with its notes (#332). */
 async function read(c: StewardCtx, [, id]: RegExpExecArray): Promise<Response> {
   const a = await directory(c.env).readApplication(id, now(c.env));
-  return a ? json(a) : NO_APPLICATION();
+  return a ? json({ ...a, invite: a.invite && shown(a.invite) }) : NO_APPLICATION();
 }
 
 /** A Steward approves or declines (#332): {"status": "approved"|"declined"} → the Application. */
@@ -308,7 +331,8 @@ async function decide(c: StewardCtx, [, id]: RegExpExecArray): Promise<Response>
   const done = await directory(c.env).decide(id, b.status, c.by, now(c.env));
   if (done === "unknown") return NO_APPLICATION();
   if (done === "already") return json({ error: `It's ${b.status} already` }, 409);
-  if (done === "too late") return json({ error: "It's withdrawn, invited or joined: it can't be approved or declined now" }, 409);
+  if (done === "invited") return json({ error: "It's invited: revoke its Invite first, then you can decline it" }, 409);
+  if (done === "too late") return json({ error: "It's withdrawn or joined: it can't be approved or declined now" }, 409);
   return json(done);
 }
 
@@ -349,4 +373,70 @@ async function record(c: StewardCtx): Promise<Response> {
   const given = c.url.searchParams.get("limit");
   if (given !== null && !/^[1-9]\d{0,8}$/.test(given)) return json({ error: "limit is a whole number from 1" }, 400);
   return json({ list: await directory(c.env).stewardRecord(given === null ? 50 : Math.min(Number(given), 500)) });
+}
+
+// Inviting an applicant (#333): an Invite to start a new Account, from an approved Application.
+
+/** An Invite as the Beta area sees it: never its token. */
+const shown = ({ id, email, role, by, made, expires, state }: Invite) => ({ id, email, role, by, made, expires, state });
+
+/** The applicant's email: what the Invite is, what comes next, and its link. */
+function inviteEmail(name: string, email: string, link: string): Email {
+  return {
+    to: email,
+    subject: "You're invited to the Pop's Radio beta",
+    text: [
+      `Hello ${name},`,
+      "",
+      "Thanks for applying to the Pop's Radio beta. You're invited to start your own Account, as its Owner:",
+      "you'll add its Channels and Radios, and bring your people in.",
+      "",
+      `Open this link and sign in as ${email}. It works once, within ${INVITE_DAYS} days:`,
+      link,
+      "",
+      "If you'd rather not, ignore this email: nothing happens.",
+    ].join("\n"),
+  };
+}
+
+/**
+ * Emails the Invite's link to the applicant through the outbox, and answers with it, so
+ * the Beta area can show it to copy. An outbox that fails outright is one that didn't send.
+ */
+async function sent(c: StewardCtx, a: Application, i: Invite, token: string, status: number): Promise<Response> {
+  const link = new URL(`/portal/?invite=${token}`, c.url.origin).href;
+  const emailed = await outboxOf(c.env).send(inviteEmail(a.name, i.email, link)).catch(() => false);
+  return json({ ...shown(i), link, emailed }, status);
+}
+
+/** A Steward invites an approved applicant (#333): 201 Invite, with its link and whether it was emailed. */
+async function invite(c: StewardCtx, [, id]: RegExpExecArray): Promise<Response> {
+  const token = newToken();
+  const done = await directory(c.env).inviteApplicant(id, await hashOf(token), newId(), c.by, now(c.env));
+  if (done === "unknown") return NO_APPLICATION();
+  if (done === "not approved") return json({ error: "Only an approved Application can be invited" }, 409);
+  if (done === "pending") return json({ error: "That email has a pending Invite to start an Account already" }, 409);
+  return sent(c, done.application, done.invite, token, 201);
+}
+
+const NO_INVITE = () => json({ error: "It isn't invited: there's no Invite to change" }, 409);
+const USED = () => json({ error: "Its Invite has been used already" }, 409);
+
+/** A Steward resends an Invite (#333): a new link, for 7 days, emailed again; the old link dies. */
+async function resend(c: StewardCtx, [, id]: RegExpExecArray): Promise<Response> {
+  const token = newToken();
+  const done = await directory(c.env).resendInvite(id, await hashOf(token), c.by, now(c.env));
+  if (done === "unknown") return NO_APPLICATION();
+  if (done === "no invite") return NO_INVITE();
+  if (done === "used") return USED();
+  return sent(c, done.application, done.invite, token, 200);
+}
+
+/** A Steward revokes an Invite (#333): its link stops working, and the Application is approved again. */
+async function revokeInvite(c: StewardCtx, [, id]: RegExpExecArray): Promise<Response> {
+  const done = await directory(c.env).revokeApplicantInvite(id, c.by, now(c.env));
+  if (done === "unknown") return NO_APPLICATION();
+  if (done === "no invite") return NO_INVITE();
+  if (done === "used") return USED();
+  return json({ ...done, invite: null });
 }
