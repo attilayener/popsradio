@@ -73,13 +73,17 @@ export interface CodeEntry {
   registered: string; // ISO time
 }
 
-/** A key waiting for an Admin, as the directory hands it to the Account an Admin adds it to (#334). */
+/**
+ * A key waiting for an Admin, as the directory hands it to the Account an Admin adds it to
+ * (#334); or a key signing in for a Person (#320), which may never have waited: then its
+ * code and expiry are null, and it has no nonces yet.
+ */
 export interface Waiting {
   ref: string;
   key: string;
   model: string | null;
-  code: string;
-  expires: number;
+  code: string | null;
+  expires: number | null;
   registered: number;
   lastPair: number;
   nonces: { nonce: string; at: number }[];
@@ -121,7 +125,7 @@ export interface Sql {
   exec<T extends Record<string, SqlStorageValue>>(query: string, ...bindings: SqlStorageValue[]): { toArray(): T[]; one(): T };
 }
 
-/** What the Account records when an Admin adds, changes or removes a Radio, or a Person signs one out (#339). */
+/** What the Account records when an Admin adds, changes or removes a Radio, or a Person signs one in (#320) or out (#339). */
 export type Recorder = (
   admin: string,
   action: RadioAction,
@@ -129,7 +133,7 @@ export type Recorder = (
 ) => void;
 
 /** What happened to a Radio, as the record of changes says it. */
-export type RadioAction = "added Radio" | "removed Radio" | "renamed Radio" | "changed Radio Channels" | "signed out Radio" | "linked Radio" | "unlinked Radio";
+export type RadioAction = "added Radio" | "removed Radio" | "renamed Radio" | "changed Radio Channels" | "signed in Radio" | "signed out Radio" | "linked Radio" | "unlinked Radio";
 
 export class Radios {
   private sql: Sql;
@@ -202,7 +206,7 @@ export class Radios {
    * Steps 4 and 5 of RFC 0003 for every signed route but /radio/pair: what the key is,
    * then the nonce. Nonces are kept only for paired keys, so unknown keys cost nothing.
    */
-  admit(key: string, nonce: string): { radio: PairedRadio } | { status: 401 | 403 | 410; error: string } {
+  admit(key: string, nonce: string): { radio: PairedRadio; person: string | null } | { status: 401 | 403 | 410; error: string } {
     const now = this.now();
     this.tidy(now);
     const row = this.byKey(key);
@@ -210,7 +214,8 @@ export class Radios {
     if (row.state === REMOVED) return { status: 410, error: "removed" };
     if (this.sql.exec("SELECT 1 FROM nonces WHERE key = ? AND nonce = ?", key, nonce).toArray().length) return { status: 401, error: "replayed" };
     this.sql.exec("INSERT INTO nonces (key, nonce, at) VALUES (?, ?, ?)", key, nonce, now);
-    return { radio: this.asPaired(row) };
+    // The Person it belongs to (#320): signed in for them, or linked to them (#340).
+    return { radio: this.asPaired(row), person: row.person };
   }
 
   /**
@@ -292,15 +297,25 @@ export class Radios {
    */
   take(typed: string): Waiting | "bad code" | "no code" {
     const row = this.byCode(typed);
-    if (typeof row === "string") return row;
+    return typeof row === "string" ? row : this.takeRow(row);
+  }
+
+  /** The key `key`, if it waits for an Admin, taken out of this store as take() does: for a Radio that signs in instead (#320). */
+  takeKey(key: string): Waiting | null {
+    const row = this.byKey(key);
+    return row?.state === WAITING ? this.takeRow(row) : null;
+  }
+
+  private takeRow(row: Row): Waiting {
     const nonces = this.sql.exec<{ nonce: string; at: number }>("SELECT nonce, at FROM nonces WHERE key = ?", row.key).toArray().map((n) => ({ nonce: n.nonce, at: n.at }));
     this.sql.exec("DELETE FROM nonces WHERE key = ?", row.key);
     this.sql.exec("DELETE FROM radios WHERE ref = ?", row.ref);
-    return { ref: row.ref, key: row.key, model: row.model, code: row.code!, expires: row.expires!, registered: row.registered, lastPair: row.last_pair, nonces };
+    return { ref: row.ref, key: row.key, model: row.model, code: row.code, expires: row.expires, registered: row.registered, lastPair: row.last_pair, nonces };
   }
 
-  /** Puts back a waiting key that take() handed out, when the Account refused it after all. */
+  /** Puts back a waiting key that take() handed out, when the Account refused it after all. A key that never waited (#320) isn't put anywhere. */
   restore(w: Waiting): void {
+    if (w.code === null) return;
     this.sql.exec(
       "INSERT OR IGNORE INTO radios (ref, key, model, state, code, expires, registered, last_pair) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       w.ref,
@@ -323,8 +338,31 @@ export class Radios {
     const unfit = this.checkClaim(name, channels, w.ref);
     if (unfit !== null) return unfit;
     if (this.byKey(w.key) || this.byRef(w.ref)) return "no code"; // not a key this Account has seen
+    this.insert(w, name, channels, admin, null);
+    this.record(admin, "added Radio", { ref: w.ref, name });
+    return this.entry(this.byRef(w.ref)!);
+  }
+
+  /**
+   * A key the directory handed over for `person` (Directory.signIn), added as a paired Radio
+   * signed in for them (#320): named `name`, a Member name free in the Account, it follows
+   * their Channels live, as a Radio linked to them does (#340), and has none of its own.
+   * One `signed in Radio` entry, by the Person. The caller checks they're in the Account.
+   */
+  signIn(w: Waiting, name: string, person: string): RadioEntry | "bad name" | "taken" | "in an Account" {
+    if (!validName(name)) return "bad name";
+    if (this.nameTaken(name, w.ref)) return "taken";
+    if (this.byKey(w.key) || this.byRef(w.ref)) return "in an Account";
+    person = person.toLowerCase();
+    this.insert(w, name, [], person, person);
+    this.record(person, "signed in Radio", { ref: w.ref, name, person });
+    return this.entry(this.byRef(w.ref)!);
+  }
+
+  /** Adds a key handed over by the directory as a paired Radio, with its ref, model and seen nonces. */
+  private insert(w: Waiting, name: string, channels: string[], by: string, person: string | null): void {
     this.sql.exec(
-      "INSERT INTO radios (ref, key, model, name, channels, state, registered, last_pair, added_by, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO radios (ref, key, model, name, channels, state, registered, last_pair, added_by, added_at, person) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       w.ref,
       w.key,
       w.model,
@@ -333,12 +371,22 @@ export class Radios {
       PAIRED,
       w.registered,
       w.lastPair,
-      admin,
+      by,
       this.now(),
+      person,
     );
     for (const n of w.nonces) this.sql.exec("INSERT OR IGNORE INTO nonces (key, nonce, at) VALUES (?, ?, ?)", w.key, n.nonce, n.at);
-    this.record(admin, "added Radio", { ref: w.ref, name });
-    return this.entry(this.byRef(w.ref)!);
+  }
+
+  /** The Radio with the key `key` in this store, in any state, by its ref and what it is now; or null. */
+  ofKey(key: string): { ref: string; state: RadioRecord["state"]; person: string | null } | null {
+    const row = this.byKey(key);
+    return row ? { ref: row.ref, state: row.state as RadioRecord["state"], person: row.person } : null;
+  }
+
+  /** The keys of the Radios with these refs, in any state: for the directory's index of their Persons (#320). */
+  keysOf(refs: string[]): string[] {
+    return refs.map((ref) => this.byRef(ref)?.key).filter((k): k is string => k !== undefined);
   }
 
   /** The key of every Radio that isn't waiting: paired, or removed and refused. */
@@ -563,6 +611,6 @@ export class Radios {
 }
 
 /** An opaque reference: 128 random bits as 32 hex digits. */
-function newRef(): string {
+export function newRef(): string {
   return [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }

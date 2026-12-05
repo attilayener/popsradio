@@ -41,8 +41,13 @@ export async function world() {
     const added = await w.call("/portal/api/radios", { method: "POST", as: OWNER[account], headers: { "Pops-Account": account }, body: { code, name, channels } });
     assert.equal(added.status, 201, `${name} is added`);
     const { ref } = await added.json();
-    /** `path` (with any query of its own) signed with the Radio's key, then sent. `signedBody`: sign over this instead of what is sent. */
-    const call = async (path, { method = "GET", rawBody, headers, token, signedBody = rawBody } = {}) => {
+    return { key: radio.key, ref, call: signer(radio) };
+  }
+
+  /** A way to send `path` (with any query of its own) signed with `radio`'s key. `signedBody`: sign over this instead of what is sent. */
+  const signer =
+    (radio) =>
+    async (path, { method = "GET", rawBody, headers, token, signedBody = rawBody } = {}) => {
       const u = new URL(path, "https://pops-api.chrisbarlow.nz");
       if (token) u.searchParams.set("token", token);
       // The test Radio hashes a string's UTF-8: a body here is ASCII and zeros, as a silent WAV is.
@@ -50,10 +55,8 @@ export async function world() {
       const signed = new URL(await radio.signUrl(method, u.href, text, { query: u.search.slice(1) }));
       return w.call(signed.pathname + signed.search, { method, rawBody, headers });
     };
-    return { key: radio.key, ref, call };
-  }
 
-  return { ...w, make, object, pair, objects };
+  return { ...w, make, object, pair, signer, objects };
 }
 
 /** Lets a test move the clock on, past the Channel list's one-a-second limit. */

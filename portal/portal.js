@@ -324,6 +324,8 @@ export function changeParts(e) {
       return ["added Radio ", radio];
     case "removed Radio":
       return e.person ? ["removed Radio ", radio, " with ", { person: e.person }] : ["removed Radio ", radio];
+    case "signed in Radio":
+      return ["signed in on Radio ", radio];
     case "signed out Radio":
       return ["signed out Radio ", radio];
     case "linked Radio":

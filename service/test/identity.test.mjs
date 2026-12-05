@@ -104,6 +104,14 @@ test("a good Radio signature: a Radio, by its key, with what the pairing knows o
   assert.deepEqual(pairing.seen.at(-1).slice(1), [`?key=${KEY}&ts=1&nonce=n&sig=good`, body]);
 });
 
+test("a Radio the pairing finds in an Account comes with that Account and its Person (#320), or null for none", async () => {
+  const found = (person) => ({ verify: async () => ({ radio: { ref: "r1", key: KEY, name: "Pop", channels: [] }, account: "acct-a", person }) });
+  const r = () => req(`?key=${KEY}&ts=1&nonce=n&sig=good`);
+  const radio = { ref: "r1", key: KEY, name: "Pop", channels: [] };
+  assert.deepEqual(await identify(r(), env(), { pairing: found("pat@example.com") }), { kind: "radio", key: KEY, radio, account: "acct-a", person: "pat@example.com" });
+  assert.deepEqual(await identify(r(), env(), { pairing: found(null) }), { kind: "radio", key: KEY, radio, account: "acct-a", person: null });
+});
+
 test("an unknown key or a bad Radio signature: nobody, with the pairing's refusal", async () => {
   assert.deepEqual(await identify(req(`?key=${"x".repeat(43)}&ts=1&nonce=n&sig=good`), env(), { pairing }), { kind: "nobody", refused: { status: 403, error: "not paired" } });
   assert.deepEqual(await identify(req(`?key=${KEY}&ts=1&nonce=n&sig=forged`), env(), { pairing }), { kind: "nobody", refused: { status: 401, error: "bad signature" } });

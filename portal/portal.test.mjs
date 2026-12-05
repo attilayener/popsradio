@@ -584,6 +584,12 @@ test("removing a Person, their Radios going with them, and signing out are worde
   assert.equal(changeText(e("signed out Radio", "Pat's R1", { person: "pat@x.nz" })), "signed out Radio Pat's R1");
 });
 
+test("signing in on a Radio (#320) is worded in Recent changes", () => {
+  const e = { at: "2026-12-05T01:00:00.000Z", admin: "pat@x.nz", action: "signed in Radio", ref: "r", name: "Pat's phone", person: "pat@x.nz" };
+  assert.equal(changeText(e), "signed in on Radio Pat's phone");
+  assert.deepEqual(changeParts(e), ["signed in on Radio ", { radio: "Pat's phone" }]);
+});
+
 // Linking a paired Radio to a Person (#340).
 
 test("linking, unlinking and a Person's Channels go to their routes; a refused link carries its extra Channels", async () => {

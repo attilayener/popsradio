@@ -48,7 +48,8 @@ export type Resolved = { object: string; ref: string } | "unknown" | "archived";
  * and renaming one or changing its Channels (#280); an Owner or Admin adding a Person, and an
  * Invite made, sent, revoked or used (#338); an Owner or Admin removing a Person, and a
  * Person signing one of their Radios out (#339); an Owner or Admin linking a Radio to a
- * Person or unlinking it, and setting a Person's Channels (#340).
+ * Person or unlinking it, and setting a Person's Channels (#340); a Person signing in on a
+ * Radio (#320).
  */
 export type Action =
   | "created"
@@ -103,6 +104,8 @@ export interface PersonEntry {
  * `removed` (#339) has `name` the Person an Owner or Admin removed and `role` the role
  * they had. A Radio linked to a Person names them in `person`: `removed Radio` when it
  * went with its Person (removed, or left), and `signed out Radio`, by the Person.
+ * `signed in Radio` (#320), by the Person, names them in `person` too: a Radio they signed
+ * in on, which follows their Channels.
  *
  * `linked Radio` (#340) names the Person in `person`, and has `order` the names of the
  * Channels the Person was given with it (empty for none); `unlinked Radio` names the
@@ -514,6 +517,40 @@ export class Account extends DurableObject<Env> {
   /** `person` signs one of their own Radios out (#339): removed as removeRadio() does. "unknown" for any Radio not theirs. */
   signOut(ref: string, person: string): true | "unknown" {
     return this.radios.signOut(ref, person);
+  }
+
+  /**
+   * Adds the key the directory handed over (Directory.signIn) as a Radio signed in for
+   * `who` (#320), named `name`: it follows their Channels live, as a linked Radio does
+   * (#340). One `signed in Radio` entry, by them. "no person" if they aren't in the
+   * Account, as the register has it; refused, the directory takes the key back (unclaim).
+   */
+  signIn(w: Waiting, who: string, name: string): RadioEntry | "no person" | "bad name" | "taken" | "in an Account" {
+    if (this.roleOf(who) === null) return "no person";
+    return this.radios.signIn(w, name, who);
+  }
+
+  /** The paired Radio with the key `key` as the Portal lists it, and the Person it follows; null if none is paired here. */
+  radioOfKey(key: string): { radio: RadioEntry; person: string | null } | null {
+    const found = this.radios.ofKey(key);
+    if (found?.state !== "paired") return null;
+    return { radio: this.radios.list().find((r) => r.ref === found.ref)!, person: found.person };
+  }
+
+  /**
+   * A signed-in Radio signs itself out, by its key (#320, for #321's exchange): removed as
+   * signOut() does, with its `signed out Radio` entry by its Person. Its ref, for closing
+   * it; "unknown" for a key with no Person here, or not paired here.
+   */
+  signOutKey(key: string): { ref: string } | "unknown" {
+    const found = this.radios.ofKey(key);
+    if (found?.state !== "paired" || found.person === null) return "unknown";
+    return this.radios.signOut(found.ref, found.person) === true ? { ref: found.ref } : "unknown";
+  }
+
+  /** The keys of the Radios with these refs, in any state: for the directory's index of their Persons (#320). */
+  radioKeysOf(refs: string[]): string[] {
+    return this.radios.keysOf(refs);
   }
 
   /** `who`'s own view of the Account (#339): their Channels in use (an Owner's or Admin's are every one), and their Radios; null if not in it. */

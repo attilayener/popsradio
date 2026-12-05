@@ -14,6 +14,7 @@ import { world, FIRST, TOKEN } from "./accounts-world.mjs";
 import { testRadio } from "./pair-radio.mjs";
 
 const { ROUTES } = await import("../src/index.ts");
+const { signIn } = await import("../src/sign-in.ts");
 
 const B = "id(bea)";
 const B_INVITE = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1";
@@ -92,6 +93,10 @@ async function twoAccounts() {
   const aRadioRef = await pairRadio(w, w.aRadio, "chris@example.com", "Kitchen R1", [kitchen.ref]);
   const gardenRadio = await pairRadio(w, await testRadio(), "bea@example.com", "Garden R1", [garden.ref]);
   const shedRadio = await pairRadio(w, await testRadio(), "bea@example.com", "Shed R1", [shed.ref]);
+  // B's Radio that Bo signed in on (#320): it follows Bo's Channels, every one in use as an Admin.
+  w.bosPhone = await testRadio();
+  const bosPhone = await signIn(w.env, { key: w.bosPhone.key, who: "bo@example.com", account: B, name: "Bo's phone", model: null });
+  assert.equal(bosPhone.person, "bo@example.com", "Bo signs in on his phone");
   const waitingCode = await pairRadio(w, await testRadio(), null);
   b.setArchived(shed.ref, true, "bea@example.com");
   // The shed Radio, its only Channel archived, shows a code again on its next poll (RFC 0003): set here, as polling needs 2 s.
@@ -110,6 +115,7 @@ async function twoAccounts() {
     radios: [
       { name: "Garden R1", ref: gardenRadio, code: shedCode },
       { name: "Shed R1", ref: shedRadio, code: shedCode },
+      { name: "Bo's phone", ref: bosPhone.ref, code: shedCode },
     ],
     nowhereRadio: { name: "nowhere", ref: "fedcba9876543210fedcba9876543210", code: "ZZZZZZ" },
     /** A key waiting for an Admin, in no Account. */
@@ -123,7 +129,7 @@ async function twoAccounts() {
     invites: [{ ref: B_INVITE, name: "B's Invite" }],
     noInvite: { ref: "fedcba9876543210fedcba9876543210" },
     /** What only B has, none of which an answer to A may contain. */
-    secrets: ["garden", "shed", "secret in", "bea@example.com", "bo@example.com", "bex@example.com", B_INVITE, garden.ref, shed.ref, B, gardenRadio, shedRadio, shedCode, "Garden R1", "Shed R1"],
+    secrets: ["garden", "shed", "secret in", "bea@example.com", "bo@example.com", "bex@example.com", B_INVITE, garden.ref, shed.ref, B, gardenRadio, shedRadio, shedCode, "Garden R1", "Shed R1", bosPhone.ref, "Bo's phone", w.bosPhone.key],
   };
 }
 
@@ -474,4 +480,27 @@ test("a Channel name both Accounts use means A's own Channel to A's Radio, and n
     assert.equal(r.status, kind === "person" ? 403 : 404, kind); // Pat has no role: refused at the role rule
   }
   assert.equal(w.register(B).resolve("kitchen").ref, bKitchen.ref);
+});
+
+test("signing a Radio in (#320) reaches only an Account the Person is in, and never moves a key between Accounts", async () => {
+  const ctx = await twoAccounts();
+  const { w } = ctx;
+  const before = state(w);
+  const fresh = (await testRadio()).key;
+  const tries = [
+    [{ key: fresh, who: "pat@example.com", account: B }, "no person"], // A's Pat, into B
+    [{ key: fresh, who: "bea@example.com", account: FIRST }, "no person"], // B's Owner, into A
+    [{ key: w.bosPhone.key, who: "pat@example.com", account: FIRST }, "in an Account"], // B's signed-in Radio, into A
+    [{ key: w.aRadio.key, who: "bea@example.com", account: B }, "in an Account"], // A's paired Radio, into B
+  ];
+  for (const [s, want] of tries) assert.equal(await signIn(w.env, { name: "Mine", model: null, ...s }), want, JSON.stringify(s));
+  assert.deepEqual(state(w), before, "nothing changed");
+  // B's signed-in Radio lists B's Channels only, and A's kitchen by reference is as one in no Account.
+  const call = async (path, headers = {}) => {
+    const u = new URL(await w.bosPhone.signUrl("GET", `https://pops-api.chrisbarlow.nz${path}`));
+    return w.call(u.pathname + u.search, { headers });
+  };
+  const list = await (await call("/radio/channels")).json();
+  assert.deepEqual(list.list.map((c) => c.name), ["garden"]);
+  assert.equal((await call(`/ref/${ctx.a.kitchen.ref}/ws`, UPGRADE)).status, 404);
 });
