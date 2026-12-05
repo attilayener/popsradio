@@ -13,11 +13,16 @@ final class RadioModel: ObservableObject {
     @Published private(set) var talk: TalkScreen?
     /// The Talker's name while someone else's Turn is heard: LISTENING (#301).
     @Published private(set) var listeningTo: String?
+    /// The Channel's Transcripts, newest first (#304).
+    @Published private(set) var transcripts: [TranscriptRow] = []
+    /// "Transcripts paused until 13:00" where the newest Transcript sits, or nil.
+    @Published private(set) var pausedLine: String?
 
     private var session: ChannelSession?
     private var talkController: TalkController?
     private var inForeground = false
     private lazy var playback: Playback = makePlayback()
+    private lazy var words: TranscriptsController = makeTranscripts()
     /// Debug builds in CI: hold the button once on the Channel, with a tone for the microphone.
     private let testTurn: TestTurn?
 
@@ -74,6 +79,10 @@ final class RadioModel: ObservableObject {
                 : ToneCapture(clock: DispatchSessionClock(), now: now) // the simulator has no microphone
             let t = TalkController(capture: capture, sink: s, now: now)
             t.onLog = { NSLog("PopsRadio: %@", $0) }
+            // TEMPORARY(hack day): by Channel name with the shared test token; by reference, signed, with #308.
+            words.service = TranscriptsService(service: settings.address.base, channel: .name(settings.channel),
+                                               token: settings.token, http: URLSessionServiceHTTP())
+            t.onTurn = { [weak self] turn in MainActor.assumeIsolated { _ = self?.words.turnEnded(turn) } }
             // The connector, the clocks and the capture all deliver on the main queue.
             t.onChange = { [weak self] in MainActor.assumeIsolated { self?.refresh() } }
             s.onChange = { [weak self, weak s, weak t] in
@@ -86,6 +95,7 @@ final class RadioModel: ObservableObject {
                 MainActor.assumeIsolated {
                     t?.heard(message)
                     self?.playback.heard(message)
+                    self?.words.heard(message)
                     if case .joined = message {
                         self?.testTurn?.begin(press: { self?.press() }, release: { self?.release() })
                     }
@@ -102,6 +112,19 @@ final class RadioModel: ObservableObject {
             AppLog.line("Audio: no output: \(error.localizedDescription)")
         }
         refresh()
+    }
+
+    /// The list has been scrolled to its end: fetch the Transcripts before the oldest.
+    func loadOlderTranscripts() {
+        words.loadOlder()
+    }
+
+    private func makeTranscripts() -> TranscriptsController {
+        // Sending a Turn's words finishes even if the app leaves the front as it goes.
+        let c = TranscriptsController(keepAlive: { BackgroundWork.begin($0) })
+        c.onLog = { AppLog.line($0) }
+        c.onChange = { [weak self] in self?.refresh() }
+        return c
     }
 
     private func makePlayback() -> Playback {
@@ -124,5 +147,22 @@ final class RadioModel: ObservableObject {
         members = session?.members ?? []
         talk = talkController?.screen
         listeningTo = screen == .ready ? playback.talker.map(name(of:)) : nil
+        transcripts = words.list.map { t in
+            TranscriptRow(id: t.at.map { "\($0)" } ?? "\(t.who)-\(t.spurt)", name: t.name ?? name(of: t.who),
+                          time: words.said(t), text: t.text.isEmpty ? "(nothing heard)" : t.text)
+        }
+        let line = words.pausedLine()
+        if line != pausedLine, let line { AppLog.line(line) }
+        pausedLine = line
     }
+}
+
+/// One Transcript as the screen shows it.
+struct TranscriptRow: Identifiable, Equatable {
+    let id: String
+    /// The Talker's name at the time.
+    let name: String
+    /// "7:51", "Yesterday 7:51", "Tue 3 Dec 7:51".
+    let time: String?
+    let text: String
 }
