@@ -41,7 +41,7 @@ export async function world() {
     const added = await w.call("/portal/api/radios", { method: "POST", as: OWNER[account], headers: { "Pops-Account": account }, body: { code, name, channels } });
     assert.equal(added.status, 201, `${name} is added`);
     const { ref } = await added.json();
-    return { key: radio.key, ref, call: signer(radio) };
+    return { key: radio.key, ref, radio, call: signer(radio) };
   }
 
   /** A way to send `path` (with any query of its own) signed with `radio`'s key. `signedBody`: sign over this instead of what is sent. */

@@ -10,7 +10,7 @@
 // doesn't list. Routes for Persons and Invites get their cases as they're added.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { world, FIRST, TOKEN } from "./accounts-world.mjs";
+import { world, FIRST, TOKEN, signInToken } from "./accounts-world.mjs";
 import { testRadio } from "./pair-radio.mjs";
 
 const { ROUTES } = await import("../src/index.ts");
@@ -326,6 +326,21 @@ export const CASES = {
   // A Push token for B's Channel (#312): the ref is checked against A's Radio's own list, so it is as one in no Account.
   "POST /radio/push": { aimed: (t) => [{ path: "/radio/push", method: "POST", body: { kind: "apns-ptt", token: "ab".repeat(32), env: "production", ref: t.ref } }], refused: byReference },
   "OPTIONS /radio/push": { implicit: () => [{ path: "/radio/push", method: "OPTIONS" }] },
+  // Signing in (#321) naming B, with no sign-in token: none of A's credentials is one (a
+  // Portal token is refused for the sign-in app's audience), so B and an Account that doesn't
+  // exist answer alike. Unsigned is 400 before the token is looked at. The sign-in token's own
+  // isolation is the test after these.
+  "POST /radio/sign-in": {
+    on: "accounts",
+    aimed: (t) => [{ path: "/radio/sign-in", method: "POST", body: { alg: "Ed25519", model: "browser", account: t.ref } }],
+    refused: { owner: 400, admin: 400, person: 400, "service token": 400, "radio key": 401, "test token": 400 },
+  },
+  // A browser's visit is sent back to talk.html, naming nothing.
+  "GET /radio/sign-in": { implicit: () => [{ path: "/radio/sign-in" }] },
+  "HEAD /radio/sign-in": { implicit: () => [{ path: "/radio/sign-in", method: "HEAD" }] },
+  // Signing out names nothing: A's Radio, paired by code, follows no one, so is 409 and stays.
+  "POST /radio/sign-out": { implicit: () => [{ path: "/radio/sign-out", method: "POST", body: {} }] },
+  "OPTIONS /radio/sign-out": { implicit: () => [{ path: "/radio/sign-out", method: "OPTIONS" }] },
   // Joining by reference (#207): B's reference is looked up in A only, so it is as one in no Account.
   "GET /ref/:reference/ws": { aimed: (t) => [{ path: `/ref/${t.ref}/ws`, headers: UPGRADE }], refused: byReference },
   ...channelRoutes("/admin", localOnly),
@@ -626,6 +641,42 @@ test("signing a Radio in (#320) reaches only an Account the Person is in, and ne
   const list = await (await call("/radio/channels")).json();
   assert.deepEqual(list.list.map((c) => c.name), ["garden"]);
   assert.equal((await call(`/ref/${ctx.a.kitchen.ref}/ws`, UPGRADE)).status, 404);
+});
+
+test("POST /radio/sign-in (#321) with A's Persons' sign-in tokens: B is as an Account that doesn't exist, no key moves, nothing of B's is told", async () => {
+  const ctx = await twoAccounts();
+  const { w } = ctx;
+  const before = state(w);
+  /** `radio` signs in carrying `who`'s sign-in token, with `body`. */
+  const send = async (radio, who, body) => {
+    const text = JSON.stringify({ alg: "Ed25519", model: "browser", ...body });
+    const u = new URL(await radio.signUrl("POST", "https://popsradio.chrisbarlow.nz/radio/sign-in", text));
+    const r = await w.call(u.pathname + u.search, { method: "POST", rawBody: text, headers: { "Content-Type": "application/json", "Cf-Access-Jwt-Assertion": await signInToken(who) } });
+    return `${r.status} ${await r.text()}`;
+  };
+  const tries = [
+    // A's Pat names B, and an Account that doesn't exist: the same answer.
+    [await testRadio(), "pat@example.com", { account: B }, '404 {"error":"No such Account"}'],
+    [await testRadio(), "pat@example.com", { account: "id(nowhere)" }, '404 {"error":"No such Account"}'],
+    // B's signed-in Radio's key and B's paired Radio's key, into A: as A's own paired key.
+    [w.bosPhone, "pat@example.com", {}, '409 {"error":"Already paired"}'],
+    [w.aRadio, "pat@example.com", {}, '409 {"error":"Already paired"}'],
+    // B's Owner can't take A's paired Radio's key into B.
+    [w.aRadio, "bea@example.com", {}, '409 {"error":"Already paired"}'],
+  ];
+  for (const [radio, who, body, want] of tries) {
+    const got = await send(radio, who, body);
+    assert.equal(got, want, `${who} ${JSON.stringify(body)}`);
+    for (const s of ctx.secrets) assert.ok(!got.toLowerCase().includes(s.toLowerCase()), `answered with B's ${s}`);
+  }
+  assert.deepEqual(state(w), before, "nothing changed");
+
+  // Pat signs in, in A only: the answer names A, never B.
+  const got = await send(await testRadio(), "pat@example.com", { name: "Pat's laptop" });
+  assert.match(got, /^200 /);
+  assert.equal(JSON.parse(got.slice(4)).account.id, FIRST);
+  for (const s of ctx.secrets) assert.ok(!got.toLowerCase().includes(s.toLowerCase()), `answered with B's ${s}`);
+  assert.deepEqual(state(w).B, before.B, "B unchanged");
 });
 
 /**

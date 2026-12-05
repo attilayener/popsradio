@@ -131,6 +131,8 @@ const inviteOf = (r: InviteRow, now: number): Invite => ({
 });
 
 const HOUR_MS = 60 * 60 * 1000;
+/** A key may ask POST /radio/sign-in once every 2 seconds (#321). */
+const SIGN_IN_MS = 2000;
 /** The statuses a Steward may approve or decline from (#332). */
 const DECIDABLE: readonly Status[] = ["new", "approved", "declined"];
 
@@ -196,6 +198,8 @@ export class Directory extends DurableObject<Env> {
   private eraseFailed = new Map<string, number>();
   /** Keys waiting for an Admin. They have no Account yet, so nothing is recorded for them. */
   private waiting: Radios;
+  /** When each key last asked POST /radio/sign-in (#321), for its 2 s limit. In memory: a new instance forgets it, which lets one more through. */
+  private lastSignIn = new Map<string, number>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -662,17 +666,51 @@ export class Directory extends DurableObject<Env> {
    * nothing: "no person" if `who` isn't in `account`; "in an Account" for a key that is in
    * one already (paired, removed, or signed in), except "signed in" when it is `who`'s in
    * `account`, which changes nothing.
+   *
+   * From POST /radio/sign-in (#321), `signed` is the request's nonce and its address
+   * (hashed): the nonce is checked against a waiting key's, "replayed", and kept with the
+   * key from now on; a key never seen counts towards the address's 10 new keys an hour,
+   * shared with /radio/pair, or is refused with the seconds to wait.
    */
-  async signIn(key: string, who: string, account: string, model: string | null): Promise<Waiting | "no person" | "in an Account" | "signed in"> {
+  async signIn(
+    key: string,
+    who: string,
+    account: string,
+    model: string | null,
+    signed?: { nonce: string; ip: string },
+  ): Promise<Waiting | "no person" | "in an Account" | "signed in" | "replayed" | { retryAfter: number }> {
     await this.settle();
     who = who.toLowerCase();
     if (this.sql.exec("SELECT 1 FROM persons WHERE who = ? AND account = ?", who, account).toArray().length === 0) return "no person";
     const known = await this.radioOfKey(key);
     if (known !== null) return known.account === account && known.person === who ? "signed in" : "in an Account";
     const now = Date.now();
-    const w = this.waiting.takeKey(key) ?? { ref: newRef(), key, model, code: null, expires: null, registered: now, lastPair: 0, nonces: [] };
+    let w = this.waiting.takeKey(key);
+    if (w !== null && signed && w.nonces.some((n) => n.nonce === signed.nonce)) {
+      this.waiting.restore(w);
+      return "replayed";
+    }
+    if (w === null && signed) {
+      const wait = this.waiting.newKeyFrom(signed.ip, now);
+      if (wait !== null) return { retryAfter: wait };
+    }
+    w ??= { ref: newRef(), key, model, code: null, expires: null, registered: now, lastPair: 0, nonces: [] };
+    if (signed) w.nonces.push({ nonce: signed.nonce, at: now });
     this.sql.exec("INSERT INTO radio_keys (key, account, person) VALUES (?, ?, ?)", key, account, who);
     return w;
+  }
+
+  /**
+   * POST /radio/sign-in's limit per key (#321): once every 2 seconds. Null, and noted; or
+   * the seconds to wait.
+   */
+  async paceSignIn(key: string): Promise<number | null> {
+    const now = Date.now();
+    const last = this.lastSignIn.get(key);
+    if (last !== undefined && now - last < SIGN_IN_MS) return Math.max(1, Math.ceil((last + SIGN_IN_MS - now) / 1000));
+    for (const [k, at] of this.lastSignIn) if (now - at >= SIGN_IN_MS) this.lastSignIn.delete(k);
+    this.lastSignIn.set(key, now);
+    return null;
   }
 
   /**
