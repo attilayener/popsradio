@@ -53,6 +53,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { DELETE_MS } from "./clock.ts";
+import { EMAILS_A_DAY } from "./outbox.ts";
 import { DAY_MS, dayOf, DEFAULT_MINUTES, nextMidnight, type Quota } from "./quota.ts";
 import { Radios, type KeptPush, type PushToken, type CodeEntry, type MemberEntry, type PairAnswer, type PairedRadio, type RadioAction, type RadioEdit, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
 
@@ -598,15 +599,18 @@ export class Account extends DurableObject<Env> {
   }
 
   /**
-   * One more email from the Account at `now`, if it has sent fewer than `limit` in the
-   * `ms` before (#496): true, and counted; or false, counting nothing. So the Portal can't
-   * be used to send a flood of emails, or spend all of the service's.
+   * Whether the Account may send another email at `now` (#496): it has sent fewer than
+   * EMAILS_A_DAY in the 24 hours before. So the Portal can't be used to flood anyone, or
+   * to spend all of the service's. Only emails that went count (`emailSent`).
    */
-  mayEmail(now: number, limit: number, ms: number): boolean {
-    this.sql.exec("DELETE FROM emails WHERE at <= ?", now - ms);
-    if (this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM emails").one().n >= limit) return false;
+  mayEmail(now: number): boolean {
+    this.sql.exec("DELETE FROM emails WHERE at <= ?", now - DAY_MS);
+    return this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM emails").one().n < EMAILS_A_DAY;
+  }
+
+  /** Counts an email the Account sent at `now`, for mayEmail(). */
+  emailSent(now: number): void {
     this.sql.exec("INSERT INTO emails (at) VALUES (?)", now);
-    return true;
   }
 
   /** `who`'s role in the Account, or null if they aren't in it. The directory only indexes this (#337). */

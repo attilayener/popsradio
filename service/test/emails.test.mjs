@@ -208,3 +208,21 @@ test("at most 20 emails in 24 hours from an Account: then Invites are made with 
   assert.equal((await api("/invites", { method: "POST", body: { email: "next@example.com", role: "none" } })).emailed, true);
   assert.equal(w.outbox.sent.length, 21);
 });
+
+test("only emails that went count against the limit: 20 failed sends, then 20 that go", async () => {
+  const { w, api } = await account();
+  w.outbox.up = false;
+  for (let i = 0; i < 20; i++) assert.equal((await api("/invites", { method: "POST", body: { email: `f${i}@example.com`, role: "none" } })).emailed, false);
+  w.outbox.up = true;
+  for (let i = 0; i < 20; i++) assert.equal((await api("/invites", { method: "POST", body: { email: `g${i}@example.com`, role: "none" } })).emailed, true);
+  assert.equal((await api("/invites", { method: "POST", body: { email: "h@example.com", role: "none" } })).emailed, false);
+});
+
+test("an email that fails before it reaches the outbox still doesn't block adding", async () => {
+  const { reg, api } = await account();
+  reg.accountName = () => {
+    throw new Error("register down");
+  };
+  const added = await api("/people", { method: "POST", body: { who: "nan@example.com", role: "none" } });
+  assert.deepEqual([added.status, added.emailed], [201, false]);
+});

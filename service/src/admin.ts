@@ -206,7 +206,7 @@ import { ACCOUNT_HEADER, accountOf, directory, registerOf, seatOf } from "./whic
 import { changed } from "./channel-list.ts";
 import type { Invite, InviteState } from "./directory.ts";
 import { INVITE_DAYS, now } from "./clock.ts";
-import { letter, outboxOf, redacted, type Email } from "./outbox.ts";
+import { EMAILS_A_DAY, letter, outboxOf, redacted, type Email } from "./outbox.ts";
 import { hashOf, newId, newToken } from "./random.ts";
 import { isRegion, regionFrom, REGIONS, type Whereabouts } from "./region.ts";
 
@@ -785,30 +785,30 @@ async function addPerson(c: Ctx): Promise<Response> {
   // They're in now, so a pending Invite of theirs to the Account is no use: revoked, with its entry.
   for (const gone of await dir.revokeInvitesFor(c.account, done.who, now(c.env))) await c.reg.noteInvite(c.by, "invite revoked", gone.email, gone.role);
   // They're told (#496); one that didn't go changes nothing: they're in either way.
-  const emailed = await emailFrom(c, addedEmail(c, done.who, done.role, await c.reg.accountName()));
+  const emailed = await emailFrom(c, async () => addedEmail(c, done.who, done.role, await c.reg.accountName()));
   return json({ ...done, emailed }, 201);
 }
 
 /**
- * The most emails an Account sends in 24 hours (#496), so the Portal can't be used to flood
- * anyone, and one Account can spend only a tenth of the 200 a day Mailjet's free plan sends
- * for the whole service (src/outbox.ts).
+ * Sends one of the Account's emails through the outbox, if the Account is under its limit
+ * (EMAILS_A_DAY, src/outbox.ts): whether it went. Over the limit, or failing anywhere on
+ * the way, it didn't, and the caller carries on without it: the action is done already.
  */
-export const EMAILS_A_DAY = 20;
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-/**
- * Sends one of the Account's emails through the outbox, if the Account is under its
- * limit: whether it went. Over the limit, or failing, it didn't, and the caller carries on
- * without it.
- */
-async function emailFrom(c: Ctx, email: Email): Promise<boolean> {
-  if (!(await c.reg.mayEmail(now(c.env), EMAILS_A_DAY, DAY_MS))) {
-    console.log(`outbox: not sent, the Account has sent ${EMAILS_A_DAY} emails in 24 hours: to ${redacted(email.to)}`);
+async function emailFrom(c: Ctx, make: () => Email | Promise<Email>): Promise<boolean> {
+  try {
+    const email = await make();
+    const t = now(c.env);
+    if (!(await c.reg.mayEmail(t))) {
+      console.log(`outbox: not sent, the Account has sent ${EMAILS_A_DAY} emails in 24 hours: to ${redacted(email.to)}`);
+      return false;
+    }
+    const sent = await outboxOf(c.env).send(email);
+    if (sent) await c.reg.emailSent(t);
+    return sent;
+  } catch (e) {
+    console.log(`outbox: not sent (${(e as Error).name})`);
     return false;
   }
-  // An outbox that fails outright is one that didn't send.
-  return outboxOf(c.env).send(email).catch(() => false);
 }
 
 /** The Account as an email names it: by its name, or "their Account" for the first, which has none. */
@@ -861,7 +861,7 @@ async function makeInvite(c: Ctx): Promise<Response> {
   await c.reg.noteInvite(c.by, "invite made", made.email, made.role);
   const link = new URL(`/portal/?invite=${token}`, c.url.origin).href;
   // An email that didn't go leaves the link to copy.
-  const emailed = await emailFrom(c, inviteEmail(made, link));
+  const emailed = await emailFrom(c, () => inviteEmail(made, link));
   if (emailed) await c.reg.noteInvite(c.by, "invite sent", made.email, made.role);
   return json({ ...shown(made), link, emailed }, 201);
 }

@@ -523,11 +523,11 @@ function inviteEmail(name: string, email: string, link: string): Email {
 
 /**
  * Emails the Invite's link to the applicant through the outbox, and answers with it, so
- * the Beta area can show it to copy. An outbox that fails outright is one that didn't send.
+ * the Beta area can show it to copy when it didn't go.
  */
 async function emailInvite(c: StewardCtx, a: Application, i: Invite, token: string, status: number): Promise<Response> {
   const link = new URL(`/portal/?invite=${token}`, c.url.origin).href;
-  const emailed = await outboxOf(c.env).send(inviteEmail(a.name, i.email, link)).catch(() => false);
+  const emailed = await outboxOf(c.env).send(inviteEmail(a.name, i.email, link));
   return json({ ...shown(i), link, emailed }, status);
 }
 

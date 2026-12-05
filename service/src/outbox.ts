@@ -6,7 +6,7 @@
 // with the MAILJET_API_KEY and MAILJET_SECRET_KEY secrets, from the address in the
 // EMAIL_FROM var as "Pop's Radio", so moving domain (#437) is one change. Mailjet's free
 // plan sends 200 emails a day and 6,000 a month in all, so an Account may send only
-// EMAILS_A_DAY of them (src/admin.ts). Only a 2xx answer whose message says "success" is
+// EMAILS_A_DAY of them (counted in its register, src/account.ts). Only a 2xx answer whose message says "success" is
 // an email that went: any other status (a 429 included), a message with "error", or no
 // answer at all, is one that didn't. It is logged with the status and the recipient's
 // domain, never their whole address, what it says (an Invite's link is a secret) or a key.
@@ -22,6 +22,12 @@
 const MAILJET = "https://api.mailjet.com/v3.1/send";
 /** The name the service's emails are from. */
 const FROM_NAME = "Pop's Radio";
+
+/**
+ * The most emails an Account sends in 24 hours (#496), so the Portal can't be used to flood
+ * anyone: a tenth of the 200 a day Mailjet's free plan sends for the whole service.
+ */
+export const EMAILS_A_DAY = 20;
 
 /** An email: who it is to, its subject, and its words as plain text and as simple HTML. */
 export interface Email {
@@ -52,7 +58,7 @@ export function letter(to: string, subject: string, paragraphs: Paragraph[]): Em
 }
 
 /** Who an email was for, as the logs may say it: only the address's domain. */
-export const redacted = (to: string) => `…@${to.split("@").pop()}`;
+export const redacted = (to: string) => (to.includes("@") ? `…@${to.split("@").pop()}` : "…");
 
 /** Sends nothing, as under `wrangler dev` without the keys, or before it is set up. */
 const off: Outbox = {
