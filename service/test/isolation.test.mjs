@@ -275,6 +275,8 @@ const stewardRoutes = (base) => ({
   [`DELETE ${base}/applications/:application/invite`]: applicationCases(base, (t) => [{ path: `${base}/applications/${t.ref}/invite`, method: "DELETE" }]),
   [`POST ${base}/applications/:application/invite/resend`]: applicationCases(base, (t) => [{ path: `${base}/applications/${t.ref}/invite/resend`, method: "POST" }]),
   [`GET ${base}/record`]: { implicit: () => [{ path: `${base}/record` }] },
+  // The Access group's sync (#490): counts and times only, of no Account.
+  [`GET ${base}/access`]: { implicit: () => [{ path: `${base}/access` }] },
   // A Steward sets an Account's quota (#342). No credential of A's is a Steward; the local
   // Steward of /admin/beta (the test token) reaches the first Account only, so B is as an
   // Account that doesn't exist to it.
@@ -797,4 +799,35 @@ test("a third Account, started from an Invite, sees nothing of A or B, and chang
       assert.deepEqual([after.A, after.B], [before.A, before.B], `${route} changed A or B`);
     }
   }
+});
+
+/**
+ * The Access group (#490): one Account's actions never drop another Account's people. A's
+ * Owner removes A's people, one of whom (Bo) is in B too, aims at B's people and Invite,
+ * and starts deleting A; every one of B's people, and B's pending Invite, stays in the group.
+ */
+test("the Access group: A's actions never drop B's people, nor one in both Accounts", async () => {
+  const ctx = await twoAccounts();
+  const { w } = ctx;
+  const group = { held: [], async emails() { return [...group.held]; }, async setEmails(e) { group.held = [...e]; } };
+  w.env.ACCESS_GROUP = group;
+  const dir = w.env.DIRECTORY.get();
+  const settle = async () => {
+    w.clock.ahead += 10_000;
+    await dir.alarm();
+  };
+  const OWNER = { as: "chris@example.com" };
+  // Bo is in A too.
+  assert.equal((await w.call("/portal/api/people", { ...OWNER, method: "POST", body: { who: "bo@example.com", role: "none", channels: [] } })).status, 201);
+  await settle();
+  const B_PEOPLE = ["bea@example.com", "bo@example.com", "bex@example.com"];
+  for (const e of B_PEOPLE) assert.ok(group.held.includes(e), `${e} in at the start`);
+
+  for (const who of ["pat@example.com", "bo@example.com", "bea@example.com"]) await w.call(`/portal/api/people/${encodeURIComponent(who)}`, { ...OWNER, method: "DELETE" });
+  await w.call(`/portal/api/invites/${B_INVITE}`, { ...OWNER, method: "DELETE" });
+  await w.call(`/portal/api/people/${encodeURIComponent("ada@example.com")}`, { as: "ada@example.com", method: "DELETE" });
+  await w.call("/portal/api/account/deletion", { ...OWNER, method: "POST", body: { confirm: FIRST } });
+  await settle();
+  assert.ok(!group.held.includes("pat@example.com") && !group.held.includes("ada@example.com"), "A's people A removed are out");
+  for (const e of B_PEOPLE) assert.ok(group.held.includes(e), `${e} of B's stays in`);
 });

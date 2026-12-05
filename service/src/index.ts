@@ -115,6 +115,8 @@ export const ROUTES: Route[] = [
     { path: `${base}/accounts`, methods: ["GET"], handle: stewardApi },
     { path: `${base}/accounts/:account/suspend`, methods: ["POST"], handle: stewardApi },
     { path: `${base}/accounts/:account/restore`, methods: ["POST"], handle: stewardApi },
+    // The Access group's sync (#490): its status, for the Portal (#491).
+    { path: `${base}/access`, methods: ["GET"], handle: stewardApi },
   ]),
 ];
 

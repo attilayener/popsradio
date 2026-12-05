@@ -59,7 +59,12 @@
     // The beta form's Turnstile site key (#331, src/turnstile.ts). Not a secret: the page
     // shows it. TEMPORARY(#329): Cloudflare's test key, which always passes, until #329
     // makes the live widget; then this is its key, and TURNSTILE_SECRET is set as a secret.
-    "TURNSTILE_SITE_KEY": "1x00000000000000000000AA"
+    "TURNSTILE_SITE_KEY": "1x00000000000000000000AA",
+    // The Access group "Pop's Radio people" the service keeps in step (#490, #489), and the
+    // Cloudflare account it is in. Not secrets. The sync also needs the secret
+    // CF_ACCESS_API_TOKEN: without it (as under `wrangler dev`) the sync is off.
+    "CF_ACCOUNT_ID": "e30340ceb453e4498e205a64f7f94792",
+    "ACCESS_GROUP_ID": "f52a8a01-5708-4650-9086-9daeb65ebeb4"
   },
   // Free-plan Durable Objects must be SQLite-backed.
   "migrations": [
@@ -73,4 +78,8 @@
   // is an optional secret too (see FIRST_ACCOUNT_OWNERS above). TURNSTILE_SECRET is the
   // beta form's Turnstile secret (#331): `wrangler secret put TURNSTILE_SECRET` once #329
   // has the live widget. Until then the test site key above uses Cloudflare's test secret.
+  //
+  // CF_ACCESS_API_TOKEN is the Access group sync's secret (#490, src/access-group.ts):
+  // `wrangler secret put CF_ACCESS_API_TOKEN`. With CF_ACCOUNT_ID and ACCESS_GROUP_ID above,
+  // it turns the sync on; see service/README.md "Getting past Access".
 }
