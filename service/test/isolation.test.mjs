@@ -643,12 +643,18 @@ test("signing a Radio in (#320) reaches only an Account the Person is in, and ne
   assert.equal((await call(`/ref/${ctx.a.kitchen.ref}/ws`, UPGRADE)).status, 404);
 });
 
-test("POST /radio/sign-in (#321) with A's Persons' sign-in tokens: B is as an Account that doesn't exist, no key moves, nothing of B's is told", async () => {
+test("POST /radio/sign-in (#321) with A's Persons' sign-in tokens: B is as an Account that doesn't exist, no key moves, nothing of B's is told", async (t) => {
   const ctx = await twoAccounts();
   const { w } = ctx;
   const before = state(w);
+  // Each try is 2 s after the last, past the limit of one sign-in a key every 2 seconds.
+  const real = Date.now;
+  let ahead = 0;
+  Date.now = () => real() + ahead;
+  t.after(() => void (Date.now = real));
   /** `radio` signs in carrying `who`'s sign-in token, with `body`. */
   const send = async (radio, who, body) => {
+    ahead += 2001;
     const text = JSON.stringify({ alg: "Ed25519", model: "browser", ...body });
     const u = new URL(await radio.signUrl("POST", "https://popsradio.chrisbarlow.nz/radio/sign-in", text));
     const r = await w.call(u.pathname + u.search, { method: "POST", rawBody: text, headers: { "Content-Type": "application/json", "Cf-Access-Jwt-Assertion": await signInToken(who) } });

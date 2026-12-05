@@ -690,7 +690,6 @@ export class Radios {
     this.sql.exec("DELETE FROM radios WHERE state = ? AND expires < ?", WAITING, now - FORGET_MS);
   }
 
-  /** Whether a paired Radio other than `ref` has the name: a Member name is unique in the Account. */
   /**
    * A Member name free in the Account for a Radio that asked for none (docs/protocol.md
    * "Signing In"): its model, or "Radio", then with " 2", " 3" until it is free. Never from
@@ -705,6 +704,7 @@ export class Radios {
     }
   }
 
+  /** Whether a paired Radio other than `ref` has the name: a Member name is unique in the Account. */
   private nameTaken(name: string, ref: string): boolean {
     return this.sql.exec("SELECT 1 FROM radios WHERE name = ? AND state = ? AND ref != ?", name, PAIRED, ref).toArray().length > 0;
   }
