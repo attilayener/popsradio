@@ -65,6 +65,42 @@ final class LiveChannelTests: XCTestCase {
         r.stop()
     }
 
+    /// A Turn through the real service (#300): A holds the button for 1 s with a tone for the
+    /// microphone, and B hears every Frame of it, in order from seq 0, then `end`.
+    func testATurnReachesAnotherMember() throws {
+        let live = try live()
+        let a = radio(live, name: "iOS Talker")
+        let b = radio(live, name: "iOS Listener")
+        let now = { ProcessInfo.processInfo.systemUptime }
+        let talk = TalkController(capture: ToneCapture(clock: DispatchSessionClock(), now: now), sink: a, now: now)
+        a.onMessage = { talk.heard($0) }
+        var heard: [Frame] = []
+        var ended = false
+        b.onFrame = { heard.append($0) }
+        b.onMessage = { if case .end = $0 { ended = true } }
+        a.start()
+        b.start()
+        waitUntil("both are joined") { a.state == .onChannel && b.state == .onChannel }
+
+        talk.press()
+        waitUntil("granted") { talk.floor.state == .talking }
+        let held = Date().addingTimeInterval(1)
+        while Date() < held { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        talk.release()
+        waitUntil("B hears the end") { ended }
+
+        XCTAssertEqual(heard.map(\.header.seq), (0..<UInt16(heard.count)).map { $0 }, "every Frame, in order from 0")
+        XCTAssertEqual(Set(heard.map(\.header.sender)), [a.you!])
+        XCTAssertEqual(Set(heard.map(\.header.codec)), [.pcm16])
+        XCTAssertEqual(Set(heard.map(\.payload.count)), [FrameHeader.pcm16PayloadBytes])
+        // About a second held, less the tone's 0.1 s start-up, plus the wait for granted.
+        XCTAssertGreaterThan(heard.count, 40)
+        XCTAssertLessThan(heard.count, 60)
+        XCTAssertNotNil(talk.micStartup)
+        a.stop()
+        b.stop()
+    }
+
     func testNoSuchChannelEndsIt() throws {
         let live = try live()
         let r = radio(live, name: "iOS D", channel: "no-such-channel-299")
