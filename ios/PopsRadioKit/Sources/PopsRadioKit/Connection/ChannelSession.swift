@@ -1,7 +1,8 @@
 import Foundation
 
-/// One Radio's connection to one Channel, joined by name (#299): it connects, stays on
-/// with pings, rejoins after a drop with backoff, and keeps the Members list.
+/// One Radio's connection to one Channel, joined by name (#299) or by reference (#308): it
+/// connects, stays on with pings, rejoins after a drop with backoff, and keeps the Members list.
+/// By reference, each try's URL is signed afresh with `sign`.
 ///
 /// Pure logic over two seams, a `WebSocketConnector` and a `SessionClock`, so `swift test`
 /// drives it with fakes. Call it, and deliver its events and timers, on one queue (the
@@ -34,6 +35,10 @@ public final class ChannelSession {
         case noSuchChannel
         /// The service closed the connection because an Admin archived or deleted the Channel.
         case channelGone
+        /// By reference, 403 `Not paired`: the pairing screen (#308).
+        case notPaired
+        /// By reference, 410 `Removed`, or closed with the reason `removed`: a new key, then the pairing screen.
+        case removed
     }
 
     /// What the screen shows (docs/client-behaviour.md, "States and sounds").
@@ -74,6 +79,10 @@ public final class ChannelSession {
     public var onMessage: ((ServiceMessage) -> Void)?
     /// Each Frame heard, already checked by `Frame.decode`.
     public var onFrame: ((Frame) -> Void)?
+    /// Called once when the session gives up, with why: for the Channel list to act on (#308).
+    public var onClosed: ((Refusal) -> Void)?
+    /// Called on `channels`: this Radio's Channel list changed, so fetch it again (#308).
+    public var onChannelsChanged: (() -> Void)?
 
     /// The first wait before reconnecting, and the longest (docs/protocol.md "Reconnecting").
     public static let firstWait: TimeInterval = 1
@@ -102,14 +111,22 @@ public final class ChannelSession {
     private var onChannel: Set<UInt16> = []
     private var names: [UInt16: String] = [:]
 
-    /// `jitter` gives the random part of each wait, from 0 up to 1 (seconds).
+    private let sign: ((URL) -> URL?)?
+
+    /// `jitter` gives the random part of each wait, from 0 up to 1 (seconds). `sign` signs a
+    /// join by reference (as `ServiceSigner.signedURL` does), or gives nil if it can't just now.
     public init(address: ChannelAddress, connector: WebSocketConnector, clock: SessionClock,
-                jitter: @escaping () -> Double = { Double.random(in: 0..<1) }) {
+                jitter: @escaping () -> Double = { Double.random(in: 0..<1) },
+                sign: ((URL) -> URL?)? = nil) {
         self.address = address
         self.connector = connector
         self.clock = clock
         self.jitter = jitter
+        self.sign = sign
     }
+
+    /// The Channel's reference, when joined by reference.
+    public var ref: String? { address.ref }
 
     /// The last name this Radio saw for a sender id, even after it went off the Channel.
     public func name(of id: UInt16) -> String? { names[id] }
@@ -150,7 +167,13 @@ public final class ChannelSession {
         let mine = generation
         state = .connecting
         agreement = Subprotocol.check(selected: nil)
-        socket = connector.open(address.url, protocols: Subprotocol.offered) { [weak self] event in
+        var url = address.url
+        if address.ref != nil {
+            // Signed afresh for each try, by the service's clock as it is now.
+            guard let signed = sign?(url) else { return reconnect() }
+            url = signed
+        }
+        socket = connector.open(url, protocols: Subprotocol.offered) { [weak self] event in
             guard let self, self.generation == mine else { return }
             self.handle(event)
         }
@@ -223,14 +246,27 @@ public final class ChannelSession {
         case .binary(let data):
             if let frame = Frame.decode(data) { onFrame?(frame) }
         case .closed(_, let reason):
-            if reason == "archived" || reason == "deleted" { leave(as: .closed(.channelGone)) } else { reconnect() }
+            switch reason {
+            case "archived", "deleted": closed(.channelGone)
+            case "removed" where address.ref != nil: closed(.removed) // signed out, or the Person removed
+            default: reconnect()
+            }
         case .failed(let status, _):
-            switch status {
-            case 401: leave(as: .closed(.wrongToken))
-            case 400, 404: leave(as: .closed(.noSuchChannel))
-            default: reconnect() // no answer, 409 Channel full, a 5xx: try again
+            switch (status, address.ref != nil) {
+            case (401, false): closed(.wrongToken)
+            case (400, _), (404, _): closed(.noSuchChannel)
+            case (403, true): closed(.notPaired)
+            case (410, true): closed(.removed)
+            // No answer, 409 Channel full, a 5xx, and by reference a 401 (such as the clock):
+            // try again, signed afresh.
+            default: reconnect()
             }
         }
+    }
+
+    private func closed(_ why: Refusal) {
+        leave(as: .closed(why))
+        onClosed?(why)
     }
 
     private func handle(_ message: ServiceMessage) {
@@ -255,6 +291,8 @@ public final class ChannelSession {
             pongDue?.cancel()
             pongDue = nil
             return
+        case .channels:
+            onChannelsChanged?()
         default:
             break
         }
