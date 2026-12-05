@@ -1,5 +1,6 @@
-/* The puck's screen in a window on this computer: the real main/ui.c and the real LVGL, drawn by
- * LVGL's SDL driver in place of the AMOLED. The mouse is the finger, and keys play the Channel.
+/* The puck's screen in a window on this computer: the real main/board/puck/ui.c and the real
+ * LVGL, drawn by LVGL's SDL driver in place of the AMOLED. The mouse is the finger, and keys play
+ * the Channel.
  * `make live`, or `build/live "c t s"` to play keys a second apart and quit after the last. */
 #include <stdio.h>
 #include <stdlib.h>

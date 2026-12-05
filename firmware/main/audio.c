@@ -1,5 +1,5 @@
-/* Two tasks, both paced by the codec's own clock: capture blocks on the microphone for 20 ms at a
- * time, and the player blocks on the speaker. One lock covers the playout buffer and the sound
+/* Two tasks, both paced by the board's audio clock: capture blocks on the microphone for 20 ms at a
+ * time, and the player blocks on the speaker (board.h). One lock covers the playout buffer and the sound
  * being played, which the session task writes and the player reads. */
 #include "audio.h"
 
@@ -8,8 +8,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "bsp/esp-bsp.h"
-#include "esp_codec_dev.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -17,6 +15,7 @@
 #include "freertos/task.h"
 #include "nvs.h"
 
+#include "board.h"
 #include "playout.h"
 #include "session.h"
 
@@ -24,7 +23,7 @@
 
 static const char *TAG = "audio";
 
-static esp_codec_dev_handle_t s_speaker, s_mic;
+static bool s_speaker, s_mic; /* each started */
 static atomic_bool s_capturing;
 
 static SemaphoreHandle_t s_lock;
@@ -77,7 +76,7 @@ int audio_mic_gain(void) {
 void audio_set_volume(int volume) {
     volume = clamp(volume, VOLUME_MIN, 100);
     atomic_store(&s_volume, volume);
-    if (s_speaker) esp_codec_dev_set_out_vol(s_speaker, volume);
+    if (s_speaker) board_speaker_volume(volume);
     level_keep("volume", volume);
     ESP_LOGI(TAG, "speaker volume %d", volume);
 }
@@ -85,7 +84,7 @@ void audio_set_volume(int volume) {
 void audio_set_mic_gain(int db) {
     db = clamp(db, MIC_GAIN_MIN, 37);
     atomic_store(&s_mic_gain, db);
-    if (s_mic) esp_codec_dev_set_in_gain(s_mic, db);
+    if (s_mic) board_mic_gain(db);
     level_keep("mic_gain", db);
     ESP_LOGI(TAG, "microphone gain %d dB", db);
 }
@@ -199,7 +198,7 @@ static void player_task(void *arg) {
                      done.sender, done.spurt, done.in, done.played, done.lost, done.dry, (unsigned)done.dropped_before);
         }
         if (!atomic_load(&s_capturing)) atomic_store(&s_level, peak_of(out));
-        if (esp_codec_dev_write(s_speaker, out, sizeof out) != ESP_CODEC_DEV_OK) {
+        if (!board_speaker_write(out, sizeof out)) {
             ESP_LOGE(TAG, "the speaker refused a Frame");
             vTaskDelay(pdMS_TO_TICKS(20));
         }
@@ -210,7 +209,7 @@ static void player_task(void *arg) {
 static void capture_task(void *arg) {
     static int16_t in[PR_PCM16_SAMPLES];
     for (;;) {
-        if (esp_codec_dev_read(s_mic, in, sizeof in) != ESP_CODEC_DEV_OK) {
+        if (!board_mic_read(in, sizeof in)) {
             ESP_LOGE(TAG, "the microphone gave no Frame");
             vTaskDelay(pdMS_TO_TICKS(20));
         } else if (atomic_load(&s_capturing)) {
@@ -229,7 +228,7 @@ static int mic_level(int frames, int *peak, int *loudest_frame) {
     *peak = *loudest_frame = 0;
     for (int frame = 0; frame < frames; frame++) {
         double frame_squares = 0;
-        if (esp_codec_dev_read(s_mic, in, sizeof in) != ESP_CODEC_DEV_OK) return -1;
+        if (!board_mic_read(in, sizeof in)) return -1;
         for (int i = 0; i < PR_PCM16_SAMPLES; i++) {
             frame_squares += (double)in[i] * in[i];
             if (abs(in[i]) > *peak) *peak = abs(in[i]);
@@ -249,9 +248,9 @@ static void selftest(void) {
     }
     if (!s_speaker) return;
     int bytes = (int)(s_sounds[PR_SOUND_CHIRP].samples * sizeof(int16_t));
-    int err = esp_codec_dev_write(s_speaker, (void *)s_sounds[PR_SOUND_CHIRP].pcm, bytes);
-    ESP_LOGI(TAG, "selftest speaker: chirp, %d bytes at volume %d, the codec answered %d (0 is accepted)", bytes,
-             audio_volume(), err);
+    bool taken = board_speaker_write(s_sounds[PR_SOUND_CHIRP].pcm, bytes);
+    ESP_LOGI(TAG, "selftest speaker: chirp, %d bytes at volume %d, %s", bytes, audio_volume(),
+             taken ? "accepted" : "refused");
     if (!s_mic) return;
     mic_level(20, &peak, &loudest);
     ESP_LOGI(TAG, "selftest loopback: while the chirp played the microphone's loudest 20 ms was rms %d, peak %d", loudest, peak);
@@ -271,18 +270,10 @@ void audio_start(void) {
         s_sounds[i].pcm = pcm;
     }
 
-    /* Both halves share one I2S port, so they must open with the same format. Mono here is the
-     * left slot of a two-slot I2S frame: the codec layer picks channel 0 on its own. */
-    esp_codec_dev_sample_info_t format = {.sample_rate = PR_SOUND_RATE, .channel = 1, .bits_per_sample = 16};
-    s_speaker = bsp_audio_codec_speaker_init();
-    if (s_speaker && esp_codec_dev_open(s_speaker, &format) != ESP_CODEC_DEV_OK) s_speaker = NULL;
-    if (s_speaker) esp_codec_dev_set_out_vol(s_speaker, audio_volume());
-    else ESP_LOGE(TAG, "no speaker: the codec did not start");
-
-    s_mic = bsp_audio_codec_microphone_init();
-    if (s_mic && esp_codec_dev_open(s_mic, &format) != ESP_CODEC_DEV_OK) s_mic = NULL;
-    if (s_mic) esp_codec_dev_set_in_gain(s_mic, audio_mic_gain());
-    else ESP_LOGE(TAG, "no microphone: the codec did not start");
+    s_speaker = board_speaker_open(audio_volume());
+    if (!s_speaker) ESP_LOGE(TAG, "no speaker: the board has none, or it did not start");
+    s_mic = board_mic_open(audio_mic_gain());
+    if (!s_mic) ESP_LOGE(TAG, "no microphone: the board has none, or it did not start");
 
     ESP_LOGI(TAG, "speaker %s at volume %d, microphone %s at %d dB", s_speaker ? "on" : "off", audio_volume(),
              s_mic ? "on" : "off", audio_mic_gain());

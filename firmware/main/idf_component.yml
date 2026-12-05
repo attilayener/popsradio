@@ -1,4 +1,8 @@
 dependencies:
   idf: ">=5.5"
   espressif/esp_websocket_client: "^1.5.0"
-  waveshare/esp32_s3_touch_amoled_1_75c: "^3.0.0"
+  # The puck's board support package: its screen, touch and audio codec, and LVGL.
+  waveshare/esp32_s3_touch_amoled_1_75c:
+    version: "^3.0.0"
+    rules:
+      - if: "$CONFIG{PR_BOARD_PUCK} == True"

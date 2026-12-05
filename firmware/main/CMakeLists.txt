@@ -1,7 +1,18 @@
+# One board's folder under board/ is built, picked by Kconfig's "Board" (board.h).
+if(CONFIG_PR_BOARD_RADIO)
+    set(board radio)
+else()
+    set(board puck)
+endif()
+set(board_srcs board/${board}/board.c)
+if(board STREQUAL "puck")
+    list(APPEND board_srcs board/puck/ui.c)
+endif()
+
 idf_component_register(
-    SRCS main.c session.c ui.c audio.c ../../core/frame.c ../../core/ptt.c ../../core/preroll.c
-         ../../core/playout.c ../../core/sounds.c
-    INCLUDE_DIRS . ../../core
+    SRCS main.c session.c audio.c ${board_srcs}
+         ../../core/frame.c ../../core/ptt.c ../../core/preroll.c ../../core/playout.c ../../core/sounds.c
+    INCLUDE_DIRS . board/${board} ../../core
     REQUIRES esp_wifi esp_event esp_netif nvs_flash json esp_driver_gpio esp_timer esp_ringbuf mbedtls esp_driver_i2c esp_http_client)
 
 # pr_version.h is rewritten on every build, so two builds never carry the same PR_VERSION. ESP-IDF's
