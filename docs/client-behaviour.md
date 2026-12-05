@@ -24,7 +24,7 @@ The Talker does not play the roger beep for their own Turn. When the button come
 Decided on #112:
 
 - **A short drop** keeps the current screen for up to 2 s while the Radio rejoins. Only after that does it show CONNECTING.
-- **Colours:** CONNECTING and CLOSED `#555555`, READY `#4A4A4A`, … `#6A6A6A`, TALKING `#C62828`, LISTENING `#2E7D32`, with white text. NOT CONNECTED and WAIT are amber `#C77C02` with dark text `#1C1C1C`, because white on that amber is only about 3:1.
+- **Colours:** CONNECTING `#555555`, CLOSED `#555555`, READY `#4A4A4A`, … `#6A6A6A`, TALKING `#C62828`, LISTENING `#2E7D32`, with white text. NOT CONNECTED and WAIT are amber `#C77C02` with dark text `#1C1C1C`, because white on that amber is only about 3:1.
 - **The talk button** is orange `#E86A1C`, labelled HOLD TO TALK.
 - **A Member's name** is the last name this Radio saw for that sender id, even after they go off the Channel. "Someone" only if it never saw one.
 
