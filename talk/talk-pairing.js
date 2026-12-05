@@ -19,6 +19,7 @@
 
 import { signUrl, q } from "./talk-sign.js";
 import { radioKey, newRadioKey } from "./talk-key.js";
+import { REFUSALS } from "./talk-sign-in.js";
 
 /** How often the pairing screen asks whether an Admin has added it (RFC 0003). */
 export const POLL_MS = 5000;
@@ -185,8 +186,8 @@ export class RadioService {
   }
 }
 
-/** The sign-in refusals a person can act on, which the page words (talk-sign-in.js). */
-const REFUSED = ["Not in an Account", "No such Account", "Already paired", "Name taken", "Bad name", "Account closed"];
+/** The sign-in refusals a person can act on: the ones the page words. */
+const REFUSED = Object.keys(REFUSALS);
 
 /** /radio/sign-in's own refusals by status, as its table has them; null: any JSON error. */
 const SIGN_IN_ERRORS = {

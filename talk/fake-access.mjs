@@ -47,7 +47,6 @@ export async function playAccess({ certsPort = 8798 } = {}) {
   }
 
   const sessions = new Map(); // CF_Authorization cookie → email
-  const seen = { signIns: 0, logouts: 0 };
 
   /** The site on `port`, with Access in front of /radio/sign-in, passing it on to `base`. */
   async function site({ port, base }) {
@@ -70,12 +69,10 @@ export async function playAccess({ certsPort = 8798 } = {}) {
         }
         if (url.pathname === "/cdn-cgi/access/logout") {
           if (cookie) sessions.delete(cookie);
-          seen.logouts++;
           return res.writeHead(200, { "Content-Type": "text/html", "Set-Cookie": "CF_Authorization=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" }).end("<p>You have been logged out.</p>");
         }
         if (url.pathname === "/radio/sign-in") {
           if (!email) return res.writeHead(302, { Location: `/cdn-cgi/access/login?redirect_url=${encodeURIComponent("/radio/sign-in")}`, "Content-Type": "text/html" }).end("<p>Sign in</p>");
-          seen.signIns++;
           const r = await fetch(`${base}${url.pathname}${url.search}`, {
             method: req.method,
             redirect: "manual",
@@ -111,7 +108,6 @@ export async function playAccess({ certsPort = 8798 } = {}) {
     OWNER: varOf("FIRST_ACCOUNT_OWNERS").split(/[\s,]+/)[0],
     token,
     site,
-    seen,
     /** Whether anyone is signed in at the site's Access now. */
     sessions: () => sessions.size,
     close: () => servers.forEach((s) => s.close()),

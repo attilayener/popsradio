@@ -355,6 +355,7 @@ async function signIn({ account, back = false } = {}) {
   }
   if ($("pairing").hidden) showPairing();
   else pairing?.start();
+  $("sign-in").disabled = false; // a refusal or a problem: the person tries again
   if (step.show === "choose") {
     $("sign-in-note").textContent = "";
     $("accounts").replaceChildren(...step.accounts.map((a) => {
@@ -384,7 +385,7 @@ function endProviderSession() {
 
 /** Signs out (#324): the Radio leaves every Channel and gives up its key; a new key's pairing screen follows. */
 async function signOut() {
-  if (!confirm("This Radio will leave all your Channels")) return;
+  if (!confirm("Sign out? This Radio will leave all your Channels")) return;
   for (const b of document.querySelectorAll(".sign-out")) b.disabled = true;
   const out = await service.signOut().catch((e) => ({ state: "error", why: e.message || String(e) }));
   for (const b of document.querySelectorAll(".sign-out")) b.disabled = false;
@@ -424,6 +425,7 @@ function show(got) {
 
 /** How often the signed-in screen with no Channels looks for them (RFC 0006). */
 const EMPTY_POLL_MS = 15_000;
+const LOOKS_AGAIN = `This page looks again every ${EMPTY_POLL_MS / 1000} seconds.`;
 let emptyTimer = 0;
 
 /** Signed in with no Channels: who, "Ask an Admin to give you Channels", and a look every 15 s. */
@@ -432,20 +434,26 @@ function showEmpty(problem = "") {
   paired = null;
   store.set("ref", "");
   showOnly("empty");
-  $("empty-line").textContent = emptyLine(signedIn);
-  $("empty-note").textContent = problem ? `Can't get the Channel list: ${problem}. Trying again…` : "This page looks again every 15 seconds.";
+  // A list that didn't come says who is signed in, but not that there are no Channels.
+  $("empty-line").textContent = problem ? `Signed in as ${signedIn.person}` : emptyLine(signedIn);
+  $("empty-note").textContent = problem ? `Can't get the Channel list: ${problem}. Trying again…` : LOOKS_AGAIN;
   clearTimeout(emptyTimer);
   emptyTimer = setTimeout(lookForChannels, EMPTY_POLL_MS);
 }
 
+let looking = false; // a look is out: coming back to the page meanwhile doesn't start a second loop
 async function lookForChannels() {
   clearTimeout(emptyTimer);
-  if ($("empty").hidden || document.hidden) return; // in use only; it looks once on coming back
+  if (looking || $("empty").hidden || document.hidden) return; // in use only; it looks once on coming back
+  looking = true;
   const got = await service.channels().catch((e) => ({ state: "error", why: e.message || String(e) }));
+  looking = false;
+  clearTimeout(emptyTimer);
   if ($("empty").hidden) return;
   const s = screenFor(got, signedIn);
   if (s && s.screen !== "empty") return show(got);
-  $("empty-note").textContent = got.state === "error" ? `Can't get the Channel list: ${got.why}. Trying again…` : "This page looks again every 15 seconds.";
+  if (s) $("empty-line").textContent = emptyLine(signedIn);
+  $("empty-note").textContent = got.state === "error" ? `Can't get the Channel list: ${got.why}. Trying again…` : LOOKS_AGAIN;
   emptyTimer = setTimeout(lookForChannels, got.state === "busy" ? got.retryAfter * 1000 : EMPTY_POLL_MS);
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("empty").hidden) lookForChannels(); });

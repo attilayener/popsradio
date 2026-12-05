@@ -17,7 +17,7 @@ const HELD = "talk-sign-in";
 const SHORT_WAIT_S = 5;
 
 /** The refusals a person can act on, in the site's voice. */
-const REFUSALS = {
+export const REFUSALS = {
   "Not in an Account": "Ask an Admin to add you, then sign in again",
   "Already paired": "This Radio is already set up. Ask an Admin to link it to you",
   "Name taken": "Another Radio has that name. Choose another",
