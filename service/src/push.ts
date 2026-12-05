@@ -74,10 +74,11 @@ export async function radioPush(request: Request, env: Env): Promise<Response> {
   if ("error" in signed) return json(request, { error: signed.error }, signed.status);
   const account = await accountOf(signed.who, env);
   if (account === null) return json(request, { error: "Not paired" }, 403); // the key left its Account since the check
-  if (await registerOf(env, account).closed()) return json(request, { error: ACCOUNT_CLOSED }, CLOSED_STATUS, RETRY_AFTER);
+  const reg = registerOf(env, account);
+  if (await reg.closed()) return json(request, { error: ACCOUNT_CLOSED }, CLOSED_STATUS, RETRY_AFTER);
   const push = parsePush(body);
   if (push === undefined) return json(request, { error: "Bad push" }, 400);
-  const done = await registerOf(env, account).registerPush(signed.radio.ref, signed.who.key, push);
+  const done = await reg.registerPush(signed.radio.ref, signed.who.key, push);
   if (typeof done === "object") return json(request, { error: "Too many" }, 429, { "Retry-After": String(done.retryAfter) });
   if (done === "no channel") return json(request, { error: "No such Channel" }, 404);
   if (done === "unknown") return json(request, { error: "Not paired" }, 403); // removed since the check

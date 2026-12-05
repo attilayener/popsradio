@@ -92,10 +92,11 @@ function json(body: object, status: number, request: Request, headers: Record<st
 const closedAnswer = (request: Request) => json({ error: ACCOUNT_CLOSED }, CLOSED_STATUS, request, RETRY_AFTER);
 
 /**
- * A Radio's request with parameters that break the rules: 423 if its Account is closed, as
- * the Account comes before the parameters (docs/protocol.md, "/transcribe"); else `bad`.
+ * 423 if the Radio's Account is closed, else `bad`: for a request whose parameters break the
+ * rules, as the Account comes before the parameters in /transcribe's order (docs/protocol.md).
+ * The signature's own 400s, from the identity seam, come before both.
  */
-async function badFor(who: Identity, env: Env, request: Request, bad: Response): Promise<Response> {
+async function closedOr(who: Identity, env: Env, request: Request, bad: Response): Promise<Response> {
   const account = await accountOf(who, env);
   return account !== null && (await registerOf(env, account).closed()) ? closedAnswer(request) : bad;
 }
@@ -138,7 +139,7 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
   const target = transcriptTarget(url.searchParams);
   if (target === null || target === "bad") {
     if (who.kind !== "radio") return json({ error: "Unauthorised" }, 401, request);
-    if (target === "bad") return badFor(who, env, request, json({ error: "Bad channel, ref, who or spurt" }, 400, request));
+    if (target === "bad") return closedOr(who, env, request, json({ error: "Bad channel, ref, who or spurt" }, 400, request));
   }
   const object = target && (await channelOf(who, target, env, request));
   if (object instanceof Response) return object;
@@ -190,7 +191,7 @@ export async function transcripts(request: Request, env: Env, url: URL): Promise
   if (request.method !== "GET") return json({ error: "GET only" }, 405, request);
   const who = await identify(request, env);
   const query = transcriptsQuery(url.searchParams);
-  if (query === "bad") return who.kind === "radio" ? badFor(who, env, request, json({ error: "Bad channel, ref or before" }, 400, request)) : json({ error: "Unauthorised" }, 401, request);
+  if (query === "bad") return who.kind === "radio" ? closedOr(who, env, request, json({ error: "Bad channel, ref or before" }, 400, request)) : json({ error: "Unauthorised" }, 401, request);
   const found = await channelOf(who, query, env, request);
   if (found instanceof Response) return found;
   const channel = env.CHANNEL.get(env.CHANNEL.idFromName(found.object));

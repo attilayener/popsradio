@@ -43,9 +43,9 @@
 //
 // Its Radios see it closed, as a suspended Account's do (#447, RFC 0008, src/closed.ts):
 // every connection closed with 1000 `closed`, and every request answered 423 `Account
-// closed` with Retry-After, saying neither why nor when. Once
-// erased, their keys are in no Account: 403 `Not paired` (docs/protocol.md, "Unknown and
-// Removed Keys"), and they show their pairing screen.
+// closed` with Retry-After, saying neither why nor when. Once erased, their keys are in no
+// Account: 403 `Not paired` (docs/protocol.md, "Unknown and Removed Keys"), and they show
+// their pairing screen.
 //
 //   GET    /channels                {"list": [Channel, …]} in order, archived ones included     Owner, Admin
 //   POST   /channels                {"name", "region"?} → 201 Channel, last in the order, made   Owner, Admin

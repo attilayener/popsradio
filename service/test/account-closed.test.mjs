@@ -133,6 +133,31 @@ for (const [how, close] of [
   });
 }
 
+test("/transcribe's 423 comes before Private's 409 and the quota's 429, and an unsigned Turn's audio is never read", async () => {
+  const c = await closedWorld();
+  // The kitchen is Private, and the Account's quota of a minute is used up.
+  assert.equal((await c.joinByName()).status, 101);
+  const pop = c.objects.kitchen.sockets.at(-1);
+  await c.objects.kitchen.ch.webSocketMessage(pop, '{"t":"private","on":true}');
+  const quota = await c.w.call(`/portal/api/beta/accounts/${encodeURIComponent(FIRST)}/quota`, { method: "PUT", as: STEWARD, body: { minutes: 1 } });
+  assert.equal(quota.status, 200);
+  const turn = (channel = "") => c.w.call(`/transcribe${channel && `?channel=${channel}&who=1&spurt=1`}`, { method: "POST", rawBody: wav(61), headers: AUDIO, token: TOKEN });
+  assert.equal((await turn("kitchen")).status, 409);
+  assert.equal((await turn()).status, 200, "a minute's Turn uses the quota up");
+  assert.equal((await turn()).status, 429);
+
+  await c.suspend();
+  assert.equal(await line(await turn("kitchen")), CLOSED_JSON);
+  assert.equal(await line(await turn("garden")), CLOSED_JSON);
+  assert.equal(await line(await turn()), CLOSED_JSON);
+  // A body that says if it was read.
+  let read = false;
+  const body = new ReadableStream({ pull: (ctl) => ((read = true), ctl.enqueue(wav(1)), ctl.close()) }, { highWaterMark: 0 });
+  const r = await c.w.call("/transcribe?channel=kitchen&who=1&spurt=1", { method: "POST", rawBody: body, headers: AUDIO, token: TOKEN });
+  assert.equal(await line(r), CLOSED_JSON);
+  assert.equal(read, false, "the audio is never read");
+});
+
 test("the key comes first: a removed key still gets 410 and an unknown one 403; /radio/pair and /radio/sign-out answer as before", async () => {
   const c = await closedWorld();
   const removed = await c.w.pair("Old R1", [c.garden.ref]);

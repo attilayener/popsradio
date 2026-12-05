@@ -171,15 +171,18 @@ export async function radioSignIn(request: Request, env: Env): Promise<Response>
   // A key in an Account already: its state and nonce are that Account's, as on every signed
   // request (410 Removed, 401 Replayed). The same Person's in the same Account is signed in
   // already, and changes nothing; any other is refused.
+  // A closed Account (#447, RFC 0008) is refused after the key's own state, binding nothing.
+  const closed = () => registerOf(env, account).closed();
+  const refused = () => answer({ error: ACCOUNT_CLOSED }, CLOSED_STATUS, RETRY_AFTER);
   const known = await dir.radioOfKey(s.key);
-  const admitted = known && (await registerOf(env, known.account).admit(s.key, s.nonce));
-  if (admitted && !("radio" in admitted)) return answer({ error: admitted.error }, admitted.status);
-  // A closed Account (#447, RFC 0008) after the key's own state, and before anything is bound.
-  if (await registerOf(env, account).closed()) return answer({ error: ACCOUNT_CLOSED }, CLOSED_STATUS, RETRY_AFTER);
-  if (known && admitted) {
+  if (known !== null) {
+    const admitted = await registerOf(env, known.account).admit(s.key, s.nonce);
+    if (!("radio" in admitted)) return answer({ error: admitted.error }, admitted.status);
+    if (await closed()) return refused();
     if (known.account !== account || admitted.person !== s.who) return answer({ error: "Already paired" }, 409);
     return answer({ state: "signed-in", radio: admitted.radio.name, person: s.who, account: await named(env, account) });
   }
+  if (await closed()) return refused();
 
   const done = await signIn(env, { key: s.key, who: s.who, account, name, model, signed: { nonce: s.nonce, ip: await ipHash(request) } });
   if (typeof done === "object" && "retryAfter" in done) return tooMany(done.retryAfter);

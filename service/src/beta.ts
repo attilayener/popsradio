@@ -84,8 +84,8 @@
 //
 // Suspended (#343), the Account is closed to its Radios (#447, RFC 0008, src/closed.ts):
 // their connections are closed with 1000 `closed`, and every request for it gets 423
-// `Account closed` with Retry-After, until a Steward restores it. The Portal refuses its Persons, 403 (src/admin.ts). Suspending or restoring
-// writes one entry in the Steward record and one in the Account's record of changes; a
+// `Account closed` with Retry-After, until a Steward restores it. The Portal refuses its
+// Persons, 403 (src/admin.ts). Suspending or restoring writes one entry in the Steward record and one in the Account's record of changes; a
 // refused one writes none. It is apart from an Owner deleting the Account (#345): restoring
 // one being deleted leaves it closed until the Owner cancels, and the other way round.
 //
