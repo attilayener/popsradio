@@ -1,6 +1,6 @@
 # RFC 0006: A signed-in Person's Radio
 
-Status: draft
+Status: accepted; folded into the spec by #369
 Issue: #317
 Authors: Chris Barlow (drafted by Chris's agent)
 
@@ -254,7 +254,7 @@ This is client behaviour, not wire, and goes into `docs/client-behaviour.md` on 
 1. **The sign-in URL on the site's host, same-origin, or on the service host with CORS?** *Recommendation:* the site's host, `popsradio.chrisbarlow.nz/radio/sign-in`, routed to the Worker as `/portal/api/*` is, with no CORS. `/radio/sign-out` stays on the service host.
 2. **The proof: Access's header, added by Access, or a token the Radio sends and the service checks?** *Recommendation:* Access's `Cf-Access-Jwt-Assertion` now, from the cookie (browser) or `Authorization: Bearer` (native, through Managed OAuth). When Access is replaced, the Radio sends the new provider's token as `Authorization: Bearer` and the seam checks it; the endpoint doesn't change.
 3. **Choosing an Account: a `choose` answer, or a separate list endpoint?** *Recommendation:* `choose`, with `account` on the second request.
-4. **A key already paired by code** (spec #327, user story 49: "signing in on a browser or phone that was paired by code to link it to me and keep it paired"). Refuse with 409 `Already paired`, as PR #360's `signIn` does, or link it to the Person? Linking changes the Radio's Channels to the Person's, which story 50 says an Admin confirms when Channels are added. *Recommendation:* refuse for now, and an Admin links it in the Portal (#340), which has that confirm. A later RFC can allow it when the Radio is in the Person's Account and linking adds no Channel the Radio didn't have. This leaves story 49 to #340 for now.
+4. **A key already paired by code** (spec #327, user story 49: "signing in on a browser or phone that was paired by code to link it to me and keep it paired"). Refuse with 409 `Already paired`, as PR #360's `signIn` does, or link it to the Person? Linking changes the Radio's Channels to the Person's, which story 50 says an Admin confirms when Channels are added. *Recommendation:* refuse for now, and an Admin links it in the Portal (#340), which has that confirm. A later RFC can allow it when the Radio is in the Person's Account and linking adds no Channel the Radio didn't have. This leaves story 49 to #340 for now. **Accepted as recommended** (see Decision): 409 `Already paired`, and story 49 is met by an Admin linking the Radio in the Portal (#340).
 5. **Who names the Radio?** *Recommendation:* the Radio may send `name` (409 `Name taken`, 400 `Bad name`); without it, the service chooses from the Person's name as the Account shows it and the `model`, never from the email.
 6. **How fresh must the sign-in be?** *Recommendation:* the sign-in Access application's session at 15 minutes, and the service refusing a token whose `iat` is more than 10 minutes old. #319 checks that Access sets `iat` at the sign-in and not on every request; if it doesn't, the short session alone.
 7. **One Access application for the Portal and sign-in, or two?** *Recommendation:* two, so a sign-in token has its own audience and a short session, while the Portal keeps a longer one.
@@ -266,4 +266,21 @@ This is client behaviour, not wire, and goes into `docs/client-behaviour.md` on 
 
 ## Decision
 
-Empty while in draft.
+Accepted on 5 December 2026 by Chris Barlow and Richard Fortune.
+
+The open questions, each settled as recommended:
+
+1. The sign-in URL is on the site's host, `popsradio.chrisbarlow.nz/radio/sign-in`, routed to the Worker as `/portal/api/*` is, with no CORS. `/radio/sign-out` stays on the service host.
+2. The proof is Access's `Cf-Access-Jwt-Assertion`, from the cookie (browser) or `Authorization: Bearer` (native, through Managed OAuth). When Access is replaced, the Radio sends the new provider's token as `Authorization: Bearer` and the identity seam checks it; the endpoint doesn't change.
+3. Choosing an Account is a `choose` answer, with `account` on the second request. No list endpoint.
+4. **A key already paired by code is refused** with 409 `Already paired`, as PR #360's `signIn` does. Spec #327's story 49 is met by an Admin linking the Radio to the Person in the Portal (#340), which has the confirm that story 50 asks for. A later RFC can allow linking by sign-in when the Radio is in the Person's Account and linking adds no Channel the Radio didn't have.
+5. The Radio may send `name` (409 `Name taken`, 400 `Bad name`). Without it, the service chooses one from the Person's name as the Account shows it and the `model`, never from the email.
+6. The sign-in Access application's session is 15 minutes, and the service refuses a token whose `iat` is more than 10 minutes old. #319 checks that Access sets `iat` at the sign-in and not on every request; if it doesn't, the short session alone.
+7. Two Access applications: the Portal's, and one for Radio sign-in with its own audience and a short session.
+8. Sign-out removes the Radio: 410 from then on, and a new key.
+9. talk.html SHOULD end the sign-in application's Access session once signed in; a native Radio MUST drop its token after the call and never ask for a refresh token.
+10. `/radio/channels` gains no `person` field in this RFC. Add it with the next change that needs a field there.
+11. A signed-in Radio with no Channels never asks `/radio/pair`, and polls `/radio/channels` every 15 seconds while that screen is up.
+12. The service refuses a present `Origin` that isn't the site's, and accepts none.
+
+The wire is in `docs/protocol.md` (Signing In, Signing Out, Following a Person), and what a Radio shows is in `docs/client-behaviour.md`.
