@@ -10,7 +10,8 @@
 //                              // | { state: "busy", retryAfter } (asked too soon: 429)
 //   await service.channels();  // { state: "list", radio, list } | { state: "pairing" } (with empty: true
 //                              // and radio for an empty list) | { state: "removed" } | { state: "error", why }
-//                              // | { state: "busy", retryAfter }
+//                              // | { state: "busy", retryAfter } | { state: "closed", retryAfter } (the
+//                              // Account is closed: 423, RFC 0008; any signed request can answer it)
 //   await service.signIn({ account, name });  // { state: "signed-in", radio, person, account: { id, name } }
 //                              // | { state: "choose", accounts } | { state: "provider" } (sign in there first)
 //                              // | { state: "refused", error } | { state: "busy", retryAfter } | { state: "error", why }
@@ -225,6 +226,8 @@ function problem(a) {
   // The service's rates: one /radio/pair every 2 s, one list a second. The service exposes
   // Retry-After to the page (CORS); without one, 2 s covers both.
   if (a.status === 429) return { state: "busy", retryAfter: a.retryAfter || 2 };
+  // The Account is closed (RFC 0008): check again after Retry-After, keeping the key.
+  if (a.status === 423 && !a.theirs) return { state: "closed", retryAfter: a.retryAfter };
   if (a.status === 0) return { state: "error", why: `can't reach the Channel service (${a.why})` };
   if (a.status === 401 && isClock(a.body)) return { state: "error", why: "this device's clock is more than 5 minutes out: set it right and reload" };
   const why = a.body?.error ? `${a.status} ${a.body.error}` : `HTTP ${a.status}`;
@@ -234,11 +237,12 @@ function problem(a) {
 /**
  * The pairing screen's loop: register, show the code, and ask again every 5 s until an
  * Admin has added this Radio, then fetch the Channel list and hand it over.
- * onCode({ code, expires, qr }) each answer; onPaired({ radio, list }) once; onProblem(why).
+ * onCode({ code, expires, qr }) each answer; onPaired({ radio, list }) once; onProblem(why);
+ * onClosed({ retryAfter }) once, if it was added to an Account that is closed (RFC 0008).
  */
 export class Pairing {
-  constructor({ service, onCode, onPaired, onProblem, timers = globalThis }) {
-    Object.assign(this, { service, onCode, onPaired, onProblem, timers });
+  constructor({ service, onCode, onPaired, onProblem, onClosed = () => {}, timers = globalThis }) {
+    Object.assign(this, { service, onCode, onPaired, onProblem, onClosed, timers });
     this.timer = null;
     this.run = 0; // goes up at each start and stop, so a poll still out from before is dropped
     this.running = false;
@@ -269,6 +273,10 @@ export class Pairing {
       a = { state: "error", why: e.message || String(e) }; // the key store failed, say
     }
     if (!live()) return;
+    if (a.state === "closed") {
+      this.running = false;
+      return this.onClosed(a);
+    }
     if (a.state === "waiting") this.onCode(a);
     else if (a.state === "removed") wait = 0; // a new key was made: register it now
     else if (a.state === "busy") wait = a.retryAfter * 1000; // asked too soon (a reload, say): not a problem to show
@@ -278,9 +286,9 @@ export class Pairing {
     } else if (a.state === "paired") {
       const got = await this.service.channels().catch((e) => ({ state: "error", why: e.message || String(e) }));
       if (!live()) return;
-      if (got.state === "list") {
+      if (got.state === "list" || got.state === "closed") {
         this.running = false;
-        return this.onPaired(got);
+        return got.state === "list" ? this.onPaired(got) : this.onClosed(got);
       }
       if (got.state === "error") this.onProblem(got.why);
     }
