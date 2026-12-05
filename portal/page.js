@@ -1,17 +1,18 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=336-start";
-import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=336-start";
-import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=336-start";
-import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=336-start";
-import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=336-start";
-import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=336-start";
-import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=336-start";
-import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=336-start";
-import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=336-start";
-import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=336-start";
-import { quotaText } from "./portal.js?v=336-start";
-import { defaultRegion, regionChoices, regionNote, accountNameProblem, startedText } from "./start.js?v=336-start";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=344-region";
+import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=344-region";
+import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=344-region";
+import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=344-region";
+import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=344-region";
+import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=344-region";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=344-region";
+import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=344-region";
+import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=344-region";
+import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=344-region";
+import { quotaText } from "./portal.js?v=344-region";
+import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=344-region";
+import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=344-region";
 
 let accounts = []; // the Person's Accounts, with their role in each (#337)
 let current = null; // the chosen Account's id, which every call names
@@ -748,6 +749,8 @@ function openAccount() {
   $("manage").hidden = true;
   $("no-role").hidden = true;
   $("quota").hidden = true;
+  $("region-bar").hidden = true;
+  $("region-form").hidden = true;
   $("mine").hidden = true;
   mine = null;
   channels = [];
@@ -781,6 +784,7 @@ function openAccount() {
   $("manage").hidden = false;
   loadPeople();
   loadQuota();
+  loadRegion(a.role);
   return act(() => api.list());
 }
 
@@ -795,6 +799,60 @@ async function loadQuota() {
   } catch {
     // Only a line: the rest of the page says what's wrong, if anything.
   }
+}
+
+/**
+ * The Account's region (#344): one line, and for an Owner a way to change it. The line
+ * says where the region is really served from, when that differs; so does the change.
+ */
+async function loadRegion(role) {
+  const shown = current;
+  try {
+    const region = await api.region();
+    if (current !== shown) return;
+    showRegion(region, role === "owner");
+  } catch {
+    // Only a line, as the quota's is.
+  }
+}
+
+function showRegion(region, owner) {
+  $("region-line").textContent = regionLine(region);
+  $("region-bar").hidden = false;
+  $("region-change").hidden = !owner;
+  $("region-form").hidden = true;
+  const select = $("region-select");
+  const note = () => ($("region-note").textContent = regionChangeNote(region, select.value));
+  $("region-change").onclick = () => {
+    select.replaceChildren(...regionChoices(region).map((r) => el("option", { value: r.value, textContent: r.text, selected: r.selected })));
+    note();
+    $("region-problem").hidden = true;
+    $("region-change").hidden = true;
+    $("region-form").hidden = false;
+    select.focus();
+  };
+  select.onchange = note;
+  $("region-cancel").onclick = () => {
+    $("region-form").hidden = true;
+    $("region-change").hidden = false;
+    $("region-change").focus();
+  };
+  $("region-form").onsubmit = async (e) => {
+    e.preventDefault();
+    if (select.value === region) return $("region-cancel").onclick();
+    $("region-save").disabled = true;
+    try {
+      const got = await api.setRegion(select.value);
+      showRegion(got.region, owner);
+      say(regionChangedText(got.region));
+      loadChanges(); // its `region changed` entry
+    } catch (err) {
+      $("region-problem").textContent = err.message;
+      $("region-problem").hidden = false;
+    } finally {
+      $("region-save").disabled = false;
+    }
+  };
 }
 
 $("account").onchange = (e) => {

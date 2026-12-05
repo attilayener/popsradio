@@ -2,21 +2,11 @@
 // Account and confirms its region. The region is one of Cloudflare's location hints
 // (service/src/region.ts). The service suggests one from where the request came from;
 // if it can't, the browser's time zone is the guess. Plain functions, tested with node.
+// The list of regions and their words are region.js's, which changing the region (#344) shares.
 
-/** The regions, in the order the Portal lists them, with their words. Keep in step with service/src/region.ts. */
-export const REGIONS = [
-  { value: "oc", text: "Oceania" },
-  { value: "apac", text: "Asia-Pacific" },
-  { value: "me", text: "Middle East" },
-  { value: "afr", text: "Africa" },
-  { value: "eeur", text: "Eastern Europe" },
-  { value: "weur", text: "Western Europe" },
-  { value: "enam", text: "Eastern North America" },
-  { value: "wnam", text: "Western North America" },
-  { value: "sam", text: "South America" },
-];
+import { isRegion, regionText } from "./region.js?v=344-region";
 
-const isRegion = (r) => REGIONS.some((x) => x.value === r);
+export { REGIONS, regionChoices, regionText, regionNote } from "./region.js?v=344-region";
 
 /** The longest an Account's name may be (the service's ACCOUNT_NAME_MAX). */
 export const ACCOUNT_NAME_MAX = 60;
@@ -50,22 +40,6 @@ export function regionFromTimeZone(timeZone = "") {
 export function defaultRegion(fromService, timeZone) {
   if (isRegion(fromService)) return fromService;
   return regionFromTimeZone(timeZone) ?? "enam";
-}
-
-/** The region's choices, with `chosen` selected. */
-export function regionChoices(chosen) {
-  return REGIONS.map((r) => ({ ...r, selected: r.value === chosen }));
-}
-
-/** A region's words, such as Oceania. */
-export const regionText = (region) => REGIONS.find((r) => r.value === region)?.text ?? region;
-
-/** Where a region is actually served from, when Cloudflare serves it from somewhere else; or null. */
-export function regionNote(region) {
-  if (region === "sam") return "Cloudflare doesn't run this part of Pop's Radio in South America yet, so your Channels are relayed from Eastern North America, the nearest place it does.";
-  if (region === "afr") return "Cloudflare doesn't run this part of Pop's Radio in Africa yet, so your Channels are relayed from the nearest place it does.";
-  if (region === "me") return "Cloudflare doesn't run this part of Pop's Radio in the Middle East yet, so your Channels are relayed from the nearest place it does.";
-  return null;
 }
 
 /** What's wrong with an Account's name, or null if it will do. */
