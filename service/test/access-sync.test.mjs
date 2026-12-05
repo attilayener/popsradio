@@ -61,7 +61,7 @@ test("with no group (no token or ids), the sync is off: nothing is set, no alarm
   }
   assert.equal(w.alarms.directory, null, "no alarm for a sync that is off");
   assert.deepEqual(await w.env.DIRECTORY.get().accessStatus(), { on: false, emails: 0, last: null, retry: null });
-  assert.ok(logs.filter((l) => /Access group sync is off/.test(l)).length <= 1, "said once at most");
+  assert.equal(logs.filter((l) => /Access group sync is off/.test(l)).length, 1, "said once");
 });
 
 test("the group is everyone in any Account, every pending Invite's email and the Stewards; adding a Person adds them, one entry", async () => {
@@ -157,6 +157,32 @@ test("removing a Person, or their leaving, removes them; one in two Accounts sta
   await settle();
   assert.ok(!group.held.includes("pat@example.com"), "removed: out");
   assert.ok(group.held.includes("nan@example.com"), "left one Account, still in the other: in");
+
+  // Leaving their only Account: out.
+  assert.equal((await api("/people/nan%40example.com", { as: "nan@example.com", method: "DELETE", headers: { "Pops-Account": "id(other)" } })).status, 204);
+  await settle();
+  assert.ok(!group.held.includes("nan@example.com"), "left their only Account: out");
+});
+
+test("a change while a sync's call is out is synced after it, even one that puts the list back as it was", async () => {
+  const { w, group, dir, settle, api } = syncWorld();
+  await settle();
+  await settle();
+  const made = await api("/invites", { method: "POST", body: { email: "bex@example.com", role: "none", channels: [] } });
+  // The sync's read waits until Bex's Invite is revoked.
+  const read = group.emails;
+  let release;
+  group.emails = async () => (await new Promise((r) => (release = r)), read());
+  w.clock.ahead += 10_000;
+  const syncing = dir().alarm();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal((await api(`/invites/${made.id}`, { method: "DELETE" })).status, 204);
+  release();
+  await syncing;
+  group.emails = read;
+  assert.ok(group.held.includes("bex@example.com"), "the sync in flight set the list it started with");
+  await settle();
+  assert.ok(!group.held.includes("bex@example.com"), "then the revoke is synced");
 });
 
 test("an Account erased removes its people, but not one also in another Account", async () => {

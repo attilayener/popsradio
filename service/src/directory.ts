@@ -473,10 +473,10 @@ export class Directory extends DurableObject<Env> {
       due.push(sync === null ? null : Math.max(sync, t + 1));
       due.push(this.sql.exec<{ at: number | null }>("SELECT MIN(expires) AS at FROM invites WHERE used IS NULL AND revoked IS NULL AND expires > ?", t).one().at);
     }
-    const times = due.filter((d): d is number => d !== null);
+    // Each overdue one a minute on, so one stuck erasure doesn't hold back a sync due sooner.
+    const times = due.filter((d): d is number => d !== null).map((d) => (d > t ? d : t + 60_000));
     if (times.length === 0) return;
-    const next = Math.min(...times);
-    await this.ctx.storage.setAlarm(next > t ? next : t + 60_000);
+    await this.ctx.storage.setAlarm(Math.min(...times));
   }
 
   // The Access group (#490, src/access-group.ts): kept in step with the directory. After
@@ -511,9 +511,13 @@ export class Directory extends DurableObject<Env> {
       toldAccessOff = true;
       return;
     }
+    const t = now(this.env);
     const row = this.accessRow();
-    if (row.due !== null || row.synced === JSON.stringify(this.accessEmails(now(this.env)))) return;
-    this.sql.exec("UPDATE access_sync SET due = ? WHERE one = 1", now(this.env) + ACCESS_DEBOUNCE_MS);
+    if (row.synced === JSON.stringify(this.accessEmails(t))) return;
+    // A sync due sooner stays; one due later (a retry's backoff) is brought forward, so a
+    // Person added during a failure waits seconds, not an hour. Failures still back off.
+    if (row.due !== null && row.due <= t + ACCESS_DEBOUNCE_MS) return;
+    this.sql.exec("UPDATE access_sync SET due = ? WHERE one = 1", t + ACCESS_DEBOUNCE_MS);
     await this.schedule();
   }
 
@@ -553,12 +557,16 @@ export class Directory extends DurableObject<Env> {
         );
       }
       this.sql.exec("UPDATE access_sync SET tries = 0, synced = ?, at = ?, ok = 1, error = NULL WHERE one = 1", JSON.stringify(wanted), t);
+      // A change while the call was out (an Invite made and revoked) may have matched the
+      // old list, and set nothing: checked again against what the group now holds.
+      await this.accessChanged();
     } catch (e) {
-      const tries = row.tries + 1;
+      const tries = this.accessRow().tries + 1;
       const wait = Math.min(ACCESS_RETRY_MS * 2 ** (tries - 1), ACCESS_RETRY_MAX_MS);
       const error = e instanceof Error ? e.message : String(e);
       console.error(`Access group sync failed (try ${tries}); trying again in ${wait / 1000} s: ${error}`);
-      this.sql.exec("UPDATE access_sync SET tries = ?, due = ?, at = ?, ok = 0, error = ? WHERE one = 1", tries, t + wait, t, error);
+      // A change while the call was out keeps its sooner time.
+      this.sql.exec("UPDATE access_sync SET tries = ?, due = MIN(COALESCE(due, ?), ?), at = ?, ok = 0, error = ? WHERE one = 1", tries, t + wait, t + wait, t, error);
     }
   }
 
