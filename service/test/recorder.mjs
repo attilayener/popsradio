@@ -3,7 +3,10 @@
 // spurt. Gaps in seq become silence, and each Turn's Frames, gaps and length are
 // logged. It tests any Radio's capture without a second Radio listening (#42).
 //
-//   node test/recorder.mjs [--channel test] [--name Recorder] [--out ./recordings] [--turns N]
+//   node test/recorder.mjs [--channel test] [--name Recorder] [--out ./recordings] [--turns N] [--opus decode]
+//
+//   --opus decode   decode codec 1 (Opus) Turns into the WAV too, with ffmpeg's libopus
+//                   (#303). Without it, codec 1 Frames are skipped as before.
 //
 //   BASE   the Channel service, default http://127.0.0.1:8787 (`wrangler dev`).
 //          For the live service: BASE=https://pops-api.chrisbarlow.nz
@@ -15,7 +18,8 @@
 import { mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { radio, readFrame, sleep, BASE, CODEC_PCM, FRAME_MS, FRAME_SAMPLES, SAMPLE_RATE } from "./radio.mjs";
+import { radio, readFrame, sleep, BASE, CODEC_PCM, FRAME_MS, FRAME_SAMPLES, SAMPLE_RATE, HEADER_BYTES } from "./radio.mjs";
+import { CODEC_OPUS, decode } from "./opus-talker.mjs";
 
 export const PING_MS = 30_000;
 export const PONG_TIMEOUT_MS = 10_000;
@@ -83,9 +87,11 @@ export const fileName = (talker, spurt) => `${talker.replace(/[^A-Za-z0-9]+/g, "
  * Feed it every control message and Frame; it calls onTurn with each finished Turn.
  */
 export class Recorder {
-  constructor(onTurn, onSkip = () => {}) {
+  /** `decodeOpus`, if given, turns a Turn's codec 1 packets (in seq order) into 320 samples each. */
+  constructor(onTurn, onSkip = () => {}, decodeOpus = null) {
     this.onTurn = onTurn;
     this.onSkip = onSkip;
+    this.decodeOpus = decodeOpus;
     this.names = new Map();
     this.turn = null; // { sender, spurt, bySeq }
   }
@@ -99,15 +105,20 @@ export class Recorder {
   frame(bytes) {
     const f = readFrame(bytes);
     if (!f) return;
-    // TEMPORARY(hack day): only codec 0 (raw 16 kHz PCM) can be written to the WAV.
-    // Anything else (Opus is codec 1) would be noise, so it's left out and becomes silence.
-    if (f.codec !== CODEC_PCM) {
+    const opus = f.codec === CODEC_OPUS && this.decodeOpus;
+    // TEMPORARY(hack day): codec 0 (raw 16 kHz PCM) is written as it came, and codec 1 only
+    // with --opus decode. Anything else would be noise, so it's left out and becomes silence.
+    if (f.codec !== CODEC_PCM && !opus) {
       this.onSkip(`Skipped a codec ${f.codec} Frame (sender ${f.sender}, spurt ${f.spurt}, seq ${f.seq}): the recorder only writes codec 0`);
       return;
     }
     if (this.turn && (this.turn.sender !== f.sender || this.turn.spurt !== f.spurt)) this.finish(null);
-    this.turn ??= { sender: f.sender, spurt: f.spurt, bySeq: new Map() };
-    if (!this.turn.bySeq.has(f.seq)) this.turn.bySeq.set(f.seq, f.samples);
+    this.turn ??= { sender: f.sender, spurt: f.spurt, bySeq: new Map(), packets: new Map() };
+    if (this.turn.bySeq.has(f.seq) || this.turn.packets.has(f.seq)) return;
+    if (opus) {
+      const u8 = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      this.turn.packets.set(f.seq, u8.slice(HEADER_BYTES));
+    } else this.turn.bySeq.set(f.seq, f.samples);
   }
 
   flush() {
@@ -115,9 +126,18 @@ export class Recorder {
   }
 
   finish(reason) {
-    const { sender, spurt, bySeq } = this.turn;
+    const { sender, spurt, bySeq, packets } = this.turn;
     this.turn = null;
-    this.onTurn({ talker: this.names.get(sender) ?? `id ${sender}`, sender, spurt, reason, ...assembleTurn(bySeq) });
+    // A Turn's codec 1 packets are one Opus stream: decoded together, in seq order, then
+    // each 320 samples go back to their seq. A missing seq is silence, as for codec 0.
+    const seqs = [...packets.keys()].sort((a, b) => a - b);
+    let opus = 0;
+    if (seqs.length) {
+      const samples = this.decodeOpus(seqs.map((s) => packets.get(s)));
+      seqs.forEach((s, i) => bySeq.set(s, samples.subarray(i * FRAME_SAMPLES, (i + 1) * FRAME_SAMPLES)));
+      opus = seqs.length;
+    }
+    this.onTurn({ talker: this.names.get(sender) ?? `id ${sender}`, sender, spurt, reason, opus, ...assembleTurn(bySeq) });
   }
 }
 
@@ -134,7 +154,7 @@ function levels(samples) {
 }
 
 export function parseArgs(argv) {
-  const opts = { channel: "test", name: "Recorder", out: "./recordings", turns: 0 };
+  const opts = { channel: "test", name: "Recorder", out: "./recordings", turns: 0, opus: "skip" };
   for (let i = 0; i < argv.length; i += 2) {
     const key = argv[i]?.replace(/^--/, "");
     const value = argv[i + 1];
@@ -143,13 +163,15 @@ export function parseArgs(argv) {
       const n = Number(value);
       if (!Number.isInteger(n) || n < 1) throw new Error(`--turns needs a whole number from 1, not ${value}`);
       opts.turns = n;
+    } else if (key === "opus" && value !== "decode" && value !== "skip") {
+      throw new Error(`--opus takes decode or skip, not ${value}`);
     } else opts[key] = value;
   }
   return opts;
 }
 
 /** Records until N Turns (or Ctrl+C), and returns an exit code. */
-export async function record({ channel, name, out, turns }, log = console.log) {
+export async function record({ channel, name, out, turns, opus }, log = console.log) {
   mkdirSync(out, { recursive: true });
   const r = radio(channel, name, { keep: false });
   let written = 0;
@@ -164,14 +186,15 @@ export async function record({ channel, name, out, turns }, log = console.log) {
     log(
       `${turn.talker}, spurt ${turn.spurt}: ${turn.frames} Frames, ` +
         `${turn.gaps.length ? `${turn.gaps.length} gap(s), ${missing} Frame(s) missing` : "no gaps"}, ` +
-        `${turn.seconds.toFixed(2)} s, ${levels(turn.samples)}${turn.reason ? `, ended (${turn.reason})` : ""} -> ${path}`,
+        `${turn.seconds.toFixed(2)} s, ${levels(turn.samples)}${turn.opus ? `, ${turn.opus} codec 1 decoded` : ""}` +
+        `${turn.reason ? `, ended (${turn.reason})` : ""} -> ${path}`,
     );
     for (const g of turn.gaps) {
       const n = g.to - g.from + 1;
       log(`  gap: seq ${g.from}${n > 1 ? ` to ${g.to}` : ""}, ${n * FRAME_MS} ms of silence`);
     }
     if (turns && ++written >= turns) done(0);
-  }, log);
+  }, log, opus === "decode" ? decode : null);
 
   r.onControl((m) => {
     rec.control(m);
@@ -210,7 +233,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     opts = parseArgs(process.argv.slice(2));
   } catch (e) {
-    console.error(`${e.message}\nUsage: node test/recorder.mjs [--channel test] [--name Recorder] [--out ./recordings] [--turns N]`);
+    console.error(`${e.message}\nUsage: node test/recorder.mjs [--channel test] [--name Recorder] [--out ./recordings] [--turns N] [--opus decode]`);
     process.exit(2);
   }
   process.exit(await record(opts));

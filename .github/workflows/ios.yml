@@ -1,0 +1,651 @@
+# CI for the iOS Radio (issue #297), lane:ios's one file outside ios/.
+#   kit: `swift test` for PopsRadioKit on Linux, as an agent on a Linux laptop runs it
+#   app: XcodeGen, then `xcodebuild test` on an iPhone simulator, and a screenshot
+# Nothing is signed for a device and no secret is used.
+name: iOS
+
+# PopsRadioKit's tests read the spec's examples and core's Frame vectors (#298), core's sound
+# values and client-behaviour.md's screen colours (#302), and the
+# macOS job joins a local Channel service (#299), so a change to any of them runs them too.
+on:
+  pull_request:
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+      - "docs/protocol.md"
+      - "core/test_core.c"
+      - "core/sounds.h"
+      - "docs/client-behaviour.md"
+      - "service/src/**"
+      - "service/test/radio.mjs"
+      - "service/test/tone-talker.mjs"
+      - "service/test/opus-talker.mjs"
+      - "service/test/recorder.mjs"
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+      - "docs/protocol.md"
+      - "core/test_core.c"
+      - "core/sounds.h"
+      - "docs/client-behaviour.md"
+      - "service/src/**"
+      - "service/test/radio.mjs"
+      - "service/test/tone-talker.mjs"
+      - "service/test/opus-talker.mjs"
+      - "service/test/recorder.mjs"
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  kit:
+    name: PopsRadioKit on Linux
+    runs-on: ubuntu-latest
+    container: swift:6.4-noble
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ios/PopsRadioKit
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: swift test
+
+  app:
+    name: App on the iOS simulator
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode and Swift
+        run: |
+          xcodebuild -version
+          swift --version
+
+      # A local Channel service for the join checks (#299), started as ci.yml's service job
+      # does, with a throwaway token made for this run.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: service/package-lock.json
+
+      - name: Start wrangler dev
+        working-directory: service
+        env:
+          CI: "true"
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          npm ci
+          token=$(openssl rand -hex 24)
+          echo "::add-mask::$token"
+          echo "TEST_TOKEN=$token" > .dev.vars
+          echo "POPSRADIO_LIVE_TOKEN=$token" >> "$GITHUB_ENV"
+          # No Workers AI under --local: FAKE_TRANSCRIPT is every Turn's words (#304).
+          nohup npx wrangler dev --local --port 8787 --ip 127.0.0.1 --var "FAKE_TRANSCRIPT:Dinner's at six" --var ADMIN_PLACEHOLDER:on > wrangler-dev.log 2>&1 &
+          for i in $(seq 1 90); do
+            if [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/)" = "200" ]; then
+              echo "wrangler dev is up after ${i} s"; break
+            fi
+            sleep 1
+          done
+          # The Channel the checks join by name, made through the admin API (#203).
+          status=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+            --data '{"name":"ios-299"}' "http://127.0.0.1:8787/admin/channels?token=$token")
+          if [ "$status" != "201" ]; then echo "couldn't make the Channel: HTTP $status"; cat wrangler-dev.log; exit 1; fi
+          echo "POPSRADIO_LIVE_BASE=http://127.0.0.1:8787" >> "$GITHUB_ENV"
+          echo "POPSRADIO_LIVE_CHANNEL=ios-299" >> "$GITHUB_ENV"
+          echo "POPSRADIO_LIVE_TRANSCRIPT=Dinner's at six" >> "$GITHUB_ENV"
+          # A second Channel, for the paired app's Channel list (#308).
+          status=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+            --data '{"name":"ios-308"}' "http://127.0.0.1:8787/admin/channels?token=$token")
+          if [ "$status" != "201" ]; then echo "couldn't make the second Channel: HTTP $status"; cat wrangler-dev.log; exit 1; fi
+
+      # With the POPSRADIO_LIVE_ variables set, LiveChannelTests join the local service for real,
+      # LivePairingTests pair a new key through it, claimed through the admin API (#307),
+      # LiveTranscriptsTests send a Turn's WAV and get FAKE_TRANSCRIPT's words back (#304), and
+      # LiveChannelListTests pair one with two new Channels and follow its list (#308).
+      - name: PopsRadioKit on macOS, with the join, pairing, Transcripts and Channel list checks
+        working-directory: ios/PopsRadioKit
+        shell: bash # -eo pipefail, so a failing swift test fails the step through tee
+        run: |
+          # The five Radio sounds as Playback mixes them out, written by RadioSoundTests (#302).
+          mkdir -p ../build
+          POPSRADIO_SOUNDS_WAV="$PWD/../build/sounds-as-played.wav" swift test 2>&1 | tee ../swift-test-macos.log
+          grep "SOUNDS-WAV" ../swift-test-macos.log
+          grep -E "LiveChannelTests.*(passed|failed|skipped)" ../swift-test-macos.log
+          if grep -q "LiveChannelTests.*skipped" ../swift-test-macos.log; then echo "The join checks were skipped"; exit 1; fi
+          grep -E "LIVE-PAIRING|LivePairingTests.*(passed|failed|skipped)" ../swift-test-macos.log
+          if ! grep -q "LivePairingTests.*passed" ../swift-test-macos.log; then echo "The pairing check didn't pass"; exit 1; fi
+          grep -E "LIVE-TRANSCRIPT|LiveTranscriptsTests.*(passed|failed|skipped)" ../swift-test-macos.log
+          if ! grep -q "LiveTranscriptsTests.*passed" ../swift-test-macos.log; then echo "The Transcripts check didn't pass"; exit 1; fi
+          grep -E "LIVE-CHANNELS|LiveChannelListTests.*(passed|failed|skipped)" ../swift-test-macos.log
+          if ! grep -q "LiveChannelListTests.*passed" ../swift-test-macos.log; then echo "The Channel list check didn't pass"; exit 1; fi
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      # The Opus talker encodes, and the recorder decodes, codec 1 through ffmpeg's libopus (#303).
+      - name: Install ffmpeg
+        run: |
+          brew install ffmpeg
+          ffmpeg -hide_banner -encoders | grep libopus
+
+      - name: Generate the project
+        run: xcodegen generate
+
+      - name: Pick and boot an iPhone simulator
+        run: |
+          # The first iPhone on the newest iOS runtime installed (keys look like
+          # com.apple.CoreSimulator.SimRuntime.iOS-18-5), so the pick is stable.
+          udid=$(xcrun simctl list devices available --json \
+            | jq -r '[.devices | to_entries[]
+                | select(.key | test("SimRuntime\\.iOS-"))
+                | select([.value[] | select(.name | startswith("iPhone"))] | length > 0)
+                | {v: (.key | capture("iOS-(?<v>[0-9-]+)$").v | split("-") | map(tonumber)), d: .value}]
+              | sort_by(.v) | last | .d
+              | map(select(.name | startswith("iPhone"))) | sort_by(.name) | first | .udid')
+          if [ -z "$udid" ] || [ "$udid" = "null" ]; then
+            xcrun simctl list devices available; echo "No iPhone simulator"; exit 1
+          fi
+          xcrun simctl list devices available | grep "$udid"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid"
+          echo "SIM_UDID=$udid" >> "$GITHUB_ENV"
+
+      # Signed ad hoc ("Sign to Run Locally"), not unsigned: an unsigned app has no
+      # entitlements, and the Keychain refuses it (-34018), which the Radio key's tests
+      # need (#306). Ad hoc needs no certificate or secret.
+      - name: xcodebuild test
+        run: |
+          mkdir -p build
+          xcodebuild test \
+            -project PopsRadio.xcodeproj \
+            -scheme PopsRadio \
+            -destination "id=$SIM_UDID" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+            | tee build/xcodebuild-test.log | grep -E "^(Test |\*\*|.*error:)" || true
+          grep -q '\*\* TEST SUCCEEDED \*\*' build/xcodebuild-test.log
+
+      # READY with two names (#299): a scripted Member is on the Channel, and the app joins it
+      # through the debug build's POPSRADIO_ settings (SIMCTL_CHILD_ passes them to the app).
+      - name: Screenshot the app on a Channel
+        run: |
+          BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN nohup node ci/second-member.mjs "$POPSRADIO_LIVE_CHANNEL" Nana > build/second-member.log 2>&1 &
+          sleep 2
+          app=build/DerivedData/Build/Products/Debug-iphonesimulator/PopsRadio.app
+          xcrun simctl install "$SIM_UDID" "$app"
+          SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+          SIMCTL_CHILD_POPSRADIO_TOKEN=$POPSRADIO_LIVE_TOKEN \
+          SIMCTL_CHILD_POPSRADIO_CHANNEL=$POPSRADIO_LIVE_CHANNEL \
+          SIMCTL_CHILD_POPSRADIO_NAME=Pop \
+            xcrun simctl launch --stdout="$PWD/build/app.log" --stderr="$PWD/build/app.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          sleep 12
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-simulator.png
+          cat build/second-member.log
+          # The scripted Member heard the app come on: the app joined.
+          grep -q '"t":"member","id":[0-9]*,"name":"Pop","present":true' build/second-member.log
+
+      # A heard Turn (#301): the tone talker sends 3 s of 440 Hz, 150 codec 0 Frames, and the
+      # app's log says how its playout played them. Nothing is listened to; the line is the check.
+      # A screenshot starves the runner for seconds, long enough for the tone talker to miss the
+      # silence rule, so it's taken during a second Turn whose outcome isn't checked.
+      - name: Play a Turn from the tone talker
+        run: |
+          tone() {
+            BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN \
+              node ../service/test/tone-talker.mjs --channel "$POPSRADIO_LIVE_CHANNEL" --name Tone --seconds "$1"
+          }
+          status=0; tone 3 > build/tone-talker.log 2>&1 || status=$?
+          sleep 2
+          cat build/tone-talker.log
+          cat build/app.log
+          if [ "$status" != 0 ]; then echo "The tone talker's Turn failed ($status)"; exit 1; fi
+          # Every Frame accounted for: played, or skipped by the catch-up after a stall on the
+          # runner (as the R1 does), and none lost as a gap.
+          #
+          # At most one underrun (#302). An underrun is a buffer the audio thread gave silence for
+          # because the main queue held Playback's lock. The main queue holds it for microseconds
+          # (a Frame pushed, `end`), and the audio thread tries 1,000 times without waiting, so a
+          # miss means the main thread was taken off the CPU while holding it: on this runner,
+          # with the simulator, wrangler, node and ffmpeg on three cores. Waiting on the audio
+          # thread would be worse. One in a Turn is 20 ms of silence; more is a real fault.
+          line=$(grep -m1 '^PopsRadio: Turn played:' build/app.log || true)
+          echo "$line" | grep -E '^PopsRadio: Turn played: [0-9]+ Frames, 0 gaps, [0-9]+ stalls, [0-9]+ skipped, [01] underruns$'
+          played=$(echo "$line" | sed -E 's/.*played: ([0-9]+) Frames.*/\1/')
+          skipped=$(echo "$line" | sed -E 's/.* ([0-9]+) skipped.*/\1/')
+          if [ $((played + skipped)) != 150 ]; then echo "$played played + $skipped skipped isn't the 150 sent"; exit 1; fi
+
+          # LISTENING, for the PR.
+          tone 10 > build/tone-talker-2.log 2>&1 &
+          talker=$!
+          sleep 3
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-listening.png
+          wait $talker || true
+
+      # A heard codec 1 Turn (#303): the Opus talker sends 3 s of 440 Hz as Opus packets,
+      # leaving out seq 10 and 11, and the app decodes the rest and conceals those two.
+      - name: Play a codec 1 Turn from the Opus talker
+        run: |
+          sleep 2
+          status=0
+          BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN \
+            node ../service/test/opus-talker.mjs --channel "$POPSRADIO_LIVE_CHANNEL" --name Opus --seconds 3 --drop 10,11 \
+            > build/opus-talker.log 2>&1 || status=$?
+          sleep 2
+          cat build/opus-talker.log
+          grep "PopsRadio: Turn play" build/app.log
+          if [ "$status" != 0 ]; then echo "The Opus talker's Turn failed ($status)"; exit 1; fi
+          line=$(grep '^PopsRadio: Turn played: .*, codec 1, ' build/app.log | tail -1)
+          # At most one underrun, for the reason in the step before.
+          echo "$line" | grep -E '^PopsRadio: Turn played: [0-9]+ Frames, 0 gaps, [0-9]+ stalls, [0-9]+ skipped, [01] underruns, codec 1, 2 concealed$'
+          played=$(echo "$line" | sed -E 's/.*played: ([0-9]+) Frames.*/\1/')
+          skipped=$(echo "$line" | sed -E 's/.* ([0-9]+) skipped.*/\1/')
+          # ffmpeg's encoder may give a packet more than 150 at the end; each one is a seq.
+          packets=$(sed -n 's/^Encoded \([0-9]*\) Opus packets.*/\1/p' build/opus-talker.log)
+          if [ $((played + skipped)) != "$packets" ]; then echo "$played played + $skipped skipped isn't the $packets seqs"; exit 1; fi
+
+      # A Turn from the app (#300). The simulator has no microphone in CI, so the debug build's
+      # POPSRADIO_TEST_TURN holds the talk button for 3 s with a 440 Hz tone in place of it
+      # (ToneCapture), through the same TalkController, Pre-roll and Frames as the microphone.
+      # It goes as codec 1, the default (#303): service/test/recorder.mjs decodes it with
+      # ffmpeg's libopus and saves it as a WAV; Nana (second-member.mjs) counts its Frames.
+      - name: A Turn from the app reaches the other Members
+        shell: bash
+        run: |
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          (cd ../service && BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN \
+            node test/recorder.mjs --channel "$POPSRADIO_LIVE_CHANNEL" --name Recorder --out ../ios/build/recordings --turns 1 --opus decode) \
+            > build/recorder.log 2>&1 &
+          rec=$!
+          sleep 3
+          SIMCTL_CHILD_OS_ACTIVITY_DT_MODE=enable \
+          SIMCTL_CHILD_POPSRADIO_TEST_TURN=3 \
+          SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+          SIMCTL_CHILD_POPSRADIO_TOKEN=$POPSRADIO_LIVE_TOKEN \
+          SIMCTL_CHILD_POPSRADIO_CHANNEL=$POPSRADIO_LIVE_CHANNEL \
+          SIMCTL_CHILD_POPSRADIO_NAME=Pop \
+            xcrun simctl launch --stderr="$PWD/build/app-turn.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          # TALKING, red, while the Turn is on.
+          for i in $(seq 1 40); do grep -q "Pop is talking" build/recorder.log && break; sleep 0.5; done
+          sleep 1
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-talking.png
+          for i in $(seq 1 60); do kill -0 $rec 2>/dev/null || break; sleep 1; done
+          kill $rec 2>/dev/null || true
+          status=0; wait $rec || status=$?
+          sleep 1
+          echo "--- recorder"; cat build/recorder.log
+          echo "--- Nana"; grep "heard a Turn" build/second-member.log || true
+          echo "--- the app"; grep "PopsRadio:" build/app-turn.log || \
+            xcrun simctl spawn "$SIM_UDID" log show --last 3m --style compact --predicate 'eventMessage CONTAINS "PopsRadio:"' || true
+          if [ "$status" != 0 ]; then echo "The recorder didn't get a Turn (exit $status)"; exit 1; fi
+          # 3 s held, less the tone's 0.1 s start-up: about 2.9 s, in one piece.
+          line=$(grep -E "^Pop, spurt 0: [0-9]+ Frames, no gaps, " build/recorder.log) || { echo "No whole Turn from Pop"; exit 1; }
+          seconds=$(echo "$line" | sed -E 's/.*no gaps, ([0-9.]+) s,.*/\1/')
+          echo "Pop's Turn: $seconds s"
+          awk -v s="$seconds" 'BEGIN { exit !(s >= 2.6 && s <= 3.1) }' || { echo "Expected 2.6 to 3.1 s"; exit 1; }
+          # Every Frame was codec 1, and decodes to the tone's level, not silence or noise.
+          frames=$(echo "$line" | sed -E 's/^Pop, spurt 0: ([0-9]+) Frames.*/\1/')
+          echo "$line" | grep -q ", $frames codec 1 decoded" || { echo "Not all $frames Frames were codec 1"; exit 1; }
+          rms=$(echo "$line" | sed -E 's/.*RMS (-?[0-9.]+) dBFS.*/\1/')
+          awk -v r="$rms" 'BEGIN { exit !(r >= -15 && r <= -6) }' || { echo "Decoded RMS $rms dBFS, expected -15 to -6"; exit 1; }
+          grep -q "Nana heard a Turn from id [0-9]*, spurt 0: [0-9]* Frames, seq 0 to [0-9]*, codec 1" build/second-member.log
+
+      # Transcripts (#304): the app's Turn above comes back from the service as a `transcript` with
+      # FAKE_TRANSCRIPT's words, and shows on screen. Nana sends two Turns' words too, as her Radio
+      # would, so the list has three or more. Then the Account's quota is set to 0, the service
+      # sends `paused`, and the app shows "Transcripts paused until ..."; the quota goes back after.
+      - name: The app's Turn comes back as its Transcript; Transcripts paused
+        shell: bash
+        run: |
+          for i in $(seq 1 30); do grep -q "^PopsRadio: Transcript heard: Pop, spurt 0: Dinner's at six$" build/app-turn.log && break; sleep 1; done
+          echo "--- the app"; grep "^PopsRadio: Transcript" build/app-turn.log || true
+          grep -q "^PopsRadio: Transcript sent: spurt 0, [0-9.]* s: Dinner's at six$" build/app-turn.log || { echo "The app's Turn got no words back"; exit 1; }
+          grep -q "^PopsRadio: Transcript heard: Pop, spurt 0: Dinner's at six$" build/app-turn.log || { echo "No transcript message for the app's Turn"; exit 1; }
+
+          nana=$(sed -n 's/^Nana heard {"t":"joined".*"you":\([0-9]*\).*/\1/p' build/second-member.log | head -1)
+          if [ -z "$nana" ]; then echo "No sender id for Nana"; exit 1; fi
+          node -e 'const n = 16000, b = Buffer.alloc(44 + 2 * n); b.write("RIFF", 0); b.writeUInt32LE(36 + 2 * n, 4); b.write("WAVEfmt ", 8);
+            b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(16000, 24); b.writeUInt32LE(32000, 28);
+            b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write("data", 36); b.writeUInt32LE(2 * n, 40); process.stdout.write(b)' > build/second.wav
+          for spurt in 0 1; do
+            status=$(curl -s -o build/nana-transcribe.json -w '%{http_code}' -X POST -H 'Content-Type: audio/wav' --data-binary @build/second.wav \
+              "$POPSRADIO_LIVE_BASE/transcribe?token=$POPSRADIO_LIVE_TOKEN&channel=$POPSRADIO_LIVE_CHANNEL&who=$nana&spurt=$spurt")
+            echo "Nana's Turn $spurt to /transcribe: HTTP $status $(cat build/nana-transcribe.json)"
+            if [ "$status" != 200 ]; then exit 1; fi
+            sleep 1
+          done
+          for i in $(seq 1 20); do [ "$(grep -c "^PopsRadio: Transcript heard: Nana" build/app-turn.log)" -ge 2 ] && break; sleep 0.5; done
+          grep "^PopsRadio: Transcript heard: Nana" build/app-turn.log || true
+          if [ "$(grep -c "^PopsRadio: Transcript heard: Nana" build/app-turn.log)" -lt 2 ]; then echo "The app didn't hear Nana's two Transcripts"; exit 1; fi
+          sleep 1
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-transcripts.png
+
+          quota() {
+            curl -s -X PUT -H 'Content-Type: application/json' --data "{\"minutes\":$1}" \
+              "$POPSRADIO_LIVE_BASE/admin/beta/accounts/first/quota?token=$POPSRADIO_LIVE_TOKEN"
+          }
+          # Back to the default 15 minutes (service/README.md) whatever happens below.
+          trap 'quota 15; echo' EXIT
+          quota 0; echo
+          for i in $(seq 1 20); do grep -q "^PopsRadio: Transcripts paused until " build/app-turn.log && break; sleep 0.5; done
+          sleep 1
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-paused.png
+          grep "^PopsRadio: Transcripts paused until " build/app-turn.log || { echo "The app didn't show Transcripts paused"; exit 1; }
+
+      # Private (#305): the app joins again, then a scripted Member, Bob, turns Private on. The app
+      # shows "Bob turned Private on" and the filled chip, then takes its test Turn, which it
+      # doesn't POST to /transcribe. Then the app taps its own chip (POPSRADIO_TEST_TAP_PRIVATE),
+      # sending `private` off, and shows "Pop turned transcripts back on" and the quiet chip.
+      - name: Private from a scripted Member; the app's Turn isn't sent; the app flips it back
+        shell: bash
+        run: |
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          flip() { BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN node ci/flip-private.mjs "$POPSRADIO_LIVE_CHANNEL" Bob "$1"; }
+          # Transcribe again for the steps after, whatever happens below.
+          trap 'flip off > /dev/null 2>&1 || true' EXIT
+          SIMCTL_CHILD_OS_ACTIVITY_DT_MODE=enable \
+          SIMCTL_CHILD_POPSRADIO_TEST_TURN=3 \
+          SIMCTL_CHILD_POPSRADIO_TEST_TURN_AFTER=10 \
+          SIMCTL_CHILD_POPSRADIO_TEST_TAP_PRIVATE=20 \
+          SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+          SIMCTL_CHILD_POPSRADIO_TOKEN=$POPSRADIO_LIVE_TOKEN \
+          SIMCTL_CHILD_POPSRADIO_CHANNEL=$POPSRADIO_LIVE_CHANNEL \
+          SIMCTL_CHILD_POPSRADIO_NAME=Pop \
+            xcrun simctl launch --stderr="$PWD/build/app-private.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          for i in $(seq 1 30); do grep -q "^PopsRadio: Private: off on joining$" build/app-private.log && break; sleep 0.5; done
+          grep "^PopsRadio: Private: " build/app-private.log || { echo "The app didn't join"; cat build/app-private.log; exit 1; }
+
+          flip on | tee build/flip-private.log
+          for i in $(seq 1 20); do grep -q "^PopsRadio: Bob turned Private on$" build/app-private.log && break; sleep 0.25; done
+          grep "^PopsRadio: Bob turned Private on$" build/app-private.log || { echo "The app didn't show Bob's flip"; exit 1; }
+          sleep 0.5
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-private-on.png
+
+          for i in $(seq 1 40); do grep -q "^PopsRadio: Transcript: not sent for spurt 0" build/app-private.log && break; sleep 0.5; done
+          for i in $(seq 1 40); do grep -q "^PopsRadio: Pop turned transcripts back on$" build/app-private.log && break; sleep 0.5; done
+          sleep 0.5
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-private-off.png
+          echo "--- the app"; grep -E "PopsRadio: (Private|Transcript|Turn sent|.* turned |test)" build/app-private.log || true
+          echo "--- Nana"; grep '"t":"private"' build/second-member.log || true
+          grep -q "PopsRadio: Turn sent: spurt 0" build/app-private.log || { echo "The app's Turn didn't go out"; exit 1; }
+          grep -q "^PopsRadio: Transcript: not sent for spurt 0, the Channel is Private$" build/app-private.log || { echo "No sign the Private Turn was held back"; exit 1; }
+          if grep -q "^PopsRadio: Transcript sent\|^PopsRadio: Transcript: none for" build/app-private.log; then echo "The app POSTed a Private Turn"; exit 1; fi
+          grep -q '"t":"private","on":false,"who":[0-9]*,"name":"Pop"' build/second-member.log || { echo "The app's tap didn't reach Nana"; exit 1; }
+          grep -q "^PopsRadio: Pop turned transcripts back on$" build/app-private.log || { echo "The app didn't show its own flip"; exit 1; }
+
+      # Every screen state (#302), each with RadioState's colour and word: the debug build's
+      # POPSRADIO_TEST_STATE shows one in place of the real one, on the Channel with Nana on.
+      # Then LISTENING again at the largest text size: the names follow Dynamic Type, and the
+      # state word stays big.
+      - name: Screenshot every screen state
+        shell: bash
+        run: |
+          mkdir -p build/states
+          shot() { # the state, the file
+            xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+            SIMCTL_CHILD_POPSRADIO_TEST_STATE=$1 \
+            SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+            SIMCTL_CHILD_POPSRADIO_TOKEN=$POPSRADIO_LIVE_TOKEN \
+            SIMCTL_CHILD_POPSRADIO_CHANNEL=$POPSRADIO_LIVE_CHANNEL \
+            SIMCTL_CHILD_POPSRADIO_NAME=Pop \
+              xcrun simctl launch --stderr="$PWD/build/states/$2.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+            for i in $(seq 1 30); do grep -q "^PopsRadio: Private: off on joining$" "build/states/$2.log" && break; sleep 0.5; done
+            sleep 1
+            xcrun simctl io "$SIM_UDID" screenshot "build/states/$2.png"
+            echo "$2: $(grep '^PopsRadio: Screen: ' "build/states/$2.log" | tail -1)"
+          }
+          for s in connecting ready asking talking wait not-connected closed; do shot "$s" "$s"; done
+          shot listening:Nana listening
+          xcrun simctl ui "$SIM_UDID" content_size accessibility-extra-extra-extra-large
+          shot listening:Nana listening-largest-text
+          xcrun simctl ui "$SIM_UDID" content_size large
+          for s in connecting ready asking talking wait not-connected closed listening listening-largest-text; do
+            [ -s "build/states/$s.png" ] || { echo "No screenshot of $s"; exit 1; }
+          done
+          grep -q "^PopsRadio: Screen: WAIT (test)$" build/states/wait.log
+          # A closed Account (#450): CLOSED with its one steady line where the newest Transcript sits.
+          grep -q "^PopsRadio: Screen: CLOSED (test)$" build/states/closed.log
+          grep -q "^PopsRadio: CLOSED: This Account isn't open just now. Ask its Owner.$" build/states/closed.log
+
+      # The sounds (#302), from the app's log of each as it starts to play. Off the Channel (a
+      # service that isn't there), a press is the low double buzz and NOT CONNECTED. On it, the
+      # tone talker's Turn is a kerchunk before its speech; a press during it is denied, with the
+      # busy tone and WAIT; its end is the roger once it has played out; then the app's own Turn
+      # chirps on `granted`. Nothing is heard: the simulator here plays to nowhere.
+      - name: The sounds of a scripted Turn
+        shell: bash
+        run: |
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          SIMCTL_CHILD_POPSRADIO_TEST_PRESS_OFFLINE=3 \
+          SIMCTL_CHILD_POPSRADIO_SERVICE=http://127.0.0.1:9 \
+          SIMCTL_CHILD_POPSRADIO_TOKEN=$POPSRADIO_LIVE_TOKEN \
+          SIMCTL_CHILD_POPSRADIO_CHANNEL=$POPSRADIO_LIVE_CHANNEL \
+          SIMCTL_CHILD_POPSRADIO_NAME=Pop \
+            xcrun simctl launch --stderr="$PWD/build/app-offline.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          for i in $(seq 1 30); do grep -q "^PopsRadio: Sound: no-link$" build/app-offline.log && break; sleep 0.5; done
+          sleep 1.5
+          echo "--- off the Channel"; grep -E "^PopsRadio: (Sound|Screen|test)" build/app-offline.log || true
+          grep -q "^PopsRadio: Sound: no-link$" build/app-offline.log || { echo "No buzz for a press off the Channel"; exit 1; }
+          grep -q "^PopsRadio: Screen: NOT CONNECTED$" build/app-offline.log || { echo "No NOT CONNECTED for it"; exit 1; }
+
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          SIMCTL_CHILD_POPSRADIO_TEST_PRESSES=5:2,16:2 \
+          SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+          SIMCTL_CHILD_POPSRADIO_TOKEN=$POPSRADIO_LIVE_TOKEN \
+          SIMCTL_CHILD_POPSRADIO_CHANNEL=$POPSRADIO_LIVE_CHANNEL \
+          SIMCTL_CHILD_POPSRADIO_NAME=Pop \
+            xcrun simctl launch --stderr="$PWD/build/app-sounds.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          for i in $(seq 1 30); do grep -q "^PopsRadio: Private: off on joining$" build/app-sounds.log && break; sleep 0.5; done
+          # A 10 s Turn from the moment the app is on: the app's press 5 s in is denied.
+          status=0
+          BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN \
+            node ../service/test/tone-talker.mjs --channel "$POPSRADIO_LIVE_CHANNEL" --name Tone --seconds 10 \
+            > build/tone-talker-sounds.log 2>&1 || status=$?
+          # The app's own Turn, 16 s in, held 2 s.
+          for i in $(seq 1 40); do grep -q "^PopsRadio: Turn sent: " build/app-sounds.log && break; sleep 0.5; done
+          sleep 1
+          cat build/tone-talker-sounds.log
+          echo "--- on the Channel"; grep -E "^PopsRadio: (Sound|Screen|Turn|test)" build/app-sounds.log || true
+          if [ "$status" != 0 ]; then echo "The tone talker's Turn failed ($status)"; exit 1; fi
+          sounds=$(sed -n 's/^PopsRadio: Sound: //p' build/app-sounds.log | tr '\n' ' ')
+          echo "Sounds, in order: $sounds"
+          [ "$sounds" = "kerchunk busy roger chirp " ] || { echo "Expected: kerchunk busy roger chirp"; exit 1; }
+          grep -q "^PopsRadio: Screen: WAIT$" build/app-sounds.log || { echo "No WAIT for the denied press"; exit 1; }
+          grep -q "^PopsRadio: Screen: TALKING$" build/app-sounds.log || { echo "No TALKING for the app's Turn"; exit 1; }
+
+      # The pairing screen (#307): the app again with no hack day settings, so it shows its
+      # Pairing code; then an Admin adds it through the admin API, as #206's scripted test
+      # does, and it shows it was added. The debug build writes PAIRING lines to stderr.
+      - name: Screenshot the pairing screen, then pair the app
+        run: |
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+            xcrun simctl launch --stderr="$PWD/build/app-pairing.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          code=""
+          for i in $(seq 1 30); do
+            code=$(sed -n 's/^PAIRING waiting \([2-9A-HJKMNP-TV-Z]\{6\}\)$/\1/p' build/app-pairing.log | tail -1)
+            [ -n "$code" ] && break
+            sleep 1
+          done
+          if [ -z "$code" ]; then echo "The app showed no Pairing code"; cat build/app-pairing.log; exit 1; fi
+          echo "The app shows Pairing code $code"
+          sleep 2 # the QR code drawn
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-pairing.png
+          refs=$(curl -s "$POPSRADIO_LIVE_BASE/admin/channels?token=$POPSRADIO_LIVE_TOKEN" | jq -c '.list')
+          ref=$(echo "$refs" | jq -r --arg n "$POPSRADIO_LIVE_CHANNEL" '.[] | select(.name == $n) | .ref')
+          ref2=$(echo "$refs" | jq -r '.[] | select(.name == "ios-308") | .ref')
+          if [ -z "$ref" ] || [ -z "$ref2" ]; then echo "No Channels #$POPSRADIO_LIVE_CHANNEL and #ios-308 to add the Radio to"; exit 1; fi
+          echo "REF_FIRST=$ref" >> "$GITHUB_ENV"
+          echo "REF_SECOND=$ref2" >> "$GITHUB_ENV"
+          # Added with two Channels (#308), #ios-299 first, as the Account orders them.
+          status=$(curl -s -o build/claim.json -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+            --data "{\"code\":\"$code\",\"name\":\"Pop's iPhone\",\"channels\":[\"$ref\",\"$ref2\"]}" \
+            "$POPSRADIO_LIVE_BASE/admin/radios?token=$POPSRADIO_LIVE_TOKEN")
+          echo "POST /admin/radios with code $code: HTTP $status"; cat build/claim.json; echo
+          if [ "$status" != "201" ]; then exit 1; fi
+          for i in $(seq 1 20); do
+            grep -q "^PAIRING paired Pop's iPhone$" build/app-pairing.log && break
+            sleep 1
+          done
+          grep -q "^PAIRING paired Pop's iPhone$" build/app-pairing.log
+          # Then it fetches its list and joins its first Channel by reference (#308).
+          for i in $(seq 1 20); do
+            grep -q "^PopsRadio: CHANNELS joined #ios-299 ($ref)" build/app-pairing.log && break
+            sleep 1
+          done
+          cat build/app-pairing.log
+          grep -q "^PopsRadio: CHANNELS joined #ios-299 ($ref) of #ios-299, #ios-308$" build/app-pairing.log
+          sleep 1
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-paired.png
+
+      # A paired iPhone follows its Channel list (#308): an Admin reorders and renames its
+      # Channels, then archives the one it's on, through the admin API. Each change reaches
+      # the app as `channels` on its connection; the debug build logs what it did.
+      - name: Follow the Channel list, with screenshots of two Channels and the list
+        run: |
+          admin() { curl -s -o build/admin.json -w '%{http_code}' -X "$1" -H 'Content-Type: application/json' \
+            --data "$3" "$POPSRADIO_LIVE_BASE/admin$2?token=$POPSRADIO_LIVE_TOKEN"; }
+          # Waits up to 20 s for a line in the app's log.
+          seen() { for i in $(seq 1 40); do grep -qF "$2" "$1" && return 0; sleep 0.5; done; echo "Not seen: $2"; cat "$1"; return 1; }
+
+          # A new order: the picker changes, and the app stays on its Channel.
+          order=$(curl -s "$POPSRADIO_LIVE_BASE/admin/channels?token=$POPSRADIO_LIVE_TOKEN" \
+            | jq -c --arg a "$REF_FIRST" --arg b "$REF_SECOND" '[.list[].ref | select(. != $b)] as $r
+                | {refs: ($r | (index($a)) as $i | .[:$i] + [$b] + .[$i:])}')
+          echo "PUT /admin/channels/order: HTTP $(admin PUT /channels/order "$order")"
+          seen build/app-pairing.log "PopsRadio: CHANNELS list #ios-308, #ios-299; on #ios-299"
+
+          # A rename: the new name, on the same connection.
+          echo "PATCH rename to kitchen: HTTP $(admin PATCH "/channels/$REF_FIRST" '{"name":"kitchen"}')"
+          seen build/app-pairing.log "PopsRadio: CHANNELS list #ios-308, #kitchen; on #kitchen"
+          sleep 1
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-renamed.png
+          if grep -c "CHANNELS joined" build/app-pairing.log | grep -qv '^1$'; then echo "It joined again"; exit 1; fi
+
+          # The whole list, from a fresh start: it joins #kitchen, the Channel it was last on,
+          # though #ios-308 is now first.
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE SIMCTL_CHILD_POPSRADIO_SHOW_CHANNELS=1 \
+            xcrun simctl launch --stderr="$PWD/build/app-channels.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          seen build/app-channels.log "PopsRadio: CHANNELS joined #kitchen ($REF_FIRST) of #ios-308, #kitchen"
+          sleep 2
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-channel-list.png
+
+          # Archived under it: off it, and onto the first Channel left.
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+            xcrun simctl launch --stderr="$PWD/build/app-archive.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          seen build/app-archive.log "PopsRadio: CHANNELS joined #kitchen"
+          echo "PATCH archive #kitchen: HTTP $(admin PATCH "/channels/$REF_FIRST" '{"archived":true}')"
+          seen build/app-archive.log "PopsRadio: CHANNELS joined #ios-308 ($REF_SECOND) of #ios-308"
+          sleep 1
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-channel-2.png
+          echo "--- after the pairing"; grep "CHANNELS" build/app-pairing.log
+          echo "--- a fresh start"; grep "CHANNELS" build/app-channels.log
+          echo "--- the archive"; grep "CHANNELS" build/app-archive.log
+
+      # A closed Account, live (#450, RFC 0008): the paired app is on #ios-308 by reference. A
+      # Steward suspends the first Account through the local Steward API: the service closes the
+      # app's connection with 1000 `closed`, and the app shows CLOSED with the line. Started again
+      # while suspended, its Channel list answers 423 and it shows CLOSED, never the pairing
+      # screen. Restored, it rejoins #ios-308 by itself, its next check no sooner than the
+      # list's Retry-After (60 s).
+      - name: CLOSED while the Account is suspended, then back on its Channel
+        shell: bash
+        run: |
+          steward() { curl -s -o build/steward.json -w '%{http_code}' -X POST \
+            "$POPSRADIO_LIVE_BASE/admin/beta/accounts/first/$1?token=$POPSRADIO_LIVE_TOKEN"; }
+          # Waits up to $3 s (default 20) for a line in the app's log.
+          seen() { for i in $(seq 1 $((2 * ${3:-20}))); do grep -qF "$2" "$1" && return 0; sleep 0.5; done; echo "Not seen: $2"; cat "$1"; return 1; }
+          line="PopsRadio: CLOSED: This Account isn't open just now. Ask its Owner."
+          # Open again for whatever comes after, whatever happens below (409 if it is already).
+          trap 'echo "Restore on the way out: HTTP $(steward restore)"' EXIT
+
+          # On its Channel, suspended: closed with `closed`, and CLOSED with the line.
+          seen build/app-archive.log "PopsRadio: CHANNELS joined #ios-308 ($REF_SECOND)"
+          status=$(steward suspend); echo "POST /admin/beta/accounts/first/suspend: HTTP $status"; cat build/steward.json; echo
+          [ "$status" = 200 ] || exit 1
+          seen build/app-archive.log "PopsRadio: Screen: CLOSED"
+          seen build/app-archive.log "$line"
+          sleep 1
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-closed-live.png
+
+          # Started again while suspended: the Channel list's 423, and CLOSED with the line.
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+            xcrun simctl launch --stderr="$PWD/build/app-closed.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          seen build/app-closed.log "PopsRadio: Screen: CLOSED"
+          seen build/app-closed.log "$line"
+          sleep 1
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-closed-started.png
+          if grep -q "CHANNELS joined\|^PAIRING waiting" build/app-closed.log; then echo "It joined, or showed the pairing screen, while closed"; cat build/app-closed.log; exit 1; fi
+
+          # Restored: the next list fetch (Retry-After, 60 s) finds it open, and the app rejoins.
+          status=$(steward restore); echo "POST /admin/beta/accounts/first/restore: HTTP $status"; cat build/steward.json; echo
+          [ "$status" = 200 ] || exit 1
+          restored=$(date +%s)
+          seen build/app-closed.log "PopsRadio: CHANNELS joined #ios-308 ($REF_SECOND)" 100
+          echo "Back on #ios-308 $(( $(date +%s) - restored )) s after the restore"
+          sleep 1
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-reopened.png
+          echo "--- on the Channel, suspended"; grep -E "PopsRadio: (Screen|CLOSED|CHANNELS)" build/app-archive.log | tail -6
+          echo "--- started while suspended, then restored"; grep -E "PopsRadio: (Screen|CLOSED|CHANNELS)" build/app-closed.log
+
+      - name: wrangler dev log
+        if: always()
+        run: cat ../service/wrangler-dev.log || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-simulator
+          path: |
+            ios/build/pops-radio-simulator.png
+            ios/build/pops-radio-listening.png
+            ios/build/app.log
+            ios/build/tone-talker.log
+            ios/build/tone-talker-2.log
+            ios/build/opus-talker.log
+            ios/build/pops-radio-pairing.png
+            ios/build/pops-radio-paired.png
+            ios/build/app-pairing.log
+            ios/build/pops-radio-renamed.png
+            ios/build/pops-radio-channel-list.png
+            ios/build/pops-radio-channel-2.png
+            ios/build/app-channels.log
+            ios/build/app-archive.log
+            ios/build/pops-radio-closed-live.png
+            ios/build/pops-radio-closed-started.png
+            ios/build/pops-radio-reopened.png
+            ios/build/app-closed.log
+            ios/build/xcodebuild-test.log
+            ios/build/second-member.log
+            ios/build/pops-radio-talking.png
+            ios/build/pops-radio-transcripts.png
+            ios/build/pops-radio-paused.png
+            ios/build/pops-radio-private-on.png
+            ios/build/pops-radio-private-off.png
+            ios/build/app-private.log
+            ios/build/flip-private.log
+            ios/build/recorder.log
+            ios/build/app-turn.log
+            ios/build/recordings/
+            ios/build/states/
+            ios/build/app-offline.log
+            ios/build/app-sounds.log
+            ios/build/tone-talker-sounds.log
+            ios/build/sounds-as-played.wav
+            ios/swift-test-macos.log
+          if-no-files-found: warn

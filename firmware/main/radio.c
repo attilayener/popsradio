@@ -20,13 +20,13 @@
 #include "nvs.h"
 #include "sodium.h"
 
+#include "board.h"
+#include "closed.h"
 #include "session.h"
 #include "sign.h"
-#include "ui.h"
 
 static const char *TAG = "radio";
 
-#define MODEL "puck"
 #define HTTP_TIMEOUT_MS 15000
 #define URL_MAX 768
 #define BODY_MAX 4096 /* a full Channel list is a few hundred bytes */
@@ -35,6 +35,12 @@ static const char *TAG = "radio";
 
 static SemaphoreHandle_t s_lock;
 static QueueHandle_t s_nudges;
+
+/* What the session tells the task. closed_ms is set for radio_closed, and ev unused then. */
+typedef struct {
+    pr_link_event ev;
+    uint32_t closed_ms;
+} nudge;
 
 /* Guarded by s_lock. */
 static uint8_t s_public[crypto_sign_PUBLICKEYBYTES], s_secret[crypto_sign_SECRETKEYBYTES];
@@ -175,10 +181,23 @@ static pr_link s_link;
 static pr_pair_answer s_pair; /* the last waiting answer, for the pairing screen */
 static pr_channel_list s_next;
 static int64_t s_listed_at;
+static bool s_closed; /* the session shows CLOSED, by what this task told it */
 
 /* Anything but 200 and 304: 403 and 410 by the key's state, 429 after Retry-After, and the rest
  * (400 unsigned, 401 after its retry, 404, 5xx, no answer) a failure with a backoff. */
 static unsigned refused(pr_answer_kind kind, const answer *a) {
+    if (kind == PR_ANS_CLOSED) {
+        /* docs/protocol.md, "Closed Accounts": keep the key, the list and the Channel. */
+        uint32_t wait = pr_closed_retry_ms(a->retry_after[0] ? a->retry_after : NULL);
+        ESP_LOGW(TAG, "the Account is closed: asking again in %u s", (unsigned)(wait / 1000));
+        s_closed = true;
+        session_closed(wait);
+        return pr_link_closed(&s_link, wait);
+    }
+    if (s_closed && a->status > 0) {
+        s_closed = false; /* any other answer: carry on as it says */
+        session_opened();
+    }
     switch (kind) {
     case PR_ANS_NOT_PAIRED: return pr_link_step(&s_link, PR_LEV_NOT_PAIRED, NULL);
     case PR_ANS_REMOVED: return pr_link_step(&s_link, PR_LEV_REMOVED, NULL);
@@ -196,7 +215,9 @@ static unsigned refused(pr_answer_kind kind, const answer *a) {
 
 static unsigned pair(void) {
     static answer a;
-    pr_answer_kind kind = ask("POST", "/radio/pair", "{\"alg\":\"Ed25519\",\"model\":\"" MODEL "\"}", NULL, &a);
+    static char body[64];
+    snprintf(body, sizeof body, "{\"alg\":\"Ed25519\",\"model\":\"%s\"}", BOARD_NAME);
+    pr_answer_kind kind = ask("POST", "/radio/pair", body, NULL, &a);
     pr_pair_answer got;
     if (kind != PR_ANS_OK) return refused(kind, &a);
     if (pr_parse_pair(a.body, a.len, &got) != 0) {
@@ -216,8 +237,12 @@ static unsigned fetch_list(void) {
     static answer a;
     pr_answer_kind kind = ask("GET", "/radio/channels", NULL, s_link.list.etag, &a);
     s_listed_at = now_ms();
+    if (kind != PR_ANS_OK && kind != PR_ANS_SAME) return refused(kind, &a);
+    if (s_closed) {
+        s_closed = false;
+        session_opened();
+    }
     if (kind == PR_ANS_SAME) return pr_link_step(&s_link, PR_LEV_LIST_SAME, NULL);
-    if (kind != PR_ANS_OK) return refused(kind, &a);
     if (pr_parse_channels(a.body, a.len, &s_next) != 0) {
         ESP_LOGW(TAG, "GET /radio/channels: an answer we can't read: %s", a.body);
         return pr_link_step(&s_link, PR_LEV_FAILED, NULL);
@@ -231,7 +256,7 @@ static unsigned fetch_list(void) {
 static void show_pairing(void) {
     char shown[8] = "";
     if (s_pair.code[0]) pr_code_show(s_pair.code, shown);
-    ui_show_pairing(shown, s_pair.qr);
+    board_show_pairing(shown, s_pair.qr);
 }
 
 static void radio_task(void *arg) {
@@ -249,8 +274,8 @@ static void radio_task(void *arg) {
         if (acts & PR_LACT_SHOW_PAIRING) show_pairing();
         if (acts & (PR_LACT_JOIN | PR_LACT_RELABEL)) {
             const pr_channel *c = &s_link.list.list[s_link.on];
-            ui_set_channel(c->name, s_link.list.radio);
-            ui_show_pairing(NULL, NULL);
+            board_set_channel(&s_link.list, s_link.on);
+            board_show_pairing(NULL, NULL);
             memset(&s_pair, 0, sizeof s_pair);
             if (acts & PR_LACT_JOIN) session_join(c->ref, c->name, s_link.list.radio);
         }
@@ -261,10 +286,12 @@ static void radio_task(void *arg) {
         while (!acts) {
             int64_t until = pending ? due : s_listed_at + PR_LIST_EVERY_MS;
             int64_t ms = until - now_ms();
-            pr_link_event ev;
-            if (xQueueReceive(s_nudges, &ev, ms > 0 ? pdMS_TO_TICKS(ms) + 1 : 0) == pdTRUE) {
-                ESP_LOGD(TAG, "nudged: %d", ev);
-                acts = pr_link_step(&s_link, ev, NULL); /* nothing to do, and the wait goes on */
+            nudge n;
+            if (xQueueReceive(s_nudges, &n, ms > 0 ? pdMS_TO_TICKS(ms) + 1 : 0) == pdTRUE) {
+                ESP_LOGD(TAG, "nudged: %d, closed %u ms", n.ev, (unsigned)n.closed_ms);
+                if (n.closed_ms) s_closed = true; /* the session shows CLOSED already */
+                /* With nothing to do, the wait goes on. */
+                acts = n.closed_ms ? pr_link_closed(&s_link, n.closed_ms) : pr_link_step(&s_link, n.ev, NULL);
                 continue;
             }
             if (now_ms() < until) continue;
@@ -278,7 +305,13 @@ static void radio_task(void *arg) {
 }
 
 void radio_nudge(pr_link_event ev) {
-    if (s_nudges && xQueueSend(s_nudges, &ev, 0) != pdTRUE) ESP_LOGW(TAG, "nudge %d lost", ev);
+    const nudge n = {.ev = ev};
+    if (s_nudges && xQueueSend(s_nudges, &n, 0) != pdTRUE) ESP_LOGW(TAG, "nudge %d lost", ev);
+}
+
+void radio_closed(uint32_t wait_ms) {
+    const nudge n = {.closed_ms = wait_ms ? wait_ms : PR_CLOSED_WAIT_MS};
+    if (s_nudges && xQueueSend(s_nudges, &n, 0) != pdTRUE) ESP_LOGW(TAG, "closed lost");
 }
 
 void radio_start(void) {
@@ -287,7 +320,7 @@ void radio_start(void) {
         return;
     }
     s_lock = xSemaphoreCreateMutex();
-    s_nudges = xQueueCreate(8, sizeof(pr_link_event));
+    s_nudges = xQueueCreate(8, sizeof(nudge));
     assert(s_lock && s_nudges);
     pr_link_init(&s_link);
     key_make(false);

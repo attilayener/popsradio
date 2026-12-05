@@ -22,6 +22,12 @@ void session_join(const char *ref, const char *channel, const char *name);
 /* Leaves the Channel, if on one, and stops reconnecting. Safe from any task. */
 void session_leave(void);
 
+/* The Radio's Channel list answered 423 (docs/protocol.md, "Closed Accounts"): show CLOSED, and
+ * join nothing until the next session_join. retry_ms is from its Retry-After (core/closed.h).
+ * session_opened: it answered something else since. Both safe from any task. */
+void session_closed(uint32_t retry_ms);
+void session_opened(void);
+
 /* The talk button changed. Safe from any task. */
 void session_button(bool down);
 
@@ -35,6 +41,7 @@ typedef struct {
     pr_state state;
     bool held;
     bool private_on; /* the Channel is Private */
+    bool closed;     /* the Account is closed (docs/client-behaviour.md, "Account closed") */
     char talker[48]; /* the Talker's name while someone else has the Floor, else empty */
     char detail[48]; /* while PR_NO_LINK: why */
 } session_view;

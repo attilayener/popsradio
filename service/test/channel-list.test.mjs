@@ -88,7 +88,7 @@ test("the list is the Radio's own Account's: another Account's Channels of the s
   assert.ok(!mine.list.some((c) => c.ref === bea.list[0].ref), "B's kitchen isn't on A's Radio's list");
 });
 
-test("a key in no Account is 403 not paired; a removed one 410 removed; a malformed one 400", async () => {
+test("a key in no Account is 403 Not paired; a removed one 410 Removed; a malformed one 400", async () => {
   time = clock();
   const w = await world();
   const radio = await w.pair("Kitchen R1", [w.register(FIRST).resolve("family").ref]);
@@ -96,10 +96,10 @@ test("a key in no Account is 403 not paired; a removed one 410 removed; a malfor
   const stranger = new URL(await (await testRadio()).signUrl("GET", "https://pops-api.chrisbarlow.nz/radio/channels"));
   let r = await w.call(stranger.pathname + stranger.search);
   assert.equal(r.status, 403);
-  assert.deepEqual(await r.json(), { error: "not paired" });
+  assert.deepEqual(await r.json(), { error: "Not paired" });
   r = await list(radio);
   assert.equal(r.status, 410);
-  assert.deepEqual(await r.json(), { error: "removed" });
+  assert.deepEqual(await r.json(), { error: "Removed" });
   r = await w.call(`/radio/channels?key=${"x".repeat(43)}&ts=${Date.now()}&nonce=${"A".repeat(22)}&sig=${"s".repeat(86)}`);
   assert.equal(r.status, 400);
   r = await w.call("/radio/channels", { token: TOKEN });
@@ -113,10 +113,39 @@ test("more than one list a second for a key is 429 with Retry-After", async () =
   assert.equal((await list(radio)).status, 200);
   const r = await radio.call("/radio/channels");
   assert.equal(r.status, 429);
+  assert.deepEqual(await r.json(), { error: "Too many" });
   assert.ok(Number(r.headers.get("Retry-After")) >= 1);
 });
 
 test("anything but GET is 405", async () => {
   const { radio } = await kitchenAndFamily();
   assert.equal((await list(radio, {}, "POST")).status, 405);
+});
+
+// talk.html lists from the site (#284), as it pairs: the same CORS as /radio/pair.
+const SITE = "https://popsradio.chrisbarlow.nz";
+
+test("the site's preflight is 204 with Allow-Origin, GET and If-None-Match; another origin gets none", async () => {
+  const { w } = await kitchenAndFamily();
+  const pre = await w.call("/radio/channels", { method: "OPTIONS", headers: { Origin: SITE, "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "if-none-match" } });
+  assert.equal(pre.status, 204);
+  assert.equal(pre.headers.get("Access-Control-Allow-Origin"), SITE);
+  assert.match(pre.headers.get("Access-Control-Allow-Methods"), /GET/);
+  assert.match(pre.headers.get("Access-Control-Allow-Headers"), /If-None-Match/i);
+  const elsewhere = await w.call("/radio/channels", { method: "OPTIONS", headers: { Origin: "https://example.com" } });
+  assert.equal(elsewhere.headers.get("Access-Control-Allow-Origin"), null);
+});
+
+test("every answer to the site carries Allow-Origin and exposes the ETag, a 304 and a refusal included", async () => {
+  const { w, radio } = await kitchenAndFamily();
+  const r = await list(radio, { Origin: SITE });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get("Access-Control-Allow-Origin"), SITE);
+  assert.match(r.headers.get("Access-Control-Expose-Headers"), /ETag/);
+  const same = await list(radio, { Origin: SITE, "If-None-Match": r.headers.get("ETag") });
+  assert.equal(same.status, 304);
+  assert.equal(same.headers.get("Access-Control-Allow-Origin"), SITE);
+  const refused = await w.call("/radio/channels", { headers: { Origin: SITE } });
+  assert.equal(refused.status, 400);
+  assert.equal(refused.headers.get("Access-Control-Allow-Origin"), SITE);
 });

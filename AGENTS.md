@@ -8,7 +8,7 @@ Use the words in [`CONTEXT.md`](CONTEXT.md) in code, issues, PRs and comments: R
 
 ## Taking an issue
 
-1. **Find the next ready issue.** An issue is ready when it is open, is labelled `ready-for-agent`, has no assignee, has no sub-issues, and every issue under its "Blocked by" is closed. An issue with sub-issues, such as #61, is a spec: read it for context. Take the first ready one by tier (`must`, then `should`, then `could`), lowest number first. Take a `lane:r1` issue only when `adb devices` lists an R1 on this machine.
+1. **Find the next ready issue.** An issue is ready when it is open, is labelled `ready-for-agent`, has no assignee, has no sub-issues, and every issue under its "Blocked by" is closed. An issue with sub-issues, such as #61, is a spec: read it for context. Take the first ready one by tier (`must`, then `should`, then `could`), lowest number first. Take a `lane:r1` issue only when `adb devices` lists an R1 on this machine, and a `lane:firmware` issue only when a puck is on this machine's USB.
 2. **Claim it.** Run `gh issue edit <n> --add-assignee @me`, and comment `Claimed by <person>'s agent`. Read the issue again: if another claim comment came first, unassign yourself and go back to step 1.
 3. **Open a draft PR straight away.** Branch `issue-<n>-<short-name>` from the latest `main`. Push and open a draft PR whose body says `Closes #<n>`. The draft is the visible sign that the work is taken.
 4. **Build what the issue asks, in its lane.** Post progress and findings as comments on the issue as you go.
@@ -24,10 +24,12 @@ Each lane keeps to its own folder, so two agents never edit the same files.
 
 | Label | Folder | Notes |
 |---|---|---|
-| `lane:r1` | `android/` | Needs an R1 over adb. Build and install as in [`android/README.md`](android/README.md) |
+| `lane:r1` | `android/`, except `android/app/src/phone/` | The R1 flavour. Needs an R1 over adb. `android/app/src/main/` is shared with `lane:android`: a ticket that changes it says so on the issue, so two agents don't change it at once. Build and install as in [`android/README.md`](android/README.md) |
+| `lane:android` | `android/app/src/phone/`, plus shared code in `android/app/src/main/` when a ticket needs it | The phone flavour. A ticket that changes shared code says so, and runs the R1 flavour's tests too (`./gradlew testR1DebugUnitTest testPhoneDebugUnitTest`). CI starts the phone APK on an emulator and screenshots it. Build as in [`android/README.md`](android/README.md) |
 | `lane:web` | `talk.html` at the repo root, and its files in `talk/` | The site is served by GitHub Pages at `popsradio.chrisbarlow.nz` |
 | `lane:service` | `service/` | Run and test it as in [`service/README.md`](service/README.md) |
 | `lane:core` | `core/` | The plain C that the ESP32 Radio shares with any other C build. Needs no hardware: test it with `make -C core test` |
+| `lane:firmware` | `firmware/` | The puck, an ESP32-S3 Radio. Needs a puck over USB: flash it and read its log only through `firmware/puck.sh`, as [`firmware/README.md`](firmware/README.md) says. Screens render without hardware with `make -C firmware/render`; link the sheet in the PR when a screen changes |
 | `lane:ios` | `ios/`, and `.github/workflows/ios.yml` | The native iOS Radio. Its logic is the Swift package `ios/PopsRadioKit`, tested with `swift test`, which runs on Linux too; the app builds and tests on CI's macOS runner. Run and test it as in [`ios/README.md`](ios/README.md) |
 | `human` | none | Work only a person can do. Agents leave these alone |
 

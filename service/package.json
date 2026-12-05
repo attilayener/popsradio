@@ -8,7 +8,7 @@
     "deploy": "wrangler deploy",
     "types": "wrangler types",
     "typecheck": "wrangler types && tsc -p .",
-    "test": "node test/smoke.mjs && node test/pairing.mjs",
+    "test": "node test/smoke.mjs && node test/pairing.mjs && node test/sign-in.mjs",
     "test:unit": "node --test 'test/*.test.mjs'",
     "tone": "node test/tone-talker.mjs",
     "check:tone": "node test/tone-talker-check.mjs",

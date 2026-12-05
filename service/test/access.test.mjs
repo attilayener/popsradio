@@ -33,11 +33,11 @@ const good = { aud: [AUD], iss: ISSUER, email: "admin@example.com", iat: NOW - 6
 const opts = { aud: AUD, issuer: ISSUER, keys, now: NOW };
 
 test("a token Access signed for the Portal app: let in, with the Admin's email", async () => {
-  assert.deepEqual(await verifyAccess(await sign(good), opts), { admin: "admin@example.com" });
+  assert.deepEqual(await verifyAccess(await sign(good), opts), { admin: "admin@example.com", email: "admin@example.com" });
 });
 
 test("aud as a plain string is accepted too", async () => {
-  assert.deepEqual(await verifyAccess(await sign({ ...good, aud: AUD }), opts), { admin: "admin@example.com" });
+  assert.deepEqual(await verifyAccess(await sign({ ...good, aud: AUD }), opts), { admin: "admin@example.com", email: "admin@example.com" });
 });
 
 test("no token, or not a token: refused", async () => {
@@ -82,4 +82,16 @@ test("an Access service token (no email, its client ID as common_name): let in a
   const { email, ...service } = good;
   assert.deepEqual(await verifyAccess(await sign({ ...service, common_name: "abc123.access" }), opts), { admin: "service:abc123.access" });
   assert.deepEqual(await verifyAccess(await sign({ ...service, email: "", common_name: "abc123.access" }), opts), { admin: "service:abc123.access" });
+});
+
+// A Person signing in on a Radio (#321): the sign-in app's token must be fresh, issued in the last 10 minutes.
+test("with maxAge: a token issued too long ago, or with no iat, is refused; one issued in the future isn't valid yet", async () => {
+  const fresh = { ...opts, maxAge: 600 };
+  const pat = { admin: "admin@example.com", email: "admin@example.com" };
+  assert.deepEqual(await verifyAccess(await sign({ ...good, iat: NOW - 590 }), fresh), pat);
+  assert.equal(await verifyAccess(await sign({ ...good, iat: NOW - 660 }), fresh), "too old");
+  assert.equal(await verifyAccess(await sign({ ...good, iat: undefined }), fresh), "too old");
+  assert.equal(await verifyAccess(await sign({ ...good, iat: NOW + 600 }), fresh), "not yet valid");
+  // Without maxAge, as the Portal checks, the age doesn't matter.
+  assert.deepEqual(await verifyAccess(await sign({ ...good, iat: NOW - 86400 }), opts), pat);
 });

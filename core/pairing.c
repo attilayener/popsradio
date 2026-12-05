@@ -110,6 +110,7 @@ pr_answer_kind pr_answer(int status, const char *body, size_t len) {
     case 403: return PR_ANS_NOT_PAIRED;
     case 404: return PR_ANS_GONE;
     case 410: return PR_ANS_REMOVED;
+    case 423: return PR_ANS_CLOSED;
     case 429: return PR_ANS_TOO_MANY;
     default: return PR_ANS_FAILED;
     }
@@ -189,8 +190,16 @@ static unsigned take_list(pr_link *l, const pr_channel_list *next) {
     return PR_LACT_JOIN;
 }
 
+/* The Account answered again after it was closed. The session joined nothing while it waited, so
+ * join even the Channel the Radio was already on. */
+static unsigned rejoin(pr_link *l, const pr_channel_list *next) {
+    unsigned acts = take_list(l, next);
+    return l->state == PR_LINK_ON ? (acts & ~PR_LACT_RELABEL) | PR_LACT_JOIN : acts;
+}
+
 unsigned pr_link_step(pr_link *l, pr_link_event ev, const pr_channel_list *list) {
     const bool listed = l->state == PR_LINK_LISTING || l->state == PR_LINK_ON;
+    const bool closed = l->state == PR_LINK_CLOSED;
     switch (ev) {
     case PR_LEV_START:
         if (l->state != PR_LINK_STARTING) return 0;
@@ -211,10 +220,13 @@ unsigned pr_link_step(pr_link *l, pr_link_event ev, const pr_channel_list *list)
         return fetch(l, 0);
 
     case PR_LEV_LIST:
-        if (!listed || !list) return 0;
+        if (!list) return 0;
+        if (closed) return rejoin(l, list);
+        if (!listed) return 0;
         return take_list(l, list);
 
     case PR_LEV_LIST_SAME:
+        if (closed) return rejoin(l, &l->list);
         if (!listed) return 0;
         return l->state == PR_LINK_ON ? 0 : take_list(l, &l->list);
 
@@ -243,6 +255,9 @@ unsigned pr_link_step(pr_link *l, pr_link_event ev, const pr_channel_list *list)
         l->retry_ms = PR_RETRY_MIN_MS;
         return 0;
 
+    case PR_LEV_CHECK_CLOSED:
+        return closed ? fetch(l, 0) : 0;
+
     case PR_LEV_FAILED:
         if (l->state == PR_LINK_PAIRING) {
             unsigned wait = backoff(l);
@@ -263,4 +278,13 @@ unsigned pr_link_too_many(pr_link *l, unsigned retry_after_ms) {
     }
     if (l->state == PR_LINK_STARTING) l->state = PR_LINK_LISTING;
     return fetch(l, wait);
+}
+
+unsigned pr_link_closed(pr_link *l, unsigned wait_ms) {
+    if (l->state == PR_LINK_PAIRING) {
+        l->wait_ms = wait_ms > PR_POLL_MS ? wait_ms : PR_POLL_MS;
+        return PR_LACT_PAIR;
+    }
+    l->state = PR_LINK_CLOSED;
+    return fetch(l, wait_ms);
 }

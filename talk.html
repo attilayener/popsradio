@@ -8,8 +8,8 @@
 <meta name="robots" content="noindex">
 <link rel="icon" type="image/svg+xml" href="images/favicon.svg">
 <!-- ?v=: bump when talk/talk.css or talk/talk.js changes, so a browser holding the old copy (GitHub Pages caches 10 min) fetches the new one with the new page. -->
-<link rel="stylesheet" href="talk/talk.css?v=250">
-<script type="module" src="talk/talk.js?v=250"></script>
+<link rel="stylesheet" href="talk/talk.css?v=449">
+<script type="module" src="talk/talk.js?v=449"></script>
 <!-- Which codec this browser sends (#56): codec 0 (raw PCM) unless switched on. Open
      talk.html?codec=1 to send Opus (codec 1), talk.html?codec=0 to go back; either is
      remembered in this browser (localStorage talk-codec) and holds from the next Turn.
@@ -18,15 +18,53 @@
 </head>
 <body>
 <main>
+  <p id="starting" class="small" role="status">Starting…</p>
+
+  <!-- The pairing screen (#284, RFC 0003): a browser with no Channels shows its Pairing code
+       and QR code until an Admin adds it in the Portal. -->
+  <section id="pairing" hidden>
+    <h1>Pop's Radio</h1>
+    <p class="ask">Ask an Admin to add this Radio</p>
+    <div id="qr" role="img" aria-label="QR code of the Pairing code"></div>
+    <p id="code" aria-label="Pairing code">…</p>
+    <p id="pair-note" class="small" role="status"></p>
+    <p class="small">The Admin types the code, or scans the QR code, in the Portal, and this page joins its first Channel.</p>
+    <!-- Signing in (#324, RFC 0006): the second way in, beneath the Pairing code. The browser
+         goes through the site's sign-in (a one-time PIN by email) and comes back here. -->
+    <div id="sign-in-box">
+      <p class="or">Or sign in, if an Admin has added you</p>
+      <label>Name for this Radio <span class="optional">(optional)</span> <input id="sign-in-name" maxlength="32" autocomplete="nickname" placeholder="Pat's laptop"></label>
+      <button id="sign-in" type="button">Sign in</button>
+      <div id="choose" hidden>
+        <p>Which Account is this Radio for?</p>
+        <ul id="accounts" aria-label="Your Accounts"></ul>
+      </div>
+      <p id="sign-in-note" class="small" role="status"></p>
+    </div>
+    <p class="small"><a id="by-name" href="talk.html?channel=family">Join a Channel by name</a> instead, for now.</p>
+  </section>
+
+  <!-- Signed in with no Channels (#324): no Pairing code, which would give this one Radio
+       Channels of its own. It looks for the Person's Channels every 15 s. -->
+  <section id="empty" hidden>
+    <h1>Pop's Radio</h1>
+    <p id="empty-line" class="ask"></p>
+    <p id="empty-note" class="small" role="status">This page looks again every 15 seconds.</p>
+    <button class="sign-out quiet" type="button">Sign out</button>
+  </section>
+
   <form id="setup" hidden>
     <h1>Pop's Radio</h1>
-    <p>A browser Radio. Join a Channel, then hold the button (or the space bar) to talk.</p>
-    <label>Your name <input id="name" name="name" maxlength="32" required autocomplete="nickname"></label>
-    <label>Channel <input id="channel" name="channel" maxlength="32" required pattern="[a-z0-9\-]{1,32}" value="family"></label>
+    <p id="intro">A browser Radio. Join a Channel, then hold the button (or the space bar) to talk.</p>
+    <p id="pair-instead" class="small" hidden>Pairing is the way in from now on: <a id="pair-link" href="talk.html">pair this browser</a> and an Admin adds it in the Portal.</p>
+    <label id="name-label">Your name <input id="name" name="name" maxlength="32" required autocomplete="nickname"></label>
+    <label id="channel-label">Channel <input id="channel" name="channel" maxlength="32" required pattern="[a-z0-9\-]{1,32}" value="family"></label>
+    <label id="pick-label" hidden>Channel <select id="pick" name="pick"></select></label>
     <!-- TEMPORARY(hack day): the shared test token, kept in this browser's localStorage only. -->
     <label>Test token <input id="token" name="token" type="password" required autocomplete="off"></label>
     <button type="submit">Join</button>
     <p class="small">The token stays in this browser. Ask Chris for it.</p>
+    <p id="signed-in" class="small" hidden><span id="signed-in-line"></span> · <button class="sign-out quiet" type="button">Sign out</button></p>
   </form>
 
   <section id="radio" hidden>

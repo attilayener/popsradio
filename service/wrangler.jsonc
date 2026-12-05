@@ -12,7 +12,11 @@
     // The Portal's admin API, on the site's own host so the Access sign-in comes
     // with it (#204). The site's DNS record is proxied for this; the rest of the
     // site is still GitHub Pages.
-    { "pattern": "popsradio.chrisbarlow.nz/portal/api/*", "zone_name": "chrisbarlow.nz" }
+    { "pattern": "popsradio.chrisbarlow.nz/portal/api/*", "zone_name": "chrisbarlow.nz" },
+    // A Person signing in on a Radio (#321, docs/protocol.md "Signing In"): the sign-in URL
+    // is on the site's host, so talk.html calls it same-origin, behind the "Pop's Radio
+    // sign-in" Access app (#319) on /radio/sign-in. The site has nothing under /radio/.
+    { "pattern": "popsradio.chrisbarlow.nz/radio/*", "zone_name": "chrisbarlow.nz" }
   ],
   "workers_dev": false,
   "preview_urls": false,
@@ -39,6 +43,10 @@
     "STALE_MS": "75000",
     "ACCESS_TEAM_DOMAIN": "cgbarlow.cloudflareaccess.com",
     "ACCESS_AUD": "cb933427c5071849e27ab82c00de2318bc98b898791ebd8f1bca8dd0424dd665",
+    // SIGN_IN_AUD: the audience tag of the "Pop's Radio sign-in" Access app (#319), which
+    // POST /radio/sign-in's tokens must carry (#321, src/access.ts). A Portal token is
+    // refused there, and a sign-in token on the Portal. Not a secret either.
+    "SIGN_IN_AUD": "739a59f3f0badf2c0e5b6dcf0d00fb8b8ebc8a14934b2f41fea3b2ee1a6c48a6",
     // The Stewards (#330, src/identity.ts): emails, or service:<client id> for an
     // Access service token, separated by commas or spaces. Chris and Richard are the
     // first (spec #327, "Today's Account").
@@ -47,7 +55,11 @@
     // with them, and one named here later is added once. Emails, separated by commas or
     // spaces. The scripts' Access service tokens go in the FIRST_ACCOUNT_SCRIPTS secret
     // instead, as service:<client id>s, so their ids stay out of the repo.
-    "FIRST_ACCOUNT_OWNERS": "cgbarlow@gmail.com richard.fortune@gmail.com"
+    "FIRST_ACCOUNT_OWNERS": "cgbarlow@gmail.com richard.fortune@gmail.com",
+    // The beta form's Turnstile site key (#331, src/turnstile.ts). Not a secret: the page
+    // shows it. TEMPORARY(#329): Cloudflare's test key, which always passes, until #329
+    // makes the live widget; then this is its key, and TURNSTILE_SECRET is set as a secret.
+    "TURNSTILE_SITE_KEY": "1x00000000000000000000AA"
   },
   // Free-plan Durable Objects must be SQLite-backed.
   "migrations": [
@@ -58,5 +70,7 @@
   ]
   // TEST_TOKEN is a secret: `wrangler secret put TEST_TOKEN` for the deployed
   // service, and a gitignored .dev.vars file for `wrangler dev`. FIRST_ACCOUNT_SCRIPTS
-  // is an optional secret too (see FIRST_ACCOUNT_OWNERS above).
+  // is an optional secret too (see FIRST_ACCOUNT_OWNERS above). TURNSTILE_SECRET is the
+  // beta form's Turnstile secret (#331): `wrangler secret put TURNSTILE_SECRET` once #329
+  // has the live widget. Until then the test site key above uses Cloudflare's test secret.
 }

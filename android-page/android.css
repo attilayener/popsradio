@@ -1,0 +1,30 @@
+/* The install page (#431): site.css's colours, fonts and buttons, laid out for one phone screen. */
+.install { max-width: 40rem; padding-top: 36px; padding-bottom: 72px; }
+.install h1 { font-size: clamp(2.1rem, 7vw, 3.2rem); margin-top: 16px; }
+.install h2 { font-size: clamp(1.4rem, 4.4vw, 1.8rem); margin-top: 36px; }
+.install section { padding: 0; }
+.install .lede { font-size: 1.15rem; }
+
+.install .never { margin: 24px 0; padding: 16px 18px; border: 2px solid var(--bad); border-radius: var(--radius); background: var(--panel); }
+.install .never h2 { margin: 0 0 8px; font-size: 1.25rem; color: var(--bad); }
+.install .never p { margin: 0; }
+.install .never p + p { margin-top: 8px; }
+
+.install .get { margin: 28px 0; padding: 22px 20px; background: var(--panel); border: 1.5px solid var(--line); border-radius: var(--radius); }
+.install .get .btn { font-size: 1.15rem; padding: 16px 26px; max-width: 100%; }
+.install .get p { margin: 12px 0 0; }
+.install .get .btn[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
+
+/* On a computer: the page is for the phone. A phone never sees this. */
+.on-computer { display: none; }
+@media (min-width: 900px) and (pointer: fine) {
+  .on-computer { display: block; margin: 0 0 12px; font-weight: 700; }
+}
+
+.how { padding-left: 1.4em; }
+.how li { padding-left: 4px; }
+.install .how li + li { margin-top: 12px; }
+.install ul { padding-left: 1.2em; }
+.install li + li { margin-top: 8px; }
+.install q { font-style: italic; }
+.install code { font: 600 0.9em "IBM Plex Mono", monospace; overflow-wrap: anywhere; }

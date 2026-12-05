@@ -78,6 +78,7 @@ typedef enum {
     PR_ANS_REMOVED,    /* 410 */
     PR_ANS_GONE,       /* 404: no such Channel, or archived */
     PR_ANS_TOO_MANY,   /* 429: wait for Retry-After */
+    PR_ANS_CLOSED,     /* 423: the Account is closed; wait for Retry-After (core/closed.h) */
     PR_ANS_FAILED,     /* anything else: no answer, 400 unsigned or malformed, 401 Bad signature or Replayed, 5xx */
 } pr_answer_kind;
 
@@ -95,6 +96,7 @@ typedef enum {
     PR_LINK_PAIRING,  /* the pairing screen: polling POST /radio/pair */
     PR_LINK_LISTING,  /* fetching the Channel list, not on a Channel */
     PR_LINK_ON,       /* on a Channel from the list, or joining it */
+    PR_LINK_CLOSED,   /* the Account is closed: the list and the Channel kept, the list asked again after a wait */
 } pr_link_state;
 
 typedef enum {
@@ -111,6 +113,7 @@ typedef enum {
     PR_LEV_CLOSED_GONE,  /* the service closed the connection with the reason archived or deleted */
     PR_LEV_HOURLY,       /* an hour since the last fetch of the list */
     PR_LEV_JOINED,       /* `joined` arrived on the Channel joined by reference */
+    PR_LEV_CHECK_CLOSED, /* a press while the Account is closed, that core/closed.h lets check now */
     PR_LEV_FAILED,       /* the request went wrong some other way: no answer, 429, 5xx, a 401 after its retry */
 } pr_link_event;
 
@@ -141,5 +144,12 @@ unsigned pr_link_step(pr_link *l, pr_link_event ev, const pr_channel_list *list)
 /* The request just made was answered 429: ask the same again after retry_after_ms, at least
  * PR_TOO_MANY_MIN_MS, and no faster than the poll while pairing. The backoff doesn't grow. */
 unsigned pr_link_too_many(pr_link *l, unsigned retry_after_ms);
+
+/* The Account is closed (docs/protocol.md, "Closed Accounts"): a 423 to a signed request, or the
+ * connection closed with the reason `closed`. Keeps the key, the list and the Channel, and fetches
+ * the list after wait_ms, the wait core/closed.h gives. A list that answers then joins the Channel
+ * the Radio was on again, or the first. While pairing, which a closed Account doesn't change, it
+ * only puts the next poll off. */
+unsigned pr_link_closed(pr_link *l, unsigned wait_ms);
 
 #endif

@@ -2,6 +2,10 @@
 .portal { max-width: 46rem; padding-top: 36px; padding-bottom: 72px; }
 .portal h1 { font-size: clamp(2rem, 5vw, 3rem); }
 
+/* On a phone (#420): nothing wider than the screen. A select is as wide as its longest
+   choice, such as a long email, unless it's told otherwise. */
+.portal select { max-width: 100%; }
+
 /* site.css gives .btn a display, which would beat the hidden attribute (Show more). */
 .portal [hidden] { display: none !important; }
 
@@ -33,10 +37,12 @@
 .portal [role="tabpanel"] { padding: 0; } /* not site.css's section padding */
 [role="tabpanel"]:focus-visible { outline-offset: 6px; border-radius: 4px; }
 [role="tabpanel"] > .muted:first-child { margin-top: 0; }
-/* A phone: the three tabs share one row. */
+/* A phone (#420): the tabs wrap onto as many rows as they need, each row filled and on its own rule. */
 @media (max-width: 480px) {
-  .menu [role="tablist"] { flex-wrap: nowrap; gap: 0; }
-  .menu [role="tab"] { flex: 1 1 auto; padding: 8px 6px; font-size: 0.9rem; white-space: nowrap; }
+  .menu { border-bottom: 0; }
+  .menu [role="tablist"] { gap: 0; }
+  .menu [role="tab"] { flex: 1 1 auto; margin-bottom: 0; padding: 8px 6px; font-size: 0.9rem; white-space: nowrap; box-shadow: inset 0 -1.5px var(--line); }
+  .menu [role="tab"][aria-selected="true"] { box-shadow: none; }
 }
 
 .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
@@ -61,13 +67,19 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 .status.error { border-color: var(--bad); color: var(--bad); font-weight: 700; }
 
 .channels { list-style: none; padding: 0; margin: 20px 0 0; display: grid; gap: 12px; }
-.channels li { background: var(--panel); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 14px 18px; display: grid; gap: 8px; }
+.channels li { background: var(--panel); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 14px 18px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .channels .head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .channels .name { font: 600 1.25rem "IBM Plex Mono", monospace; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .channels .pos { font: 600 0.85rem "IBM Plex Mono", monospace; color: var(--muted); min-width: 1.6em; }
 .channels .link { font: 500 0.85rem "IBM Plex Mono", monospace; overflow-wrap: anywhere; }
 .channels .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.channels .move { gap: 8px; } /* a Channel's Move control (#415), in place of its actions */
 .channels .rename { display: flex; gap: 8px; flex-wrap: wrap; flex: 1; }
+/* Archived Channels (#417): a closed section at the bottom of the Channels tab. */
+.archived-section { margin: 32px 0 0; border-top: 1.5px solid var(--line); padding-bottom: 16px; }
+.archived-section[hidden] { display: none; }
+.archived-section > summary { font-family: var(--head); font-weight: var(--head-w); font-size: 1.25rem; align-items: center; }
+.archived-section > p { margin: 0; }
 #archived li { border-style: dashed; }
 #archived .name { color: var(--muted); }
 
@@ -80,6 +92,38 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 .changes .what { overflow-wrap: anywhere; }
 .changes .name { font: 600 0.95rem "IBM Plex Mono", monospace; }
 .changes .person { font-weight: 700; overflow-wrap: anywhere; }
+
+/* The People tab (#338): bringing someone in, the Account's Persons, and pending Invites. */
+.portal h2 { font-size: 1.3rem; margin: 32px 0 0; }
+.bring fieldset { border: 0; padding: 0; margin: 16px 0 0; min-width: 0; }
+.bring legend { font-weight: 700; padding: 0; margin-bottom: 6px; }
+.bring .row { margin-top: 16px; }
+#person-email { width: 100%; max-width: 28rem; }
+.choices { display: flex; flex-wrap: wrap; gap: 8px 10px; }
+.choice {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 14px;
+  border: 1.5px solid var(--line); border-radius: 12px; background: var(--panel); cursor: pointer;
+}
+.choice:has(input:checked) { border-color: var(--accent); }
+.choice input { min-height: 0; min-width: 0; flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.choice .name { font: 600 0.95rem "IBM Plex Mono", monospace; }
+#invite-made p { margin: 0 0 10px; font-weight: 700; }
+#invite-link { font-size: 0.85rem; }
+.invited p { margin: 0 0 12px; }
+.people { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 10px; }
+.people li { background: var(--panel); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 12px 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.people .head { display: flex; align-items: center; gap: 10px; } /* one row: a long email gives way (#420) */
+.people .you { font-weight: 700; margin-left: -6px; flex: none; }
+.people .head > select, .people .head > .role { margin-left: auto; flex: none; white-space: nowrap; }
+/* A long email shortens with an ellipsis (#420); its title has it in full. */
+.people .email { font-weight: 700; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.people select {
+  font: 700 0.9rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel);
+  border: 1.5px solid var(--line); border-radius: 10px; padding: 6px 10px; min-height: 40px; margin: 0;
+}
+.people select:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+.people .actions { display: flex; gap: 8px; }
+#invite-list li { border-style: dashed; }
 
 dialog { background: var(--panel); color: var(--ink); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 22px; max-width: 28rem; }
 dialog::backdrop { background: rgb(0 0 0 / 0.5); }
@@ -99,3 +143,112 @@ dialog .row { justify-content: flex-end; }
 .radios .model { font: 600 0.8rem "IBM Plex Mono", monospace; color: var(--muted); }
 .radios p { margin: 0; }
 .radios .on { overflow-wrap: anywhere; }
+
+/* An Admin's changes to a Radio (#280). A Radio's name is a person's words, not a Channel name, so it isn't set in mono. */
+.radio-name { font-weight: 700; overflow-wrap: anywhere; }
+.radios .radio-name { font-size: 1.2rem; flex: 1; min-width: 0; }
+.changes .radio-name { font-weight: 700; }
+.radio-input { font-family: "Atkinson Hyperlegible", sans-serif; }
+.channels-editor { display: grid; gap: 8px; border-top: 1.5px solid var(--line); padding-top: 10px; }
+.channels-editor fieldset { border: 0; padding: 0; margin: 0; }
+.channels-editor legend { font-weight: 700; padding: 0; margin-bottom: 6px; }
+
+/* A Channel's Members (#280), under its actions. */
+.members { border-top: 1.5px solid var(--line); padding-top: 8px; display: grid; gap: 6px; }
+.members p { margin: 0; }
+.member-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.channels .member-list li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: none; border: 0; border-radius: 0; padding: 0; }
+.member-list .radio-name { flex: 1; min-width: 0; }
+.presence { font-size: 0.85rem; color: var(--muted); }
+.presence.on { color: var(--good); font-weight: 700; }
+.presence.on::before { content: "● "; }
+.add-member select, .link-person select {
+  font: 700 0.95rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel);
+  border: 1.5px solid var(--line); border-radius: 12px; padding: 6px 12px; min-height: 40px; flex: 1 1 10rem; min-width: 0; max-width: 100%;
+  text-overflow: ellipsis;
+}
+
+/* My Channels (#339): a Person with no role sees their Accounts, Channels and Radios. */
+.mine { margin-top: 16px; }
+.mine h2 { margin-top: 8px; }
+.mine h3 { font-size: 1.05rem; margin: 22px 0 4px; }
+.mine #my-accounts li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.mine #my-accounts .account-name { font-weight: 700; }
+
+/* Linking a Radio to a Person (#340). */
+.link-person { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.link-confirm { margin-top: 4px; }
+
+/* The Beta area (#331): a Steward's way in from the Portal, and the Applications. */
+.portal-nav { display: flex; align-items: center; gap: 14px; font-weight: 700; }
+.portal-nav a { color: var(--ink); }
+.applications p { margin: 0; overflow-wrap: anywhere; }
+.applications .email { font: 500 0.9rem "IBM Plex Mono", monospace; }
+
+/* Reviewing Applications (#332): the filters, and one in full with its notes. */
+.filters { margin: 12px 0 0; }
+.filters label { font-weight: 700; }
+.filters select { font: 700 0.95rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel); border: 1.5px solid var(--line); border-radius: 12px; padding: 6px 12px; min-height: 44px; }
+.applications .role[data-status="new"], .detail .role[data-status="new"] { border-color: var(--accent); color: var(--accent); }
+.applications .role[data-status="approved"], .detail .role[data-status="approved"] { border-color: var(--good); color: var(--good); }
+.detail:focus { outline: none; }
+.detail .head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
+.detail .head h2 { margin: 0; }
+.detail h3 { font-size: 1.1rem; margin: 28px 0 4px; }
+.answers { display: grid; grid-template-columns: 13rem 1fr; gap: 8px 18px; margin: 16px 0 20px; padding: 16px 18px; background: var(--panel); border: 1.5px solid var(--line); border-radius: var(--radius); }
+.answers dt { font-weight: 700; }
+.answers dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+@media (max-width: 560px) { .answers { grid-template-columns: 1fr; gap: 2px; } .answers dd { margin-bottom: 10px; } }
+#note-text { width: 100%; font: 1rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel); border: 1.5px solid var(--line); border-radius: 12px; padding: 10px 14px; }
+#note .row { margin-top: 10px; }
+.note-text { white-space: pre-wrap; }
+/* The Accounts view (#343): each Account's counts, its quota, and suspend or restore. */
+.accounts .account-id { font-family: "IBM Plex Mono", monospace; }
+.accounts .role[data-status="suspended"] { border-color: var(--bad); color: var(--bad); }
+.accounts .role[data-status="paused"] { border-color: var(--accent); color: var(--accent); }
+.accounts .role[data-status="open"] { border-color: var(--good); color: var(--good); }
+.accounts p { margin: 0; }
+/* Deleting an Account (#345): the Steward sees it, and the dates of an erased one. */
+.accounts .role[data-status="deleting"] { border-color: var(--bad); color: var(--bad); }
+.accounts p.deleting { color: var(--bad); font-weight: 700; margin-top: 4px; }
+.erased li { font-family: "IBM Plex Mono", monospace; font-size: 0.9rem; }
+/* An Owner deleting the Account (#345), and what everyone in it sees while it's being deleted. */
+.delete-account { margin-top: 32px; border-color: var(--bad); }
+.delete-account h2 { margin: 0 0 8px; color: var(--bad); }
+.delete-account label { font-weight: 700; display: block; margin: 12px 0 4px; }
+.delete-account input { font: 1rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel); border: 1.5px solid var(--line); border-radius: 12px; padding: 8px 12px; min-height: 44px; flex: 1 1 14rem; }
+.deleting-note { border: 1.5px solid var(--bad); border-style: solid; }
+.deleting-note p { margin: 0 0 12px; font-weight: 700; }
+.usage { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 10px 0; }
+.usage dt { font-weight: 700; }
+.usage dd { margin: 0; }
+.quota-form { align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.quota-form label { font-weight: 700; }
+.quota-form input { font: 700 0.95rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel); border: 1.5px solid var(--line); border-radius: 12px; padding: 6px 12px; min-height: 40px; width: 6.5rem; flex: 0 0 auto; }
+/* An Invite to start a new Account (#333), and the Beta area's Invite controls. */
+.new-invite h2 { margin: 0 0 8px; }
+.new-invite h3 { margin: 12px 0 6px; font-size: 1rem; }
+.new-invite ol { margin: 0 0 12px; padding-left: 1.4em; display: grid; gap: 4px; }
+/* Starting an Account from an Invite (#336): its name and region. */
+.start h3 { margin: 16px 0 4px; }
+.start label { margin-top: 14px; }
+.start p.small { margin: 6px 0 0; }
+#start-name { width: 100%; max-width: 28rem; }
+#start-region { display: block; font: 700 1rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel); border: 1.5px solid var(--line); border-radius: 12px; padding: 8px 12px; min-height: 48px; }
+#start-region:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+.start .row { margin-top: 16px; }
+/* The Account's region (#344): a line under the Account, and an Owner's change. */
+.region-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 4px 0 0; }
+.region-bar p { margin: 0; }
+.region-form h3 { margin: 0 0 4px; }
+#region-select, #new-region { display: block; font: 700 1rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel); border: 1.5px solid var(--line); border-radius: 12px; padding: 8px 12px; min-height: 48px; }
+#region-select:focus-visible, #new-region:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+.region-form p.small { margin: 6px 0 0; }
+.region-form .row { margin-top: 12px; }
+.invite-box { margin: 20px 0 8px; }
+.invite-box h3 { margin: 0 0 6px; }
+.invite-box .note { margin-top: 12px; }
+/* A new Channel's region (#414): the Account's by default. */
+#new-region-field { margin-top: 10px; }
+#new-region-field p.small { margin: 6px 0 0; }
+.channels .channel-region { margin: 2px 0 6px; }

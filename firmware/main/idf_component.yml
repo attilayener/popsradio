@@ -3,3 +3,7 @@ dependencies:
   espressif/esp_websocket_client: "^1.5.0"
   espressif/libsodium: "^1.0.20"
   waveshare/esp32_s3_touch_amoled_1_75c: "^3.0.0"
+  # The radio's screen (main/board/radio/): LVGL itself, which the puck gets through its BSP, and
+  # the ILI9341, one of its two controllers. ESP-IDF has the ST7789 built in.
+  lvgl/lvgl: ">=9.6,<10"
+  espressif/esp_lcd_ili9341: "^2.0.0"

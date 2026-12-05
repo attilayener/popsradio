@@ -5,9 +5,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { portalApi, nameProblem, asName, talkLink, inOrder, moved, deleteWarning, SIGNED_OUT } from "./portal.js";
 import { changeText, changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js";
-import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js";
+import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js";
 import { chooseAccount, switcherOptions, roleText, canManage, noRoleNote } from "./portal.js";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning, inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js";
 import { asCode, codeProblem, radioNameProblem, agoText, foundText, tickedInOrder, radioChannelsText, removeWarning, CODE_ALPHABET } from "./portal.js";
+import { hasChannel, notMembers, membersText, channelsEditorNote } from "./portal.js";
+import { mayRemove, removePersonWarning, signOutWarning, myAccounts, myChannelsNote, myRadiosNote } from "./portal.js";
+import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js";
+import { quotaText, deletionTarget, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js";
 
 const ch = (ref, name, position, archived = false) => ({ ref, name, position, archived });
 
@@ -197,13 +202,14 @@ test("Show more: 20 more each time, up to 500, while a page came back full", () 
   assert.equal(moreLimit(500, 500), null);
 });
 
-// The menu (#253): Channels, Archived and Recent changes, one shown at a time.
+// The menu (#253): Channels, Radios, People (#338) and Recent changes, one shown at a time.
+// Archived Channels are a section at the bottom of the Channels tab (#417), not a tab.
 
 test("the tab comes from the URL's hash, and is Channels for anything else", () => {
-  assert.deepEqual(TABS, ["channels", "radios", "archived", "changes"]);
+  assert.deepEqual(TABS, ["channels", "radios", "people", "changes"]);
   assert.equal(tabFromHash("#channels"), "channels");
   assert.equal(tabFromHash("#radios"), "radios");
-  assert.equal(tabFromHash("#archived"), "archived");
+  assert.equal(tabFromHash("#people"), "people");
   assert.equal(tabFromHash("#changes"), "changes");
   assert.equal(tabFromHash(""), "channels");
   assert.equal(tabFromHash("#"), "channels");
@@ -212,15 +218,25 @@ test("the tab comes from the URL's hash, and is Channels for anything else", () 
   assert.equal(tabFromHash(undefined), "channels");
 });
 
+test("an old #archived link opens the Channels tab with the Archived Channels section open", () => {
+  assert.equal(tabFromHash("#archived"), "channels");
+  assert.equal(opensArchived("#archived"), true);
+  assert.equal(opensArchived("archived"), true);
+  assert.equal(opensArchived("#channels"), false);
+  assert.equal(opensArchived("#Archived"), false);
+  assert.equal(opensArchived(""), false);
+  assert.equal(opensArchived(undefined), false);
+});
+
 test("arrow keys move between the tabs and wrap; Home and End go to the ends", () => {
   assert.equal(tabAfterKey("channels", "ArrowRight"), "radios");
-  assert.equal(tabAfterKey("radios", "ArrowRight"), "archived");
-  assert.equal(tabAfterKey("archived", "ArrowRight"), "changes");
+  assert.equal(tabAfterKey("radios", "ArrowRight"), "people");
+  assert.equal(tabAfterKey("people", "ArrowRight"), "changes");
   assert.equal(tabAfterKey("changes", "ArrowRight"), "channels");
   assert.equal(tabAfterKey("channels", "ArrowLeft"), "changes");
-  assert.equal(tabAfterKey("changes", "ArrowLeft"), "archived");
-  assert.equal(tabAfterKey("archived", "Home"), "channels");
-  assert.equal(tabAfterKey("archived", "End"), "changes");
+  assert.equal(tabAfterKey("changes", "ArrowLeft"), "people");
+  assert.equal(tabAfterKey("radios", "Home"), "channels");
+  assert.equal(tabAfterKey("radios", "End"), "changes");
 });
 
 test("other keys don't move between the tabs", () => {
@@ -229,10 +245,10 @@ test("other keys don't move between the tabs", () => {
   assert.equal(tabAfterKey("channels", "a"), null);
 });
 
-test("the Archived tab counts the archived Channels when there are any", () => {
-  assert.equal(archivedLabel(0), "Archived");
-  assert.equal(archivedLabel(1), "Archived (1)");
-  assert.equal(archivedLabel(2), "Archived (2)");
+test("the Archived Channels section's title counts them, and there's no section when none are archived", () => {
+  assert.equal(archivedTitle(0), null);
+  assert.equal(archivedTitle(1), "Archived Channels (1)");
+  assert.equal(archivedTitle(2), "Archived Channels (2)");
 });
 
 // The Account switcher (#337).
@@ -291,6 +307,120 @@ test("role changes and leaving are worded, with the Person marked out", () => {
   assert.equal(changeText(person("added")), "added pat@example.com");
   assert.equal(changeText(change("moved in", null, { ref: null })), "moved the Account in");
   assert.deepEqual(changeParts(person("role changed", { from: "none", role: "admin" })), ["made ", { person: "pat@example.com" }, " an Admin"]);
+});
+
+// The People tab (#338).
+
+test("the People calls go to their routes, naming the chosen Account; accepting an Invite names none", async () => {
+  const id = "c".repeat(32);
+  const f = fakeFetch({ body: { list: [] } }, { status: 201, body: {} }, { body: {} }, { body: { list: [] } }, { status: 201, body: {} }, { status: 204 }, { body: {} });
+  const api = portalApi(f, () => "acct-1");
+  assert.deepEqual(await api.people(), []);
+  await api.addPerson("nan@example.com", "none", ["a".repeat(32)]);
+  await api.setRole("pat+radio@example.com", "admin");
+  assert.deepEqual(await api.invites(), []);
+  await api.invite("nan@example.com", "admin", []);
+  assert.equal(await api.revoke(id), null);
+  await api.accept("the-token");
+  assert.deepEqual(f.calls, [
+    { url: "/portal/api/people", method: "GET", body: undefined, account: "acct-1" },
+    { url: "/portal/api/people", method: "POST", body: { who: "nan@example.com", role: "none", channels: ["a".repeat(32)] }, account: "acct-1" },
+    { url: "/portal/api/people/pat%2Bradio%40example.com", method: "PATCH", body: { role: "admin" }, account: "acct-1" },
+    { url: "/portal/api/invites", method: "GET", body: undefined, account: "acct-1" },
+    { url: "/portal/api/invites", method: "POST", body: { email: "nan@example.com", role: "admin", channels: [] }, account: "acct-1" },
+    { url: `/portal/api/invites/${id}`, method: "DELETE", body: undefined, account: "acct-1" },
+    { url: "/portal/api/invites/accept", method: "POST", body: { token: "the-token" } },
+  ]);
+});
+
+test("an Owner can give any role; an Admin no role only; a Person with no role none", () => {
+  assert.deepEqual(rolesToGive("owner"), ["none", "admin", "owner"]);
+  assert.deepEqual(rolesToGive("admin"), ["none"]);
+  assert.deepEqual(rolesToGive("none"), []);
+  assert.deepEqual(rolesToGive("owner").map(roleChoice), ["No role: just their Channels", "Admin", "Owner"]);
+});
+
+test("an email's problem says what's wrong with it", () => {
+  assert.equal(emailProblem(" nan@example.com "), null);
+  assert.equal(emailProblem(""), "Type their email.");
+  assert.equal(emailProblem("nan @example.com"), "An email has no spaces.");
+  assert.match(emailProblem("nan"), /needs an @ and a domain/);
+  assert.match(emailProblem("nan@example"), /needs an @ and a domain/);
+});
+
+test("a Person's Channels by name, in the Account's words; Owners and Admins have every Channel", () => {
+  const channels = [ch("a".repeat(32), "kitchen", 0), ch("b".repeat(32), "garden", 1)];
+  assert.equal(channelsText("none", ["b".repeat(32), "a".repeat(32)], channels), "garden, kitchen");
+  assert.equal(channelsText("none", ["d".repeat(32)], channels), "No Channels yet", "a Channel no longer here is left out");
+  assert.equal(channelsText("none", [], channels), "No Channels yet");
+  assert.equal(channelsText("admin", [], channels), "Every Channel");
+  assert.equal(channelsText("owner", [], channels), "Every Channel");
+});
+
+test("the People list: Owners, then Admins, then everyone else, each by email", () => {
+  const list = [{ who: "zed@x.nz", role: "none" }, { who: "bo@x.nz", role: "admin" }, { who: "al@x.nz", role: "none" }, { who: "yo@x.nz", role: "owner" }];
+  assert.deepEqual(peopleInOrder(list).map((p) => p.who), ["yo@x.nz", "bo@x.nz", "al@x.nz", "zed@x.nz"]);
+});
+
+test("a made Invite says whether it was emailed, and either way offers its link", () => {
+  assert.equal(inviteMadeText({ email: "nan@x.nz", emailed: true }), "Emailed an Invite to nan@x.nz. It works once, within 7 days. You can copy its link too:");
+  assert.equal(inviteMadeText({ email: "nan@x.nz", emailed: false }), "Email isn't set up yet, so copy this link and send it to nan@x.nz yourself. It works once, within 7 days, and only for them:");
+});
+
+test("when a pending Invite runs out, plainly", () => {
+  const now = new Date("2026-12-05T00:00:00Z");
+  assert.equal(expiresText("2026-12-12T00:00:00Z", now), "Expires in 7 days");
+  assert.equal(expiresText("2026-12-11T23:59:00Z", now), "Expires in 7 days", "one made a moment ago says 7");
+  assert.equal(expiresText("2026-12-06T06:00:00Z", now), "Expires tomorrow");
+  assert.equal(expiresText("2026-12-05T08:00:00Z", now), "Expires today");
+  assert.equal(revokeWarning("nan@x.nz"), "Revoke the Invite for nan@x.nz? Its link stops working. You can make another.");
+});
+
+test("an Invite's link: the token comes from the address, and comes off it once tried", () => {
+  assert.equal(inviteFromUrl("?invite=abc-123_x"), "abc-123_x");
+  assert.equal(inviteFromUrl("?other=1"), null);
+  assert.equal(inviteFromUrl(""), null);
+  assert.equal(withoutInvite("https://popsradio.chrisbarlow.nz/portal/?invite=abc#people"), "/portal/#people");
+  assert.equal(withoutInvite("https://popsradio.chrisbarlow.nz/portal/?x=1&invite=abc"), "/portal/?x=1");
+  assert.equal(acceptedText("Barlow family", "none"), "You're in Barlow family now, with your Channels.");
+  assert.equal(acceptedText("Account 2", "admin"), "You're in Account 2 now, as an Admin.");
+  assert.equal(acceptedText("Account 2", "owner"), "You're in Account 2 now, as an Owner.");
+  assert.equal(roleSetText("pat@x.nz", "admin"), "pat@x.nz is now an Admin.");
+  assert.equal(roleSetText("pat@x.nz", "none"), "pat@x.nz has no role now: just their Channels.");
+});
+
+// Opening an Invite's link (#333): what it is, and for one to start a new Account, what's next.
+
+test("opening an Invite's link asks the service what it is, naming no Account", async () => {
+  const f = fakeFetch({ body: { newAccount: true, email: "pat@x.nz", role: "owner", expires: "2026-12-12T01:00:00.000Z" } });
+  const api = portalApi(f, () => "acct-1");
+  assert.equal((await api.openInvite("the-token")).newAccount, true);
+  assert.deepEqual(f.calls, [{ url: "/portal/api/invites/open", method: "POST", body: { token: "the-token" } }]);
+});
+
+test("an Invite to start a new Account says it's for them, until when, and what comes next", () => {
+  const v = newAccountInvite({ newAccount: true, email: "pat@x.nz", role: "owner", expires: "2026-12-12T01:00:00.000Z" }, "en-NZ", "UTC");
+  assert.equal(v.title, "You're invited to the Pop's Radio beta");
+  assert.equal(v.lead, "This Invite is for pat@x.nz: to start your own Account on Pop's Radio, as its Owner.");
+  assert.deepEqual(v.steps, [
+    "Accept the Invite, then name your Account and confirm its region. That makes your Account.",
+    "Add a Channel or two: one for each group who talk together.",
+    "Add your Radios, and invite your people.",
+  ]);
+  assert.equal(v.until, "The link works once, until 12 December.");
+});
+
+test("bringing people in is worded in Recent changes, with the Person marked out", () => {
+  const p = (action, more) => change(action, "nan@x.nz", { ref: null, ...more });
+  assert.equal(changeText(p("added", { role: "none" })), "added nan@x.nz");
+  assert.equal(changeText(p("added", { role: "admin" })), "added nan@x.nz as an Admin");
+  assert.equal(changeText(p("invite made", { role: "none" })), "made an Invite for nan@x.nz");
+  assert.equal(changeText(p("invite made", { role: "owner" })), "made an Invite for nan@x.nz as an Owner");
+  assert.equal(changeText(p("invite sent", { role: "none" })), "emailed an Invite to nan@x.nz");
+  assert.equal(changeText(p("invite revoked", { role: "none" })), "revoked the Invite for nan@x.nz");
+  assert.equal(changeText(p("invite used", { role: "none" })), "joined with an Invite");
+  assert.equal(changeText(p("invite used", { role: "admin" })), "joined with an Invite as an Admin");
+  assert.deepEqual(changeParts(p("invite made", { role: "none" })), ["made an Invite for ", { person: "nan@x.nz" }]);
 });
 
 // Radios (#206)
@@ -356,5 +486,267 @@ test("the ticked Channels go in the Account's order, without archived ones", () 
 test("a Radio's Channels and the remove warning, in words", () => {
   assert.equal(radioChannelsText({ channels: [{ ref: "a", name: "family" }, { ref: "b", name: "kitchen" }] }), "family, kitchen");
   assert.match(radioChannelsText({ channels: [] }), /pairing screen/);
-  assert.match(removeWarning("Kitchen R1"), /^Remove Kitchen R1\? Its key is refused/);
+  assert.match(removeWarning("Kitchen R1"), /^Remove Kitchen R1\? It comes off every Channel and goes back to its pairing screen\. Its key is refused/);
+});
+
+// An Admin's changes to a paired Radio, and a Channel's Members (#280).
+
+const K = "1".repeat(32), G = "2".repeat(32);
+const kitchenR1 = { ref: "a".repeat(32), name: "Kitchen R1", model: "R1", channels: [{ ref: K, name: "kitchen" }, { ref: G, name: "garage" }] };
+const puck = { ref: "b".repeat(32), name: "Puck", model: "puck", channels: [] };
+
+test("the calls that change a Radio, and a Channel's Members, go to their routes with their bodies", async () => {
+  const r = kitchenR1.ref;
+  const f = fakeFetch({ body: kitchenR1 }, { body: kitchenR1 }, { body: { list: [] } }, { body: kitchenR1 }, { body: kitchenR1 });
+  const api = portalApi(f);
+  await api.renameRadio(r, "Den R1");
+  await api.setRadioChannels(r, [K, G]);
+  assert.deepEqual(await api.members(K), []);
+  await api.addMember(K, r);
+  await api.takeOff(K, r);
+  assert.deepEqual(f.calls, [
+    { url: `/portal/api/radios/${r}`, method: "PATCH", body: { name: "Den R1" } },
+    { url: `/portal/api/radios/${r}`, method: "PATCH", body: { channels: [K, G] } },
+    { url: `/portal/api/channels/${K}/members`, method: "GET", body: undefined },
+    { url: `/portal/api/channels/${K}/members/${r}`, method: "PUT", body: undefined },
+    { url: `/portal/api/channels/${K}/members/${r}`, method: "DELETE", body: undefined },
+  ]);
+});
+
+test("a Channel can add the Radios that don't have it yet, by name", () => {
+  const zed = { ref: "c".repeat(32), name: "Zed", channels: [] };
+  assert.deepEqual(notMembers([zed, kitchenR1, puck], K).map((r) => r.name), ["Puck", "Zed"]);
+  assert.deepEqual(notMembers([kitchenR1], K), []);
+  assert.equal(hasChannel(kitchenR1, G), true);
+  assert.equal(hasChannel(puck, G), false);
+});
+
+test("a Channel's Members in words: how many Radios, and how many are on it now", () => {
+  assert.equal(membersText([]), "No Radios have this Channel yet.");
+  assert.equal(membersText([{ on: false }]), "1 Radio, not on it now.");
+  assert.equal(membersText([{ on: true }]), "1 Radio, on it now.");
+  assert.equal(membersText([{ on: true }, { on: false }]), "2 Radios, 1 on it now.");
+  assert.equal(membersText([{ on: true }, { on: true }]), "2 Radios, both on it now.");
+  assert.equal(membersText([{ on: true }, { on: true }, { on: true }]), "3 Radios, all on it now.");
+  assert.equal(membersText([{ on: false }, { on: false }]), "2 Radios, none on it now.");
+});
+
+test("the Channels editor warns when no Channel is ticked", () => {
+  assert.match(channelsEditorNote(new Set([K])), /Account's order/);
+  assert.match(channelsEditorNote(new Set()), /pairing screen/);
+});
+
+test("each change to a Radio says what happened to which Radio, with its Channels by name", () => {
+  const radio = (action, name, more = {}) => change(action, name, more);
+  assert.equal(changeText(radio("added Radio", "Kitchen R1")), "added Radio Kitchen R1");
+  assert.equal(changeText(radio("changed Radio Channels", "Kitchen R1", { order: ["kitchen", "garage"] })), "put Radio Kitchen R1 on kitchen, garage");
+  assert.equal(changeText(radio("changed Radio Channels", "Kitchen R1", { order: [] })), "took Radio Kitchen R1 off every Channel");
+  assert.equal(changeText(radio("renamed Radio", "Den R1", { from: "Kitchen R1" })), "renamed Radio Kitchen R1 to Den R1");
+  assert.equal(changeText(radio("removed Radio", "Kitchen R1")), "removed Radio Kitchen R1");
+  // Radio names are marked apart from Channel names.
+  assert.deepEqual(changeParts(radio("changed Radio Channels", "Kitchen R1", { order: ["garage"] })), ["put Radio ", { radio: "Kitchen R1" }, " on ", { name: "garage" }]);
+  // A Channel's rename is still a Channel's.
+  assert.equal(changeText(change("renamed", "hello-dave", { from: "dave" })), "renamed dave to hello-dave");
+});
+
+// Removing a Person, and My Channels (#339).
+
+test("removing a Person, My Channels and signing a Radio out go to their routes", async () => {
+  const ref = "d".repeat(32);
+  const me = { who: "pat@x.nz", role: "none", channels: [], radios: [] };
+  const f = fakeFetch({ status: 204 }, { body: me }, { status: 204 });
+  const api = portalApi(f, () => "acct");
+  assert.equal(await api.removePerson("Nan+1@x.nz"), null);
+  assert.deepEqual(await api.me(), me);
+  assert.equal(await api.signOut(ref), null);
+  assert.deepEqual(f.calls, [
+    { url: "/portal/api/people/Nan%2B1%40x.nz", method: "DELETE", body: undefined, account: "acct" },
+    { url: "/portal/api/me", method: "GET", body: undefined, account: "acct" },
+    { url: `/portal/api/me/radios/${ref}`, method: "DELETE", body: undefined, account: "acct" },
+  ]);
+});
+
+test("who you may remove: an Owner anyone else, an Admin plain Persons only, a plain Person no one; never yourself here", () => {
+  const p = (who, role) => ({ who, role, channels: [] });
+  const me = "me@x.nz";
+  assert.equal(mayRemove("owner", p("o2@x.nz", "owner"), me), true);
+  assert.equal(mayRemove("owner", p("a@x.nz", "admin"), me), true);
+  assert.equal(mayRemove("owner", p("n@x.nz", "none"), me), true);
+  assert.equal(mayRemove("admin", p("a@x.nz", "admin"), me), false);
+  assert.equal(mayRemove("admin", p("o@x.nz", "owner"), me), false);
+  assert.equal(mayRemove("admin", p("n@x.nz", "none"), me), true);
+  assert.equal(mayRemove("none", p("n@x.nz", "none"), me), false);
+  assert.equal(mayRemove("owner", p(me, "owner"), me), false, "leaving isn't removing");
+});
+
+test("the remove and sign-out confirms say what goes, and what stays", () => {
+  assert.equal(
+    removePersonWarning("nan@x.nz"),
+    "Remove nan@x.nz from the Account? Their Radios in this Account are removed too and go back to their pairing screen. Their Radios in other Accounts carry on.",
+  );
+  assert.equal(
+    signOutWarning("Pat's R1"),
+    "Sign out Pat's R1? It comes off every Channel and goes back to its pairing screen. To use it again, pair it again with a new code.",
+  );
+});
+
+test("My Channels: your Accounts with your role in each, the one open marked", () => {
+  const list = [{ account: "a", name: "Family", role: "none" }, { account: "b", name: null, role: "admin" }];
+  assert.deepEqual(myAccounts(list, "b"), [
+    { account: "a", label: "Family", role: "none", roleText: "No role", open: false },
+    { account: "b", label: "Account 2", role: "admin", roleText: "Admin", open: true },
+  ]);
+});
+
+test("My Channels says so when you have no Channels or no Radios in the Account", () => {
+  assert.equal(myChannelsNote([]), "You have no Channels in this Account yet. Its Owners and Admins can give you some.");
+  assert.equal(myChannelsNote([{ ref: "r", name: "kitchen" }]), "");
+  assert.equal(myRadiosNote([]), "No Radios of yours in this Account.");
+  assert.equal(myRadiosNote([{ name: "Pat's R1" }]), "");
+});
+
+test("removing a Person, their Radios going with them, and signing out are worded in Recent changes", () => {
+  const e = (action, name, more = {}) => ({ at: "2026-12-05T01:00:00.000Z", admin: "ada@x.nz", action, ref: null, name, ...more });
+  assert.equal(changeText(e("removed", "nan@x.nz", { role: "none" })), "removed nan@x.nz from the Account");
+  assert.equal(changeText(e("removed", "al@x.nz", { role: "admin" })), "removed al@x.nz, an Admin, from the Account");
+  assert.deepEqual(changeParts(e("removed", "nan@x.nz", { role: "none" })), ["removed ", { person: "nan@x.nz" }, " from the Account"]);
+  assert.equal(changeText(e("removed Radio", "Pat's R1", { person: "pat@x.nz" })), "removed Radio Pat's R1 with pat@x.nz");
+  assert.deepEqual(changeParts(e("removed Radio", "Pat's R1", { person: "pat@x.nz" })), ["removed Radio ", { radio: "Pat's R1" }, " with ", { person: "pat@x.nz" }]);
+  assert.equal(changeText(e("signed out Radio", "Pat's R1", { person: "pat@x.nz" })), "signed out Radio Pat's R1");
+});
+
+test("signing in on a Radio (#320) is worded in Recent changes", () => {
+  const e = { at: "2026-12-05T01:00:00.000Z", admin: "pat@x.nz", action: "signed in Radio", ref: "r", name: "Pat's phone", person: "pat@x.nz" };
+  assert.equal(changeText(e), "signed in on Radio Pat's phone");
+  assert.deepEqual(changeParts(e), ["signed in on Radio ", { radio: "Pat's phone" }]);
+});
+
+// Linking a paired Radio to a Person (#340).
+
+test("linking, unlinking and a Person's Channels go to their routes; a refused link carries its extra Channels", async () => {
+  const ref = "e".repeat(32);
+  const extra = [{ ref: "s".repeat(32), name: "shed" }];
+  const f = fakeFetch({ status: 409, body: { error: "Linking gives them Channels they don't have: confirm to give them these too", extra } }, { body: { ref } }, { body: { ref } }, { body: { who: "pat@x.nz", role: "none", channels: [] } });
+  const api = portalApi(f, () => "acct");
+  const refused = await api.linkRadio(ref, "pat@x.nz").catch((e) => e);
+  assert.equal(refused.status, 409);
+  assert.deepEqual(linkExtra(refused), extra);
+  assert.deepEqual(await api.linkRadio(ref, "pat@x.nz", true), { ref });
+  await api.unlinkRadio(ref);
+  await api.setPersonChannels("pat@x.nz", ["k".repeat(32)]);
+  assert.deepEqual(f.calls, [
+    { url: `/portal/api/radios/${ref}/person`, method: "PUT", body: { who: "pat@x.nz" }, account: "acct" },
+    { url: `/portal/api/radios/${ref}/person`, method: "PUT", body: { who: "pat@x.nz", confirm: true }, account: "acct" },
+    { url: `/portal/api/radios/${ref}/person`, method: "DELETE", body: undefined, account: "acct" },
+    { url: "/portal/api/people/pat%40x.nz/channels", method: "PUT", body: { channels: ["k".repeat(32)] }, account: "acct" },
+  ]);
+  assert.equal(linkExtra(new Error("other")), null, "any other refusal has no extra Channels");
+});
+
+test("a linked Radio says whose Channels it has; per-Radio editing is off for it", () => {
+  const radio = { name: "Pat's R1", channels: [{ ref: "k", name: "kitchen" }], person: "pat@x.nz" };
+  assert.equal(linkedText(radio), "Channels from pat@x.nz");
+  assert.equal(linkedText({ ...radio, person: null }), null);
+  assert.equal(editsOwnChannels(radio), false);
+  assert.equal(editsOwnChannels({ ...radio, person: null }), true);
+  // A Channel can't add a linked Radio: it follows its Person's Channels.
+  const radios = [{ ref: "a", name: "Spare", channels: [], person: null }, { ref: "b", name: "Pat's R1", channels: [], person: "pat@x.nz" }];
+  assert.deepEqual(notMembers(radios, "k").map((r) => r.name), ["Spare"]);
+});
+
+test("the Persons a Radio can be linked to: everyone but the one it follows, Owners first", () => {
+  const people = [{ who: "pat@x.nz", role: "none" }, { who: "chris@x.nz", role: "owner" }, { who: "nan@x.nz", role: "none" }];
+  assert.deepEqual(linkChoices(people, { person: null }).map((p) => p.who), ["chris@x.nz", "nan@x.nz", "pat@x.nz"]);
+  assert.deepEqual(linkChoices(people, { person: "pat@x.nz" }).map((p) => p.who), ["chris@x.nz", "nan@x.nz"]);
+});
+
+test("the link confirm names the Channels the Person would gain", () => {
+  assert.equal(
+    linkConfirmText("Spare", "pat@x.nz", [{ name: "shed" }, { name: "loft" }]),
+    "Linking Spare gives pat@x.nz shed and loft too, and every Radio linked to them follows. Give them these Channels?",
+  );
+  assert.equal(
+    linkConfirmText("Spare", "pat@x.nz", [{ name: "shed" }]),
+    "Linking Spare gives pat@x.nz shed too, and every Radio linked to them follows. Give them this Channel?",
+  );
+});
+
+test("linking, unlinking and a Person's Channels are worded in Recent changes", () => {
+  const e = (action, name, more = {}) => ({ at: "2026-12-05T01:00:00.000Z", admin: "ada@x.nz", action, ref: "r", name, ...more });
+  assert.equal(changeText(e("linked Radio", "Spare", { person: "pat@x.nz", order: [] })), "linked Radio Spare to pat@x.nz");
+  assert.equal(changeText(e("linked Radio", "Spare", { person: "pat@x.nz", order: ["shed"] })), "linked Radio Spare to pat@x.nz, giving them shed");
+  assert.deepEqual(changeParts(e("linked Radio", "Spare", { person: "pat@x.nz", order: ["shed"] })), ["linked Radio ", { radio: "Spare" }, " to ", { person: "pat@x.nz" }, ", giving them ", { name: "shed" }]);
+  assert.equal(changeText(e("unlinked Radio", "Spare", { person: "pat@x.nz" })), "unlinked Radio Spare from pat@x.nz");
+  assert.equal(changeText(e("changed Person Channels", "pat@x.nz", { ref: null, order: ["kitchen", "hall"] })), "gave pat@x.nz the Channels kitchen, hall");
+  assert.equal(changeText(e("changed Person Channels", "pat@x.nz", { ref: null, order: [] })), "took pat@x.nz's Channels away");
+});
+
+test("today's use of the quota (#342) is fetched from /portal/api/quota, naming the Account", async () => {
+  const q = { minutes: 15, usedSeconds: 200, paused: false, resumes: 1796515200000 };
+  const f = fakeFetch({ body: q });
+  assert.deepEqual(await portalApi(f, () => "acct").quota(), q);
+  assert.deepEqual(f.calls, [{ url: "/portal/api/quota", method: "GET", body: undefined, account: "acct" }]);
+});
+
+test("today's use is one small line: minutes used of the quota, or paused until when, in local time", () => {
+  const now = new Date(2026, 11, 6, 9, 30);
+  const at = (d, h, m = 0) => new Date(2026, 11, d, h, m).getTime();
+  assert.equal(quotaText({ minutes: 15, usedSeconds: 0, paused: false, resumes: at(6, 13) }, now), "Transcribed today: 0 of 15 minutes");
+  assert.equal(quotaText({ minutes: 15, usedSeconds: 20, paused: false, resumes: at(6, 13) }, now), "Transcribed today: under 1 of 15 minutes");
+  assert.equal(quotaText({ minutes: 15, usedSeconds: 200, paused: false, resumes: at(6, 13) }, now), "Transcribed today: 3 of 15 minutes");
+  assert.equal(quotaText({ minutes: 1, usedSeconds: 61, paused: true, resumes: at(6, 13) }, now), "Transcripts paused until 1:00 pm: 1 of 1 minute used");
+  assert.equal(quotaText({ minutes: 15, usedSeconds: 905, paused: true, resumes: at(7, 9, 5) }, now), "Transcripts paused until 9:05 am tomorrow: 15 of 15 minutes used");
+});
+
+test("a Steward changing the quota is worded in Recent changes", () => {
+  const e = { at: "2026-12-05T01:00:00.000Z", admin: "stew@x.nz", action: "quota changed", ref: null, name: null, from: "15", minutes: 30 };
+  assert.equal(changeText(e), "set the daily Transcripts quota from 15 to 30 minutes");
+  assert.equal(changeText({ ...e, from: "30", minutes: 1 }), "set the daily Transcripts quota from 30 to 1 minute");
+});
+
+test("deleting the Account (#345) and cancelling it go to /portal/api/account/deletion, naming the Account", async () => {
+  const got = { started: "2026-12-05T21:14:00.000Z", erases: "2027-01-04T21:14:00.000Z" };
+  const f = fakeFetch({ body: got }, { body: { cancelled: true } });
+  const api = portalApi(f, () => "acct");
+  assert.deepEqual(await api.startDeletion("The Bees"), got);
+  assert.deepEqual(await api.cancelDeletion(), { cancelled: true });
+  assert.deepEqual(f.calls, [
+    { url: "/portal/api/account/deletion", method: "POST", body: { confirm: "The Bees" }, account: "acct" },
+    { url: "/portal/api/account/deletion", method: "DELETE", body: undefined, account: "acct" },
+  ]);
+});
+
+test("deleting the Account is confirmed by typing its name, or its id while it has none", () => {
+  const named = { account: "0123abcd", name: "The Bees", role: "owner" };
+  const unnamed = { account: "0123abcd", name: null, role: "owner" };
+  assert.equal(deletionTarget(named), "The Bees");
+  assert.equal(deletionTarget(unnamed), "0123abcd");
+  assert.equal(deletionConfirmLabel(named), "Type the Account's name, The Bees, to confirm");
+  assert.equal(deletionConfirmLabel(unnamed), "Type the Account's id, 0123abcd, to confirm");
+  assert.equal(deletionProblem(" The Bees ", named), null);
+  assert.equal(deletionProblem("the bees", named), "That isn't it. Type The Bees exactly.");
+  assert.equal(deletionProblem("", unnamed), "Type 0123abcd to confirm.");
+  assert.match(deleteAccountWarning("The Bees"), /^Deleting The Bees closes it at once/);
+  assert.match(deleteAccountWarning("The Bees"), /30 days/);
+  assert.match(deleteAccountWarning("The Bees"), /Channels, Transcripts, Radios and people/);
+});
+
+test("an Account being deleted says when it goes, in local time, and who can cancel", () => {
+  const deleting = { started: "2026-12-05T21:14:00.000Z", erases: "2027-01-04T21:14:00.000Z" };
+  assert.equal(
+    deletingText(deleting, "owner", "en-NZ", "Pacific/Auckland"),
+    "This Account is being deleted. On Tuesday 5 January 2027 at 10:14 am, its Channels, Transcripts, Radios and people are erased for good. You can cancel that until then.",
+  );
+  for (const role of ["admin", "none"]) {
+    assert.equal(
+      deletingText(deleting, role, "en-NZ", "UTC"),
+      "This Account is being deleted. On Monday 4 January 2027 at 9:14 pm, its Channels, Transcripts, Radios and people are erased for good. An Owner can cancel that until then.",
+    );
+  }
+});
+
+test("starting and cancelling a deletion are worded in Recent changes", () => {
+  const e = (action) => ({ at: "2026-12-05T01:00:00.000Z", admin: "bea@x.nz", action, ref: null, name: null });
+  assert.equal(changeText(e("deletion started")), "started deleting the Account");
+  assert.equal(changeText(e("deletion cancelled")), "cancelled deleting the Account");
 });

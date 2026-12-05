@@ -192,6 +192,9 @@ static void test_answers(void) {
     assert(pr_answer(410, NULL, 0) == PR_ANS_REMOVED);
     assert(answer_of(404, "{\"error\":\"The Channel is archived\"}") == PR_ANS_GONE);
     assert(answer_of(429, "{\"error\":\"too many\"}") == PR_ANS_TOO_MANY);
+    /* 423: the Account is closed (docs/protocol.md, "Closed Accounts"), JSON or a plain-text line. */
+    assert(answer_of(423, "{\"error\":\"Account closed\"}") == PR_ANS_CLOSED);
+    assert(answer_of(423, "Account closed\n") == PR_ANS_CLOSED);
     assert(answer_of(409, "{\"error\":\"The Channel is Private\"}") == PR_ANS_FAILED);
     assert(answer_of(502, "") == PR_ANS_FAILED);
     assert(pr_answer(-1, NULL, 0) == PR_ANS_FAILED); /* no answer */
@@ -525,6 +528,59 @@ static void test_link_etag(void) {
     assert(l.list.etag[0] == '\0'); /* a new pairing fetches the whole list */
 }
 
+/* The Account closed (docs/protocol.md, "Closed Accounts"): keep the key, the list and the Channel,
+ * never the pairing screen; ask again with the list, no sooner than Retry-After; and a list that
+ * answers takes the Radio back to its Channel. */
+static void test_link_closed(void) {
+    pr_link l;
+    pr_channel_list two;
+
+    /* On a Channel, closed by the service: fetch the list after the wait, and nothing else. */
+    on_first(&l, &two);
+    strcpy(l.list.etag, "\"8\"");
+    l.on = 1;
+    assert(pr_link_closed(&l, 60000) == PR_LACT_FETCH_LIST && l.wait_ms == 60000);
+    assert(l.state == PR_LINK_CLOSED && l.on == 1 && l.list.count == 2 && strcmp(l.list.etag, "\"8\"") == 0);
+    /* Nothing the session hears asks again sooner. */
+    assert(pr_link_step(&l, PR_LEV_CHANNELS, NULL) == 0);
+    assert(pr_link_step(&l, PR_LEV_HOURLY, NULL) == 0);
+    assert(pr_link_step(&l, PR_LEV_REF_GONE, NULL) == 0);
+    assert(pr_link_step(&l, PR_LEV_CLOSED_GONE, NULL) == 0);
+    assert(pr_link_step(&l, PR_LEV_JOIN_GONE, NULL) == 0);
+    /* Still closed: the next wait. */
+    assert(pr_link_closed(&l, 120000) == PR_LACT_FETCH_LIST && l.wait_ms == 120000 && l.state == PR_LINK_CLOSED);
+    /* Open again, list unchanged (304): back on the Channel it was on, joined afresh. */
+    assert(pr_link_step(&l, PR_LEV_LIST_SAME, NULL) == PR_LACT_JOIN && l.on == 1 && l.state == PR_LINK_ON);
+
+    /* Open again with a new list (200) that still has its Channel, renamed: joined and relabelled. */
+    l.on = 1;
+    pr_link_closed(&l, 60000);
+    const char *refs[] = {"k1", "f2"}, *names[] = {"kitchen", "fam"};
+    pr_channel_list renamed = list_of("Puck", 2, refs, names);
+    unsigned acts = pr_link_step(&l, PR_LEV_LIST, &renamed);
+    assert((acts & PR_LACT_JOIN) && l.on == 1 && l.state == PR_LINK_ON);
+
+    /* Closed at start, before any list: the first list joins the first Channel. */
+    pr_link_init(&l);
+    pr_link_step(&l, PR_LEV_START, NULL);
+    assert(pr_link_closed(&l, 60000) == PR_LACT_FETCH_LIST && l.state == PR_LINK_CLOSED && l.on == -1);
+    assert(pr_link_step(&l, PR_LEV_LIST, &two) == PR_LACT_JOIN && l.on == 0);
+
+    /* A press while closed asks again now; while open it means nothing. */
+    assert(pr_link_step(&l, PR_LEV_CHECK_CLOSED, NULL) == 0);
+    pr_link_closed(&l, 60000);
+    assert(pr_link_step(&l, PR_LEV_CHECK_CLOSED, NULL) == PR_LACT_FETCH_LIST && l.wait_ms == 0);
+    /* No answer, or 429: ask again later, still closed. */
+    assert(pr_link_step(&l, PR_LEV_FAILED, NULL) == PR_LACT_FETCH_LIST && l.state == PR_LINK_CLOSED);
+    assert(pr_link_too_many(&l, 5000) == PR_LACT_FETCH_LIST && l.wait_ms == 5000 && l.state == PR_LINK_CLOSED);
+
+    /* The Account erased, its keys with it: 403, and the pairing screen. */
+    assert(pr_link_step(&l, PR_LEV_NOT_PAIRED, NULL) == (PR_LACT_LEAVE | PR_LACT_SHOW_PAIRING | PR_LACT_PAIR));
+    assert(l.state == PR_LINK_PAIRING);
+    /* /radio/pair answers as before while closed, so a closed while pairing only puts the poll off. */
+    assert(pr_link_closed(&l, 60000) == PR_LACT_PAIR && l.wait_ms == 60000 && l.state == PR_LINK_PAIRING);
+}
+
 int main(void) {
     test_base64url();
     test_sha256();
@@ -544,6 +600,7 @@ int main(void) {
     test_link_too_many();
     test_link_transcribe_gone();
     test_link_etag();
+    test_link_closed();
     puts("pairing: all passed");
     return 0;
 }

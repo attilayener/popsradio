@@ -1,5 +1,5 @@
-/* Draws the puck's screens on this computer, with no puck: the real main/ui.c and the real LVGL,
- * drawing into memory in place of the AMOLED. Writes one picture of every screen, each cut to the
+/* Draws the puck's screens on this computer, with no puck: the real main/board/puck/ui.c and the
+ * real LVGL, drawing into memory in place of the AMOLED. Writes one picture of every screen, each cut to the
  * round glass. It also presses the glass and checks which touches reach the talk button, and checks when the
  * screen sleeps and dims. `make`
  * here gives puck-screens.png. */
@@ -113,7 +113,7 @@ static void snap(int ms) {
 
 /* Shows a view and snaps it. */
 static void shot(pr_state state, bool held, const char *talker, const char *detail, bool wifi_up, int ms) {
-    session_view view = {.state = state, .held = held, .private_on = detail[0] == 'P'};
+    session_view view = {.state = state, .held = held, .private_on = detail[0] == 'P', .closed = strcmp(detail, "closed") == 0};
     strlcpy(view.talker, talker, sizeof view.talker);
     strlcpy(view.detail, detail, sizeof view.detail);
     ui_show(&view);
@@ -132,7 +132,8 @@ int main(int argc, char **argv) {
     lv_indev_set_read_cb(finger, finger_read);
 
     /* In the order a puck meets them, then Private, then a drop: CONNECTING only after the 2 s a
-     * short drop is given, and NOT CONNECTED while a press made off the Channel is held. */
+     * short drop is given, and NOT CONNECTED while a press made off the Channel is held. Then a
+     * closed Account, held down: CLOSED, a press and all. */
     shot(PR_NO_LINK, false, "", "", false, 400);
     shot(PR_READY, false, "", "", true, 100);
     shot(PR_REQUESTING, true, "", "", true, 100);
@@ -146,6 +147,9 @@ int main(int argc, char **argv) {
     ui_show(&(session_view){.state = PR_READY});
     shot(PR_NO_LINK, false, "", "connection lost", true, 2400);
     shot(PR_NO_LINK, true, "", "connection lost", true, 100);
+    ui_show(&(session_view){.state = PR_READY});
+    pass(100);
+    shot(PR_NO_LINK, true, "", "closed", true, 100);
 
     /* Pairing (RFC 0003): asking for a code, then the code and its QR code; then added, on the
      * first Channel of its list. A touch on the pairing screen is not the talk button. */

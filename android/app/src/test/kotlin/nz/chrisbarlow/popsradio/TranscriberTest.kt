@@ -1,22 +1,18 @@
 package nz.chrisbarlow.popsradio
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** Where the R1 sends its own Turn for its Transcript (#99): the Channel service's /transcribe. */
+/** The words the Channel service's /transcribe answers with (#99). Its signed URL, by reference, is in RadioLinkTest (#208). */
 class TranscriberTest {
-    @Test fun theSecureChannelAddressBecomesHttpsWithTheTurnsParameters() =
-        assertEquals(
-            "https://pops-api.chrisbarlow.nz/transcribe?token=a%2Bb%26c&channel=family&who=3&spurt=12",
-            Transcriber.url("wss://pops-api.chrisbarlow.nz", "a+b&c", "family", 3, 12),
-        )
-
-    @Test fun aLocalAddressBecomesHttp() =
-        assertEquals("http://10.0.2.2:8787/transcribe?token=t&channel=test&who=1&spurt=0", Transcriber.url("ws://10.0.2.2:8787/", "t", "test", 1, 0))
-
-    @Test fun theChannelIsEncoded() =
-        assertEquals("https://h/transcribe?token=t&channel=a+b%26c&who=1&spurt=0", Transcriber.url("wss://h", "t", "a b&c", 1, 0))
-
     @Test fun theTextIsReadFromTheAnswer() =
         assertEquals("One, two, three.", Transcriber.text("""{"text":" One, two, three. "}"""))
+
+    // RFC 0008: a Turn refused because the Account is closed is a wait of Retry-After.
+    @Test fun a423IsAClosedAccountsWait() {
+        assertEquals(120_000L, Transcriber.Refused(423, "Account closed", null, """{"error":"Account closed"}""", "120").closedMs)
+        assertEquals(60_000L, Transcriber.Refused(423, "Account closed", null, null, null).closedMs)
+        assertNull(Transcriber.Refused(429, "Transcripts paused", null, null, "60").closedMs)
+    }
 }

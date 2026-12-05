@@ -24,6 +24,7 @@
 #include "freertos/task.h"
 
 #include "audio.h"
+#include "closed.h"
 #include "frame.h"
 #include "pairing.h"
 #include "preroll.h"
@@ -48,8 +49,11 @@ _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "codec 0 is little-end
 
 static const char *TAG = "session";
 
+/* The wait after a close, or a refusal we can't read a Retry-After from. */
+static const uint32_t CLOSED_WAIT = PR_CLOSED_WAIT_MS;
+
 typedef enum {
-    MSG_BUTTON, MSG_PCM, MSG_JOIN, MSG_LEAVE,
+    MSG_BUTTON, MSG_PCM, MSG_JOIN, MSG_LEAVE, MSG_CLOSED, MSG_OPENED,
     MSG_WS_OPEN, MSG_WS_DOWN, MSG_WS_TEXT, MSG_WS_FRAME, MSG_WS_REFUSED, MSG_WS_CLOSE
 } msg_kind;
 
@@ -85,6 +89,7 @@ static struct {
     uint16_t talker;       /* who else has the Floor, 0 for nobody */
     bool private_on;       /* the Channel's mode: while Private, no Turn is sent for a Transcript */
     const char *link_note; /* why there is no link, for the screen */
+    pr_closed closed;      /* the Account is closed, and when to check again */
 
     struct {
         bool open;
@@ -212,18 +217,23 @@ static void rec_send(uint16_t who, uint16_t spurt, bool private_on) {
     xTaskNotifyGive(rec.task);
 }
 
-/* The upload's answer: its status, Date and the start of its body, for 401 Clock. */
+/* The upload's answer: its status, Date and the start of its body, for 401 Clock, and its
+ * Retry-After, for 423. */
 typedef struct {
     int status; /* -1: no answer */
     char date[48];
+    char retry_after[16];
     char body[64];
     size_t len;
 } rec_answer;
 
 static esp_err_t rec_on_http(esp_http_client_event_t *e) {
     rec_answer *a = e->user_data;
-    if (e->event_id == HTTP_EVENT_ON_HEADER && strcasecmp(e->header_key, "Date") == 0) {
+    if (e->event_id != HTTP_EVENT_ON_HEADER) return ESP_OK;
+    if (strcasecmp(e->header_key, "Date") == 0) {
         strlcpy(a->date, e->header_value, sizeof a->date);
+    } else if (strcasecmp(e->header_key, "Retry-After") == 0) {
+        strlcpy(a->retry_after, e->header_value, sizeof a->retry_after);
     }
     return ESP_OK;
 }
@@ -290,7 +300,8 @@ static void rec_post(unsigned who, unsigned spurt, size_t total, rec_answer *a) 
         ESP_LOGI(TAG, "Transcript of Turn %u: sent %u bytes, answered in %d ms", spurt, (unsigned)total, (int)(now_ms() - began));
     } else {
         ESP_LOGW(TAG, "Transcript of Turn %u failed: %s %d %s (403 Not paired, 404 Channel gone, 409 Private, 410 Removed, "
-                 "413 too long, 502 transcription failed)", spurt, sent ? "HTTP" : "could not send, status", a->status, a->body);
+                 "413 too long, 423 Account closed, 429 Transcripts paused, 502 transcription failed)", spurt,
+                 sent ? "HTTP" : "could not send, status", a->status, a->body);
     }
 }
 
@@ -313,11 +324,9 @@ static void rec_task(void *arg) {
         const size_t total = WAV_HEADER_BYTES + rec.pcm_bytes;
         const bool by_ref = rec.to.by_ref; /* read now: once wav is free, the next Turn may change rec.to */
         rec_post(who, spurt, total, &a);
-        if (!by_ref) continue;
 
-        /* By reference, the answer is about this Radio's key and its list too (RFC 0004). */
         pr_answer_kind kind = pr_answer(a.status, a.body, a.len);
-        if (kind == PR_ANS_CLOCK) {
+        if (by_ref && kind == PR_ANS_CLOCK) {
             /* RFC 0003, "Clocks": its Date set the clock; sign again and try once more. */
             if (!rec_resend()) {
                 ESP_LOGW(TAG, "Transcript of Turn %u: 401 Clock, and the next Turn has the recording", spurt);
@@ -327,11 +336,20 @@ static void rec_task(void *arg) {
             rec_post(who, spurt, total, &a);
             kind = pr_answer(a.status, a.body, a.len);
         }
+        if (kind == PR_ANS_CLOSED) {
+            /* The Account is closed (docs/protocol.md, "Closed Accounts"). The connection goes too, with `closed`. */
+            uint32_t retry_ms = pr_closed_retry_ms(a.retry_after[0] ? a.retry_after : NULL);
+            ESP_LOGW(TAG, "Transcript of Turn %u refused: the Account is closed (Retry-After %s)", spurt, a.retry_after);
+            post(MSG_CLOSED, false, 0, &retry_ms, sizeof retry_ms, portMAX_DELAY);
+            continue;
+        }
+        /* By reference, the answer is about this Radio's key and its list too (RFC 0004). */
+        if (!by_ref) continue;
         switch (kind) {
         case PR_ANS_NOT_PAIRED: radio_nudge(PR_LEV_NOT_PAIRED); break;
         case PR_ANS_REMOVED: radio_nudge(PR_LEV_REMOVED); break;
         case PR_ANS_GONE: radio_nudge(PR_LEV_REF_GONE); break;
-        default: break; /* 409 Private, 413, 502: this Turn only */
+        default: break; /* 409 Private, 413, 429 Transcripts paused, 502: this Turn only */
         }
     }
 }
@@ -619,11 +637,14 @@ static void connect_now(void) {
     }
 }
 
-/* Protocol "Reconnecting": 1 s doubling to 30 s, plus up to 1 s of random delay. */
+/* Protocol "Reconnecting": 1 s doubling to 30 s, plus up to 1 s of random delay. While the Account
+ * is closed, a join by name waits for Retry-After instead ("Closed Accounts"), every time and no
+ * more. A join by reference doesn't come here then: the Radio asks with its list (MSG_CLOSED). */
 static void connect_later(void) {
     if (!s.to.set || s.refused || s.connect_at) return;
-    s.connect_at = now_ms() + s.backoff_ms + (int)(esp_random() % 1000);
-    s.backoff_ms = s.backoff_ms * 2 > BACKOFF_MAX_MS ? BACKOFF_MAX_MS : s.backoff_ms * 2;
+    uint32_t closed_ms = pr_closed_wait_left(&s.closed, (uint32_t)now_ms());
+    s.connect_at = now_ms() + (closed_ms ? (int64_t)closed_ms : s.backoff_ms) + (int)(esp_random() % 1000);
+    if (!closed_ms) s.backoff_ms = s.backoff_ms * 2 > BACKOFF_MAX_MS ? BACKOFF_MAX_MS : s.backoff_ms * 2;
 }
 
 static void pong_missed(void) {
@@ -660,6 +681,13 @@ static void handle(const msg *m) {
     switch ((msg_kind)m->kind) {
     case MSG_BUTTON:
         run(pr_ptt_event(&s.ptt, m->down ? PR_EV_DOWN : PR_EV_UP));
+        /* Closed, a press checks again (at most once a minute, never before Retry-After), so
+         * someone just told it's open again can try at once. It buzzed as with no link. */
+        if (m->down && s.ptt.state == PR_NO_LINK && pr_closed_press_checks(&s.closed, (uint32_t)now_ms())) {
+            ESP_LOGI(TAG, "the Account is closed: a press checks again now");
+            if (s.to.set && !s.to.by_ref) connect_now();
+            else radio_nudge(PR_LEV_CHECK_CLOSED); /* a paired Radio checks with its list */
+        }
         return;
     case MSG_PCM:
         on_pcm(m->data);
@@ -680,6 +708,33 @@ static void handle(const msg *m) {
         link_down("not on a Channel");
         connect_now(); /* with no target: only stops */
         return;
+    case MSG_CLOSED: {
+        /* docs/protocol.md, "Closed Accounts": keep everything, show CLOSED, and don't ask again
+         * before Retry-After. By name, the join asks: the drop that follows (MSG_WS_DOWN) sets its
+         * wait. By reference the Radio asks, with its Channel list, and joins again once that
+         * answers, so the session waits to be told. down is set when the Radio is the one telling. */
+        uint32_t retry_ms;
+        memcpy(&retry_ms, m->data, sizeof retry_ms);
+        uint32_t wait = pr_closed_closed(&s.closed, (uint32_t)now_ms(), retry_ms);
+        s.link_note = "the Account is closed";
+        ESP_LOGW(TAG, "the Account is closed: checking again in %u s", (unsigned)(wait / 1000));
+        if (s.to.set && !s.to.by_ref) {
+            if (s.connect_at && !s.conn) {
+                s.connect_at = 0;
+                connect_later(); /* the drop came first: wait for Retry-After, not the backoff */
+            }
+        } else {
+            s.refused = true;
+            s.connect_at = 0;
+            if (!m->down) radio_closed(wait);
+        }
+        return;
+    }
+    case MSG_OPENED:
+        /* The Radio's list answered with something other than 423. */
+        if (s.closed.closed) ESP_LOGI(TAG, "the Account is open again");
+        pr_closed_opened(&s.closed);
+        return;
     default:
         break;
     }
@@ -692,6 +747,8 @@ static void handle(const msg *m) {
         s.ping_at = now_ms() + PING_MS;
         s.pong_due = 0;
         s.link_note = "joining";
+        if (s.closed.closed) ESP_LOGI(TAG, "the Account is open again");
+        pr_closed_opened(&s.closed); /* the join was not refused with 423 */
         ESP_LOGI(TAG, "connected, waiting for joined");
         return;
     case MSG_WS_DOWN:
@@ -736,6 +793,7 @@ static void publish_view(void) {
     v.state = s.ptt.state;
     v.held = s.ptt.held;
     v.private_on = s.private_on;
+    v.closed = s.closed.closed;
     if (s.ptt.other_talking) strlcpy(v.talker, name_of(s.talker), sizeof v.talker);
     if (v.state == PR_NO_LINK) strlcpy(v.detail, s.link_note, sizeof v.detail);
     if (memcmp(&v, &shown, sizeof v) == 0) return;
@@ -792,15 +850,23 @@ static void on_ws(void *arg, esp_event_base_t base, int32_t id, void *event) {
     case WEBSOCKET_EVENT_ERROR:
         status = e->error_handle.esp_ws_handshake_status_code;
         if (status < 400) return;
+        if (status == 423) {
+            /* ponytail: esp_websocket_client only hands over a refusal's headers from ESP-IDF 6 (its
+             * header callback), so a 423 on the join waits the minute the service sends today. The
+             * client sends this before the disconnect, so MSG_CLOSED is in the inbox first. */
+            ESP_LOGE(TAG, "the Channel service refused us: HTTP 423, the Account is closed");
+            kind = MSG_CLOSED;
+            break;
+        }
         kind = MSG_WS_REFUSED;
         data = &status;
         len = sizeof status;
         break;
     case WEBSOCKET_EVENT_DATA:
         if (e->op_code == WS_OP_CLOSE) {
-            /* The close frame: a 2-byte code, then the reason. */
-            if (e->data_len <= 2) return;
-            kind = MSG_WS_CLOSE;
+            /* The close frame: a 2-byte code, then the reason. A close carries no Retry-After. */
+            if (e->payload_offset != 0 || e->data_len <= 2) return;
+            kind = pr_closed_reason(e->data_ptr + 2, (size_t)e->data_len - 2) ? MSG_CLOSED : MSG_WS_CLOSE;
             data = e->data_ptr + 2;
             len = (size_t)e->data_len - 2;
             break;
@@ -817,6 +883,7 @@ static void on_ws(void *arg, esp_event_base_t base, int32_t id, void *event) {
     default:
         return;
     }
+    if (kind == MSG_CLOSED) data = &CLOSED_WAIT, len = sizeof CLOSED_WAIT;
     /* ponytail: the WebSocket task holds the client's lock here, so it must not wait forever on
      * a session task that may itself be waiting to send. After 500 ms of a full inbox (over 1.5 s
      * of unprocessed Frames) the message is lost; force a reconnect here if that ever shows up. */
@@ -853,6 +920,14 @@ void session_leave(void) {
     if (!post(MSG_LEAVE, false, 0, NULL, 0, portMAX_DELAY)) ESP_LOGE(TAG, "leave lost");
 }
 
+void session_closed(uint32_t retry_ms) {
+    if (!post(MSG_CLOSED, true, 0, &retry_ms, sizeof retry_ms, portMAX_DELAY)) ESP_LOGE(TAG, "closed lost");
+}
+
+void session_opened(void) {
+    if (!post(MSG_OPENED, false, 0, NULL, 0, portMAX_DELAY)) ESP_LOGE(TAG, "opened lost");
+}
+
 static size_t url_encode(char *out, size_t cap, const char *in) {
     size_t n = 0;
     for (; *in && n + 4 <= cap; in++) {
@@ -867,6 +942,7 @@ static size_t url_encode(char *out, size_t cap, const char *in) {
 
 void session_start(void) {
     pr_ptt_init(&s.ptt);
+    pr_closed_init(&s.closed);
     uint8_t *storage = heap_caps_malloc(PR_PREROLL_FRAMES * PR_PCM16_BYTES, MALLOC_CAP_SPIRAM);
     s_inbox = xRingbufferCreateWithCaps(INBOX_BYTES, RINGBUF_TYPE_NOSPLIT, MALLOC_CAP_SPIRAM);
     rec.wav = heap_caps_malloc(WAV_HEADER_BYTES + REC_MAX_BYTES, MALLOC_CAP_SPIRAM);
