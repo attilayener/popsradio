@@ -12,34 +12,35 @@
 
 #include "audio.h"
 #include "pr_version.h"
+#include "screen.h"
 
 static const char *TAG = "ui";
-
-typedef enum { DETAIL_NONE, DETAIL_LINK, DETAIL_PRESS_AGAIN, DETAIL_CHANNEL, DETAIL_TALKER, DETAIL_TALKER_IS_TALKING } detail_kind;
 
 /* The words, colours and rules of docs/client-behaviour.md ("The same on every Radio"), as the R1
  * app's State enum has them (android MainActivity.kt). White on the amber is only about 3:1, so
  * NOT CONNECTED and WAIT take dark text. The built-in Montserrat has no ellipsis and no middle
  * dot, so three full stops and a bullet stand in. */
 #define SCREEN_CONNECTING (PR_LISTENING + 1)
+#define SCREEN_CLOSED (PR_LISTENING + 2)
 #define AMBER 0xC77C02
 #define DARK_TEXT 0x1C1C1C
-#define DROP_GRACE_MS 2000 /* a drop keeps the screen this long while the Radio rejoins */
 static const struct {
     const char *word;
     uint32_t colour;
-    detail_kind detail;
+    pr_detail detail;
     bool dark;
     bool spinner; /* an arc circles the rim: the puck is still trying */
     bool meter;   /* the voice meter: the microphone is picking the Talker up */
 } SCREENS[] = {
-    [PR_NO_LINK] = {"NOT\nCONNECTED", AMBER, DETAIL_PRESS_AGAIN, true},
-    [PR_READY] = {"READY", 0x4A4A4A, DETAIL_CHANNEL},
-    [PR_REQUESTING] = {"...", 0x6A6A6A, DETAIL_NONE},
-    [PR_TALKING] = {"TALKING", 0xC62828, DETAIL_NONE, .meter = true},
-    [PR_WAIT] = {"WAIT", AMBER, DETAIL_TALKER_IS_TALKING, true},
-    [PR_LISTENING] = {"LISTENING", 0x2E7D32, DETAIL_TALKER},
-    [SCREEN_CONNECTING] = {"CONNECTING", 0x555555, DETAIL_LINK, .spinner = true},
+    [PR_NO_LINK] = {"NOT\nCONNECTED", AMBER, PR_DETAIL_PRESS_AGAIN, true},
+    [PR_READY] = {"READY", 0x4A4A4A, PR_DETAIL_CHANNEL},
+    [PR_REQUESTING] = {"...", 0x6A6A6A, PR_DETAIL_NONE},
+    [PR_TALKING] = {"TALKING", 0xC62828, PR_DETAIL_NONE, .meter = true},
+    [PR_WAIT] = {"WAIT", AMBER, PR_DETAIL_TALKER_IS_TALKING, true},
+    [PR_LISTENING] = {"LISTENING", 0x2E7D32, PR_DETAIL_TALKER},
+    [SCREEN_CONNECTING] = {"CONNECTING", 0x555555, PR_DETAIL_LINK, .spinner = true},
+    /* CONNECTING's grey with no spinner, so nobody waits for a connection that won't come. */
+    [SCREEN_CLOSED] = {"CLOSED", 0x555555, PR_DETAIL_CLOSED},
 };
 
 /* The screen is one colour, one big word and one line under it, and it stays still. Two things
@@ -140,8 +141,7 @@ static void animate(lv_timer_t *timer) {
 }
 
 static void render(lv_timer_t *timer) {
-    static bool was_on, was_held, pressed_off, in_grace;
-    static uint32_t dropped_at;
+    static pr_screen s_off; /* zero is pr_screen_init's start */
     xSemaphoreTake(s_lock, portMAX_DELAY);
     bool changed = s_changed, wifi_up = s_wifi_up;
     const session_view view = s_view;
@@ -149,50 +149,29 @@ static void render(lv_timer_t *timer) {
     xSemaphoreGive(s_lock);
     light(view.held || view.state > PR_READY);
 
-    /* Off the Channel, as the R1's OnChannel.kt has it: grey CONNECTING; amber NOT CONNECTED only
-     * while a press made off the Channel is held; and a drop from being on keeps the screen for
-     * DROP_GRACE_MS first. */
-    bool on = view.state != PR_NO_LINK;
-    if (on) {
-        in_grace = false;
-    } else if (was_on) {
-        in_grace = true;
-        dropped_at = lv_tick_get();
-    }
-    if (on || !view.held) pressed_off = false;
-    else if (!was_held) pressed_off = true;
-    was_on = on;
-    was_held = view.held;
-
+    /* Off the Channel, as core/screen.h has it for every Radio: grey CONNECTING; amber NOT
+     * CONNECTED only while a press made off the Channel is held; a drop from being on keeps the
+     * screen for a moment first; and grey CLOSED while the Account is closed. */
+    bool on = view.state != PR_NO_LINK, grace_over;
     int screen = (int)view.state;
-    if (!on && !pressed_off) {
-        if (in_grace && lv_tick_elaps(dropped_at) < DROP_GRACE_MS) return;
-        changed = changed || in_grace; /* the grace just ran out: draw CONNECTING now */
-        in_grace = false;
+    switch (pr_screen_show(&s_off, view.state, view.held, view.closed, lv_tick_get(), &grace_over)) {
+    case PR_SHOW_KEEP:
+        return;
+    case PR_SHOW_CONNECTING:
         screen = SCREEN_CONNECTING;
+        break;
+    case PR_SHOW_CLOSED:
+        screen = SCREEN_CLOSED;
+        break;
+    case PR_SHOW_STATE:
+    case PR_SHOW_NOT_CONNECTED:
+        break;
     }
-    if (!changed) return;
+    if (!changed && !grace_over) return;
 
-    char detail[80] = "";
-    switch (SCREENS[screen].detail) {
-    case DETAIL_NONE:
-        break;
-    case DETAIL_LINK:
-        strlcpy(detail, wifi_up ? view.detail : "Wi-Fi...", sizeof detail);
-        break;
-    case DETAIL_PRESS_AGAIN:
-        strlcpy(detail, "Press again once connected", sizeof detail);
-        break;
-    case DETAIL_CHANNEL:
-        snprintf(detail, sizeof detail, "#%s \xE2\x80\xA2 %s", CONFIG_PR_CHANNEL, CONFIG_PR_NAME);
-        break;
-    case DETAIL_TALKER:
-        strlcpy(detail, view.talker, sizeof detail);
-        break;
-    case DETAIL_TALKER_IS_TALKING:
-        if (view.talker[0]) snprintf(detail, sizeof detail, "%s is talking", view.talker);
-        break;
-    }
+    char detail[80];
+    const pr_detail_facts facts = {wifi_up, view.detail, view.talker, CONFIG_PR_CHANNEL, CONFIG_PR_NAME};
+    pr_detail_line(SCREENS[screen].detail, &facts, detail, sizeof detail);
 
     /* Every label takes the screen's text colour; the rest carry their own. */
     lv_obj_t *glass = lv_screen_active();

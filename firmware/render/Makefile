@@ -22,11 +22,11 @@ radio-screens.png: $(OUT)/radio
 	$(OUT)/radio $(OUT)/radio-screens.bmp
 	$(call PNG,$(OUT)/radio-screens.bmp,$@)
 
-$(OUT)/radio: radio.c ../main/board/radio/ui.c ../main/board/radio/ui.h ../main/board/radio/lcd.h lv_conf.h $(shell find stubs -name "*.h") $(LVGL_OBJS)
-	$(CC) $(RADIO_CFLAGS) radio.c ../main/board/radio/ui.c $(LVGL_OBJS) -lm -o $@
+$(OUT)/radio: radio.c ../main/board/radio/ui.c ../../core/screen.c ../../core/screen.h ../main/board/radio/ui.h ../main/board/radio/lcd.h lv_conf.h $(shell find stubs -name "*.h") $(LVGL_OBJS)
+	$(CC) $(RADIO_CFLAGS) radio.c ../main/board/radio/ui.c ../../core/screen.c $(LVGL_OBJS) -lm -o $@
 
-$(OUT)/render: render.c ../main/board/puck/ui.c lv_conf.h $(shell find stubs -name "*.h") $(LVGL_OBJS)
-	$(CC) $(CFLAGS) render.c ../main/board/puck/ui.c $(LVGL_OBJS) -lm -o $@
+$(OUT)/render: render.c ../main/board/puck/ui.c ../../core/screen.c ../../core/screen.h lv_conf.h $(shell find stubs -name "*.h") $(LVGL_OBJS)
+	$(CC) $(CFLAGS) render.c ../main/board/puck/ui.c ../../core/screen.c $(LVGL_OBJS) -lm -o $@
 
 $(OUT)/lvgl/%.o: $(LVGL)/%.c lv_conf.h
 	@mkdir -p $(@D)
@@ -39,8 +39,8 @@ LIVE_OBJS := $(patsubst $(OUT)/lvgl/%,$(OUT)/live-lvgl/%,$(LVGL_OBJS))
 live: $(OUT)/live
 	$(OUT)/live
 
-$(OUT)/live: live.c ../main/board/puck/ui.c lv_conf.h $(shell find stubs -name "*.h") $(LIVE_OBJS)
-	$(CC) $(CFLAGS) $(SDL_FLAGS) live.c ../main/board/puck/ui.c $(LIVE_OBJS) $(shell pkg-config --libs sdl2) -lm -o $@
+$(OUT)/live: live.c ../main/board/puck/ui.c ../../core/screen.c ../../core/screen.h lv_conf.h $(shell find stubs -name "*.h") $(LIVE_OBJS)
+	$(CC) $(CFLAGS) $(SDL_FLAGS) live.c ../main/board/puck/ui.c ../../core/screen.c $(LIVE_OBJS) $(shell pkg-config --libs sdl2) -lm -o $@
 
 $(OUT)/live-lvgl/%.o: $(LVGL)/%.c lv_conf.h
 	@mkdir -p $(@D)

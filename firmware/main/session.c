@@ -7,6 +7,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
@@ -22,6 +23,7 @@
 #include "freertos/task.h"
 
 #include "audio.h"
+#include "closed.h"
 #include "frame.h"
 #include "preroll.h"
 #include "ptt.h"
@@ -38,10 +40,11 @@ _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "codec 0 is little-end
 #define MAX_MEMBERS 10
 #define WS_OP_TEXT 1
 #define WS_OP_BINARY 2
+#define WS_OP_CLOSE 8
 
 static const char *TAG = "session";
 
-typedef enum { MSG_BUTTON, MSG_PCM, MSG_WS_OPEN, MSG_WS_DOWN, MSG_WS_TEXT, MSG_WS_FRAME } msg_kind;
+typedef enum { MSG_BUTTON, MSG_PCM, MSG_WS_OPEN, MSG_WS_DOWN, MSG_WS_TEXT, MSG_WS_FRAME, MSG_CLOSED } msg_kind;
 
 /* data starts 8 bytes in and inbox items are word-aligned, so a Frame's audio (8 more bytes in)
  * can be read as int16_t where it lies. */
@@ -66,6 +69,7 @@ static struct {
     uint16_t talker;       /* who else has the Floor, 0 for nobody */
     bool private_on;       /* the Channel's mode: while Private, no Turn is sent for a Transcript */
     const char *link_note; /* why there is no link, for the screen */
+    pr_closed closed;      /* the Account is closed, and when to check again */
 
     struct {
         bool open;
@@ -178,6 +182,16 @@ static void rec_send(uint16_t who, uint16_t spurt, bool private_on) {
     xTaskNotifyGive(rec.task);
 }
 
+/* The upload's Retry-After, for a 423. Only rec_task's HTTP client writes it. */
+static char rec_retry_after[16];
+
+static esp_err_t rec_on_http(esp_http_client_event_t *e) {
+    if (e->event_id == HTTP_EVENT_ON_HEADER && strcasecmp(e->header_key, "Retry-After") == 0) {
+        strlcpy(rec_retry_after, e->header_value, sizeof rec_retry_after);
+    }
+    return ESP_OK;
+}
+
 static void rec_task(void *arg) {
     static char url[640];
     for (;;) {
@@ -195,6 +209,7 @@ static void rec_task(void *arg) {
             .method = HTTP_METHOD_POST,
             .crt_bundle_attach = esp_crt_bundle_attach,
             .timeout_ms = REC_TIMEOUT_MS,
+            .event_handler = rec_on_http,
         };
         esp_http_client_handle_t http = esp_http_client_init(&cfg);
         if (!http) {
@@ -204,6 +219,7 @@ static void rec_task(void *arg) {
         }
         esp_http_client_set_header(http, "Content-Type", "audio/wav");
         int64_t began = now_ms();
+        rec_retry_after[0] = '\0';
         bool sent = esp_http_client_open(http, (int)total) == ESP_OK;
         for (size_t done = 0; sent && done < total;) {
             int wrote = esp_http_client_write(http, (const char *)rec.wav + done, (int)(total - done));
@@ -215,6 +231,11 @@ static void rec_task(void *arg) {
         int status = sent && esp_http_client_fetch_headers(http) >= 0 ? esp_http_client_get_status_code(http) : -1;
         if (status == 200) {
             ESP_LOGI(TAG, "Transcript of Turn %u: sent %u bytes, answered in %d ms", spurt, (unsigned)total, (int)(now_ms() - began));
+        } else if (status == 423) {
+            /* The Account is closed (docs/protocol.md, "Closed Accounts"). The connection goes too, with `closed`. */
+            uint32_t retry_ms = pr_closed_retry_ms(rec_retry_after[0] ? rec_retry_after : NULL);
+            ESP_LOGW(TAG, "Transcript of Turn %u refused: the Account is closed (Retry-After %s)", spurt, rec_retry_after);
+            post(MSG_CLOSED, false, 0, &retry_ms, sizeof retry_ms, portMAX_DELAY);
         } else {
             ESP_LOGW(TAG, "Transcript of Turn %u failed: %s %d (409 Private, 413 too long, 502 transcription failed)", spurt,
                      sent ? "HTTP" : "could not send, status", status);
@@ -468,8 +489,11 @@ static void link_down(const char *why) {
 
 static void next_backoff(void) {
     /* Protocol "Reconnecting": 1 s doubling to 30 s, plus up to 1 s of random delay. The client
-     * reads this while it waits, so setting it after the drop still shapes this wait. */
-    esp_websocket_client_set_reconnect_timeout(s_ws, s.backoff_ms + (int)(esp_random() % 1000));
+     * reads this while it waits, so setting it after the drop still shapes this wait. While the
+     * Account is closed the join waits for Retry-After as well ("Closed Accounts"): the client's
+     * wait began a moment before this, so the backoff on top keeps it from ever being sooner. */
+    uint32_t closed_ms = pr_closed_wait_left(&s.closed, (uint32_t)now_ms());
+    esp_websocket_client_set_reconnect_timeout(s_ws, (int)closed_ms + s.backoff_ms + (int)(esp_random() % 1000));
     s.backoff_ms = s.backoff_ms * 2 > BACKOFF_MAX_MS ? BACKOFF_MAX_MS : s.backoff_ms * 2;
 }
 
@@ -485,6 +509,13 @@ static void handle(const msg *m) {
     switch ((msg_kind)m->kind) {
     case MSG_BUTTON:
         run(pr_ptt_event(&s.ptt, m->down ? PR_EV_DOWN : PR_EV_UP));
+        /* Closed, a press checks again (at most once a minute, never before Retry-After), so
+         * someone just told it's open again can try at once. It buzzed as with no link. */
+        if (m->down && pr_closed_press_checks(&s.closed, (uint32_t)now_ms())) {
+            ESP_LOGI(TAG, "the Account is closed: a press checks again now");
+            esp_websocket_client_stop(s_ws);
+            esp_websocket_client_start(s_ws);
+        }
         return;
     case MSG_PCM:
         on_pcm(m->data);
@@ -495,6 +526,8 @@ static void handle(const msg *m) {
         s.ping_at = now_ms() + PING_MS;
         s.pong_due = 0;
         s.link_note = "joining";
+        if (s.closed.closed) ESP_LOGI(TAG, "the Account is open again");
+        pr_closed_opened(&s.closed); /* the join was not refused with 423 */
         ESP_LOGI(TAG, "connected, waiting for joined");
         return;
     case MSG_WS_DOWN:
@@ -508,6 +541,16 @@ static void handle(const msg *m) {
         if (m->kind == MSG_WS_TEXT) on_text((const char *)m->data, m->len);
         else on_frame(m->data, m->len);
         return;
+    case MSG_CLOSED: {
+        /* docs/protocol.md, "Closed Accounts": keep everything, show CLOSED, and don't join again
+         * before Retry-After. The drop that follows (MSG_WS_DOWN) sets the wait. */
+        uint32_t retry_ms;
+        memcpy(&retry_ms, m->data, sizeof retry_ms);
+        uint32_t wait = pr_closed_closed(&s.closed, (uint32_t)now_ms(), retry_ms);
+        s.link_note = "the Account is closed";
+        ESP_LOGW(TAG, "the Account is closed: checking again in %u s", (unsigned)(wait / 1000));
+        return;
+    }
     }
 }
 
@@ -518,6 +561,7 @@ static void publish_view(void) {
     v.state = s.ptt.state;
     v.held = s.ptt.held;
     v.private_on = s.private_on;
+    v.closed = s.closed.closed;
     if (s.ptt.other_talking) strlcpy(v.talker, name_of(s.talker), sizeof v.talker);
     if (v.state == PR_NO_LINK) strlcpy(v.detail, s.link_note, sizeof v.detail);
     if (memcmp(&v, &shown, sizeof v) == 0) return;
@@ -553,6 +597,8 @@ static void session_task(void *arg) {
     }
 }
 
+static const uint32_t CLOSED_WAIT = PR_CLOSED_WAIT_MS; /* a refusal or close we can't read a Retry-After from */
+
 static void on_ws(void *arg, esp_event_base_t base, int32_t id, void *event) {
     static uint32_t conn; /* only the WebSocket task runs this */
     const esp_websocket_event_data_t *e = event;
@@ -568,13 +614,29 @@ static void on_ws(void *arg, esp_event_base_t base, int32_t id, void *event) {
     case WEBSOCKET_EVENT_CLOSED:
         kind = MSG_WS_DOWN;
         break;
-    case WEBSOCKET_EVENT_ERROR:
-        if (e->error_handle.esp_ws_handshake_status_code >= 400) {
-            ESP_LOGE(TAG, "the Channel service refused us: HTTP %d (401 wrong token, 400 bad Channel or name, 409 Channel full)",
-                     e->error_handle.esp_ws_handshake_status_code);
+    case WEBSOCKET_EVENT_ERROR: {
+        int status = e->error_handle.esp_ws_handshake_status_code;
+        if (status >= 400) {
+            ESP_LOGE(TAG, "the Channel service refused us: HTTP %d (401 wrong token, 400 bad Channel or name, 409 Channel full, 423 Account closed)",
+                     status);
         }
-        return;
+        if (status != 423) return;
+        /* ponytail: esp_websocket_client only hands over a refusal's headers from ESP-IDF 6 (its
+         * header callback), so a 423 on the join waits the minute the service sends today. */
+        kind = MSG_CLOSED;
+        data = &CLOSED_WAIT;
+        len = sizeof CLOSED_WAIT;
+        break;
+    }
     case WEBSOCKET_EVENT_DATA:
+        if (e->op_code == WS_OP_CLOSE) {
+            /* The close's body is its 2-byte code, then the reason. A close carries no Retry-After. */
+            if (e->payload_offset != 0 || e->data_len < 2 || !pr_closed_reason(e->data_ptr + 2, (size_t)e->data_len - 2)) return;
+            kind = MSG_CLOSED;
+            data = &CLOSED_WAIT;
+            len = sizeof CLOSED_WAIT;
+            break;
+        }
         if (e->op_code != WS_OP_TEXT && e->op_code != WS_OP_BINARY) return;
         if (e->payload_offset != 0 || e->data_len != e->payload_len) {
             ESP_LOGD(TAG, "dropped part of a %d-byte message, too big", e->payload_len);
@@ -625,6 +687,7 @@ static size_t url_encode(char *out, size_t cap, const char *in) {
 
 void session_start(void) {
     pr_ptt_init(&s.ptt);
+    pr_closed_init(&s.closed);
     uint8_t *storage = heap_caps_malloc(PR_PREROLL_FRAMES * PR_PCM16_BYTES, MALLOC_CAP_SPIRAM);
     s_inbox = xRingbufferCreateWithCaps(INBOX_BYTES, RINGBUF_TYPE_NOSPLIT, MALLOC_CAP_SPIRAM);
     rec.wav = heap_caps_malloc(WAV_HEADER_BYTES + REC_MAX_BYTES, MALLOC_CAP_SPIRAM);
