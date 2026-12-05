@@ -205,6 +205,7 @@ export class Directory extends DurableObject<Env> {
    * Account's register has it (#320): the register changes first, then this, as for roles.
    */
   async indexRadios(account: string, keys: string[], person: string | null): Promise<void> {
+    await this.settle();
     for (const key of keys) this.sql.exec("UPDATE radio_keys SET person = ? WHERE key = ? AND account = ?", person?.toLowerCase() ?? null, key, account);
   }
 

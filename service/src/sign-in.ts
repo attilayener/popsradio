@@ -59,7 +59,7 @@ export async function signIn(env: Env, s: SignIn): Promise<RadioEntry | SignInRe
   const done = await reg.signIn(w, s.who, s.name);
   if (typeof done !== "string") return done;
   await dir.unclaim(w);
-  return done === "no code" ? "in an Account" : done;
+  return done;
 }
 
 /**

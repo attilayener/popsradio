@@ -525,7 +525,7 @@ export class Account extends DurableObject<Env> {
    * (#340). One `signed in Radio` entry, by them. "no person" if they aren't in the
    * Account, as the register has it; refused, the directory takes the key back (unclaim).
    */
-  signIn(w: Waiting, who: string, name: string): RadioEntry | "no person" | "bad name" | "taken" | "no code" {
+  signIn(w: Waiting, who: string, name: string): RadioEntry | "no person" | "bad name" | "taken" | "in an Account" {
     if (this.roleOf(who) === null) return "no person";
     return this.radios.signIn(w, name, who);
   }

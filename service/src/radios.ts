@@ -349,10 +349,10 @@ export class Radios {
    * their Channels live, as a Radio linked to them does (#340), and has none of its own.
    * One `signed in Radio` entry, by the Person. The caller checks they're in the Account.
    */
-  signIn(w: Waiting, name: string, person: string): RadioEntry | "bad name" | "taken" | "no code" {
+  signIn(w: Waiting, name: string, person: string): RadioEntry | "bad name" | "taken" | "in an Account" {
     if (!validName(name)) return "bad name";
     if (this.nameTaken(name, w.ref)) return "taken";
-    if (this.byKey(w.key) || this.byRef(w.ref)) return "no code";
+    if (this.byKey(w.key) || this.byRef(w.ref)) return "in an Account";
     person = person.toLowerCase();
     this.insert(w, name, [], person, person);
     this.record(person, "signed in Radio", { ref: w.ref, name, person });
