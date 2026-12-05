@@ -64,6 +64,8 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
     return stores.get(id);
   };
   const registers = new Map();
+  /** When each object's alarm is set for (#332: the directory's, for erasing Applications). */
+  const alarms = { directory: null };
   let dir = null;
   /** The outbox's recording stand-in (#338): every email the service would send, in order. */
   const outbox = { sent: [], up: true, send: async (email) => (outbox.up ? (outbox.sent.push(email), true) : false) };
@@ -93,7 +95,7 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
     },
     DIRECTORY: {
       idFromName: (name) => (assert.equal(name, "directory"), name),
-      get: () => (dir ??= new Directory({ storage: { sql: sql("directory") } }, env)),
+      get: () => (dir ??= new Directory({ storage: { sql: sql("directory"), setAlarm: async (at) => void (alarms.directory = at) } }, env)),
     },
     CHANNEL: {
       idFromName: (name) => name,
@@ -140,6 +142,7 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
     outbox,
     clock,
     turnstile,
+    alarms,
     /** The register of Account `id`, as its object sees itself. */
     register: (id) => env.ACCOUNT.get(id),
     /** The directory's own storage, for setting up Accounts this ticket can't make yet. */

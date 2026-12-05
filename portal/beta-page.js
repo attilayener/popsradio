@@ -1,11 +1,16 @@
-// The Portal's Beta area page (#331): draws the Applications and the Steward record. The
+// The Portal's Beta area page (#331, #332): draws the Applications, filtered, one in full
+// with its notes, and the Steward record, and wires a Steward's notes and decisions. The
 // logic is in beta.js, where the tests can reach it.
-import { betaApi, statusText, placeText, groupText, emptyText, recordText } from "./beta.js?v=331-apply";
-import { whenText } from "./portal.js?v=331-apply";
+import { betaApi, statusText, placeText, groupText, emptyText, recordText } from "./beta.js?v=332-review";
+import { filtered, statusChoices, countryChoices, answerRows, decisions, decisionText, decidedText, noteProblem, idFromHash } from "./beta.js?v=332-review";
+import { whenText } from "./portal.js?v=332-review";
 
 const api = betaApi();
 const $ = (id) => document.getElementById(id);
 const locale = navigator.language || "en-NZ";
+let all = []; // every Application, newest first
+let open = null; // the Application open in full, with its notes
+let busy = false;
 
 function el(tag, props = {}, ...kids) {
   const e = Object.assign(document.createElement(tag), props);
@@ -31,11 +36,17 @@ const time = (iso) => {
   return t;
 };
 
+const badge = (status) => {
+  const b = el("span", { className: "role", textContent: statusText(status) });
+  b.dataset.status = status;
+  return b;
+};
+
 function applicationItem(a) {
   return el("li", {},
     el("div", { className: "head" },
-      el("span", { className: "radio-name", textContent: a.name }),
-      el("span", { className: "role", textContent: statusText(a.status) })),
+      el("a", { className: "radio-name", href: `#${a.id}`, textContent: a.name }),
+      badge(a.status)),
     el("p", { className: "email" }, a.email),
     el("p", {}, `${groupText(a)}, in ${placeText(a, locale)}`),
     el("p", { className: "small muted" }, "Applied ", time(a.made)));
@@ -47,17 +58,23 @@ function recordItem(e, names) {
     el("div", { className: "what", textContent: recordText(e, names) }));
 }
 
-async function start() {
-  let list;
-  try {
-    list = await api.applications();
-  } catch (e) {
-    return say(e.message, true);
-  }
-  $("steward").hidden = false;
-  $("applications").replaceChildren(...list.map(applicationItem));
-  setNote("none", emptyText(list));
-  const names = new Map(list.map((a) => [a.id, `${a.name}'s Application`]));
+/** Fills a filter's choices, keeping what was chosen if it's still there. */
+function fill(select, choices) {
+  const was = select.value;
+  select.replaceChildren(...choices.map((c) => el("option", { value: c.value, textContent: c.text })));
+  select.value = choices.some((c) => c.value === was) ? was : "";
+}
+
+function drawList() {
+  fill($("filter-status"), statusChoices(all));
+  fill($("filter-country"), countryChoices(all, locale));
+  const shown = filtered(all, { status: $("filter-status").value, country: $("filter-country").value });
+  $("applications").replaceChildren(...shown.map(applicationItem));
+  setNote("none", emptyText(all, shown));
+}
+
+async function loadRecord() {
+  const names = new Map(all.map((a) => [a.id, `${a.name}'s Application`]));
   try {
     const record = await api.record(50);
     $("record").replaceChildren(...record.map((e) => recordItem(e, names)));
@@ -65,6 +82,103 @@ async function start() {
   } catch (e) {
     setNote("record-note", `Couldn't load the Steward record. ${e.message}`);
   }
+}
+
+function drawDetail() {
+  const a = open;
+  $("detail-title").textContent = a.name;
+  $("detail-status").replaceWith(Object.assign(badge(a.status), { id: "detail-status" }));
+  $("detail-when").replaceChildren("Applied ", time(a.made), ...(a.changed !== a.made ? [`. ${statusText(a.status)} `, time(a.changed)] : []));
+  $("answers").replaceChildren(...answerRows(a, locale).flatMap(([k, v]) => [el("dt", { textContent: k }), el("dd", { textContent: v })]));
+  $("decide").replaceChildren(...decisions(a.status).map((s) => {
+    const b = el("button", { type: "button", className: s === "approved" ? "btn primary" : "btn", textContent: decisionText(s), disabled: busy });
+    b.onclick = () => act(() => api.decide(a.id, s), decidedText);
+    return b;
+  }));
+  $("notes").replaceChildren(...a.notes.map((n) => el("li", {},
+    el("div", { className: "meta" }, time(n.at), el("span", { className: "by", textContent: n.by })),
+    el("div", { className: "what note-text", textContent: n.text }))));
+  $("no-notes").hidden = a.notes.length > 0;
+}
+
+/** Runs a Steward's change, then reloads what it touched. `done(app)` gives the words for it. */
+async function act(change, done) {
+  if (busy || !open) return;
+  busy = true;
+  drawDetail();
+  try {
+    const got = await change();
+    open = await api.application(open.id);
+    say(done ? done(got) : "");
+    await loadAll();
+  } catch (e) {
+    say(e.message, true);
+  } finally {
+    busy = false;
+    if (open) drawDetail();
+  }
+}
+
+/** Shows the list, or the Application the hash names. */
+async function route() {
+  const id = idFromHash(location.hash);
+  if (!id) {
+    open = null;
+    $("detail").hidden = true;
+    $("list-view").hidden = false;
+    return;
+  }
+  try {
+    open = await api.application(id);
+  } catch (e) {
+    say(e.message, true);
+    history.replaceState(null, "", location.pathname + location.search);
+    return route();
+  }
+  $("note-text").value = "";
+  $("note-problem").hidden = true;
+  drawDetail();
+  $("list-view").hidden = true;
+  $("detail").hidden = false;
+  $("detail").focus();
+}
+
+async function loadAll() {
+  all = await api.applications();
+  drawList();
+  await loadRecord();
+}
+
+$("filter-status").onchange = drawList;
+$("filter-country").onchange = drawList;
+$("back").onclick = (e) => {
+  e.preventDefault();
+  say("");
+  history.pushState(null, "", location.pathname + location.search);
+  route();
+};
+addEventListener("hashchange", () => { say(""); route(); });
+
+$("note").onsubmit = (e) => {
+  e.preventDefault();
+  const text = $("note-text").value;
+  const problem = noteProblem(text);
+  setNote("note-problem", problem ?? "");
+  if (problem) return $("note-text").focus();
+  act(async () => {
+    await api.note(open.id, text.trim());
+    $("note-text").value = "";
+  }, () => "Note added.");
+};
+
+async function start() {
+  try {
+    await loadAll();
+  } catch (e) {
+    return say(e.message, true);
+  }
+  $("steward").hidden = false;
+  await route();
 }
 
 start();

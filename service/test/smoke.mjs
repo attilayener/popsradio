@@ -687,6 +687,27 @@ const stewardRecord = await fetch(`${BASE}/admin/beta/record?${tokenQuery}&limit
 check(stewardRecord.list?.some((e) => e.action === "applied" && e.application === betaListed?.id && e.by === "applicant"), "and the Steward record has its applied entry");
 check((await fetch(`${BASE}/portal/api/beta/applications`)).status === 404, "the Portal's Beta area without an Access token is 404, as if it weren't there");
 
+// Reviewing it (#332), through /admin/beta as the Steward `local`, and withdrawing by the link.
+const stewardCall = (path, method = "GET", body) =>
+  fetch(`${BASE}/admin/beta${path}${path.includes("?") ? "&" : "?"}${tokenQuery}`, { method, ...(body && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }) });
+const appPath = `/applications/${betaListed?.id}`;
+const noted = await stewardCall(`${appPath}/notes`, "POST", { text: "Smoke note" });
+check(noted.status === 201, `a Steward adds a note: 201 (${noted.status})`);
+const full = await stewardCall(appPath).then((r) => r.json());
+check(full.hopes === application.hopes && full.notes?.[0]?.text === "Smoke note" && full.notes[0].by === "local", "and reads the Application in full, with the note");
+const approvedApp = await stewardCall(appPath, "PATCH", { status: "approved" }).then((r) => r.json());
+check(approvedApp.status === "approved", "approves it");
+const byStatus = await stewardCall("/applications?status=approved&country=NZ").then((r) => r.json());
+check(byStatus.list?.some((a) => a.id === betaListed?.id) && byStatus.list.every((a) => a.status === "approved" && a.country === "NZ"), "and finds it filtered by status and country");
+const withdrawBeta = (token) => fetch(`${BASE}/beta/withdraw`, { method: "POST", headers: { "Content-Type": "application/json", Origin: BETA_SITE }, body: JSON.stringify({ token }) });
+check((await withdrawBeta("not-the-token")).status === 404, "a wrong withdraw link is 404");
+const withdrawn = await withdrawBeta(appliedBody.withdraw);
+check(withdrawn.status === 200 && withdrawn.headers.get("access-control-allow-origin") === BETA_SITE, `the applicant withdraws by their link: 200 (${withdrawn.status})`);
+check((await withdrawBeta(appliedBody.withdraw)).status === 410, "the same link again is 410, and changes nothing");
+const afterRecord = await fetch(`${BASE}/admin/beta/record?${tokenQuery}&limit=50`).then((r) => r.json());
+const mine = afterRecord.list.filter((e) => e.application === betaListed?.id).map((e) => `${e.by} ${e.action}`).reverse();
+check(mine.join() === "applicant applied,local noted,local approved,applicant withdrawn", `the Steward record has one entry for each (${mine.join()})`);
+
 console.log(`\nA Member that goes silent (no pings, no close; dropped after ${STALE_MS / 1000} s)`);
 check(ghostOpened && ghostJoined?.you === 2, "Ghost joins as 2, after Watcher");
 const gone = await watcher.waitFor((m) => m.t === "member" && m.id === 2 && m.present === false, STALE_MS + 15_000 - (Date.now() - ghostAt));

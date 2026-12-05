@@ -3,44 +3,9 @@
 // Access tokens signed here, the real directory on Node's SQLite, and Turnstile's stand-in.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { world, TOKEN } from "./accounts-world.mjs";
+import { TOKEN } from "./accounts-world.mjs";
 import { testRadio } from "./pair-radio.mjs";
-
-const STEWARD = "steve@example.com";
-const SITE = "https://popsradio.chrisbarlow.nz";
-
-/** A complete Application, as the beta page sends it. */
-export const APPLICATION = {
-  name: "Pat Example",
-  email: "Pat@Example.com",
-  country: "NZ",
-  city: "Dunedin",
-  heard: "A friend at bowls",
-  group: "family",
-  size: 6,
-  ages: "8 to 91",
-  languages: "English, te reo Māori",
-  radios: ["browser", "r1"],
-  wifi: "yes",
-  hopes: "Nan can't manage her phone, and misses the grandkids.",
-  feedback: true,
-  call: false,
-  consent: true,
-  turnstile: "good",
-};
-
-const json = async (r) => ({ status: r.status, ...(r.status === 204 || !(r.headers.get("content-type") ?? "").includes("json") ? {} : await r.json()) });
-
-export function beta(vars = {}) {
-  const w = world({ STEWARDS: `${STEWARD} service:steward-script.access`, ...vars });
-  const apply = (body = APPLICATION, { ip = "203.0.113.7", headers = {} } = {}) =>
-    w.call("/beta/apply", { method: "POST", body, headers: { Origin: SITE, "CF-Connecting-IP": ip, ...headers } });
-  const steward = (path, { as = STEWARD, ...rest } = {}) => w.call(`/portal/api/beta${path}`, { as, ...rest }).then(json);
-  w.env.DIRECTORY.get(); // its tables exist before anything is asked of it
-  const rows = () => w.directorySql().exec("SELECT * FROM applications").toArray();
-  const record = () => w.directorySql().exec("SELECT * FROM steward_record ORDER BY rowid").toArray();
-  return { w, apply, steward, rows, record };
-}
+import { beta, APPLICATION, STEWARD, SITE } from "./beta-world.mjs";
 
 test("a complete Application is kept with status new, outside every Account, and a Steward lists it", async () => {
   const { w, apply, steward, rows } = beta();

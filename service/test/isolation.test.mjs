@@ -18,6 +18,7 @@ const { signIn } = await import("../src/sign-in.ts");
 
 const B = "id(bea)";
 const B_INVITE = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1";
+const APPLICATION_ID = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
 const MAX = Number.MAX_SAFE_INTEGER;
 /** Every method a route might answer. */
 const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
@@ -104,6 +105,8 @@ async function twoAccounts() {
   w.stores.get(B).exec("UPDATE radios SET code = ?, expires = ? WHERE ref = ?", shedCode, Date.now() + 600000, shedRadio);
   assert.equal((await b.peekCode(shedCode)).name, "Shed R1");
   // B's pending Invite (#338), for Bex, with a Channel of B's.
+  // An Application to the beta (#331), outside every Account.
+  await w.env.DIRECTORY.get().apply(APPLICATION_ID, "withdraw-token-hash", { ...BETA_APPLICATION, turnstile: undefined, consent: undefined }, Date.now());
   await w.env.DIRECTORY.get().makeInvite({ id: B_INVITE, hash: "b-invite-token-hash", account: B, email: "bex@example.com", role: "none", channels: [garden.ref], by: "bea@example.com" }, Date.now());
 
   return {
@@ -127,6 +130,9 @@ async function twoAccounts() {
     nobody: { who: "nobody@example.com" },
     /** B's Invites as A might aim at them, by id, and an Invite in no Account. */
     invites: [{ ref: B_INVITE, name: "B's Invite" }],
+    /** An Application to the beta (#332), outside every Account, as A might aim at it by its id, and one that doesn't exist. */
+    applications: [{ ref: APPLICATION_ID, name: "an Application" }],
+    noApplication: { ref: "fedcba9876543210fedcba9876543210" },
     noInvite: { ref: "fedcba9876543210fedcba9876543210" },
     /** What only B has, none of which an answer to A may contain. */
     secrets: ["garden", "shed", "secret in", "bea@example.com", "bo@example.com", "bex@example.com", B_INVITE, garden.ref, shed.ref, B, gardenRadio, shedRadio, shedCode, "Garden R1", "Shed R1", bosPhone.ref, "Bo's phone", w.bosPhone.key],
@@ -144,7 +150,7 @@ function state(w) {
   return {
     A: account(FIRST),
     B: account(B),
-    directory: { accounts: table("accounts"), persons: table("persons"), radio_keys: table("radio_keys"), invites: table("invites") },
+    directory: { accounts: table("accounts"), persons: table("persons"), radio_keys: table("radio_keys"), invites: table("invites"), applications: table("applications"), beta_notes: table("beta_notes"), steward_record: table("steward_record") },
     sent: w.outbox.sent.length,
     transcripts: [...w.transcripts].sort(),
     channelCalls: w.channelCalls.length,
@@ -237,9 +243,23 @@ const BETA_APPLICATION = {
   languages: "English", radios: ["browser"], wifi: "yes", hopes: "Gran hears us", feedback: true, call: true, consent: true, turnstile: "good",
 };
 
+/** No credential from A is a Steward: 404 for every one, as for a path in no route. */
+const stewardOnly = { owner: 404, admin: 404, person: 404, "service token": 404, "radio key": 404, "test token": 404 };
+
 // The Steward routes (#331): they name no Account. An Account's Owner is no Steward, so is 404 as for a path in no route.
+// An Application (#332) is aimed at by its id: one that exists, or one that doesn't. On the
+// Portal no credential from A is a Steward, so both are 404. TEMPORARY(hack day): on the
+// local-only twin the test token is the Steward `local`, who reaches Applications (which are
+// in no Account) by design; there it is aimed at one that doesn't exist, and B must stay as it is.
+const applicationCases = (base, requests) =>
+  base === "/admin/beta"
+    ? { implicit: () => requests({ ref: "fedcba9876543210fedcba9876543210" }) }
+    : { on: "applications", aimed: requests, refused: stewardOnly };
 const stewardRoutes = (base) => ({
-  [`GET ${base}/applications`]: { implicit: () => [{ path: `${base}/applications` }] },
+  [`GET ${base}/applications`]: { implicit: () => [{ path: `${base}/applications` }, { path: `${base}/applications?status=new&country=NZ` }] },
+  [`GET ${base}/applications/:application`]: applicationCases(base, (t) => [{ path: `${base}/applications/${t.ref}` }]),
+  [`PATCH ${base}/applications/:application`]: applicationCases(base, (t) => ["approved", "declined"].map((status) => ({ path: `${base}/applications/${t.ref}`, method: "PATCH", body: { status } }))),
+  [`POST ${base}/applications/:application/notes`]: applicationCases(base, (t) => [{ path: `${base}/applications/${t.ref}/notes`, method: "POST", body: { text: "mine" } }]),
   [`GET ${base}/record`]: { implicit: () => [{ path: `${base}/record` }] },
 });
 
@@ -318,6 +338,9 @@ export const CASES = {
   "OPTIONS /beta/turnstile": { implicit: () => [{ path: "/beta/turnstile", method: "OPTIONS" }] },
   "POST /beta/apply": { implicit: () => [{ path: "/beta/apply", method: "POST", body: BETA_APPLICATION }] },
   "OPTIONS /beta/apply": { implicit: () => [{ path: "/beta/apply", method: "OPTIONS" }] },
+  // Withdrawing (#332) by a link's token: a wrong one, which changes nothing.
+  "POST /beta/withdraw": { implicit: () => [{ path: "/beta/withdraw", method: "POST", body: { token: "not-a-withdraw-token" } }] },
+  "OPTIONS /beta/withdraw": { implicit: () => [{ path: "/beta/withdraw", method: "OPTIONS" }] },
   ...stewardRoutes("/portal/api/beta"),
   ...stewardRoutes("/admin/beta"),
 };
@@ -365,7 +388,7 @@ for (const [route, c] of Object.entries(CASES)) {
       const { w } = ctx;
       if (c.aimed) {
         const before = state(w);
-        const [targets, nowhere] = { people: [ctx.people, ctx.nobody], invites: [ctx.invites, ctx.noInvite], radios: [ctx.radios, ctx.nowhereRadio] }[c.on] ?? [ctx.targets, ctx.nowhere];
+        const [targets, nowhere] = { people: [ctx.people, ctx.nobody], invites: [ctx.invites, ctx.noInvite], radios: [ctx.radios, ctx.nowhereRadio], applications: [ctx.applications, ctx.noApplication] }[c.on] ?? [ctx.targets, ctx.nowhere];
         for (const target of targets) {
           target.name ??= target.who;
           for (const [i, req] of c.aimed(target, ctx).entries()) {
@@ -408,7 +431,7 @@ for (const route of ROUTES) {
     for (const method of METHODS.filter((m) => !route.methods.includes(m))) {
       const ctx = await twoAccounts();
       const { credential, ref, name, radio } = owned(route.path, ctx);
-      const path = route.path.replace(":reference", ref).replace(":ref", ref).replace(":radio", radio).replace(":channel", name).replace(":who", encodeURIComponent(credential.as ?? "x")).replace(":invite", B_INVITE).replace(":code", "BCDFGH");
+      const path = route.path.replace(":reference", ref).replace(":ref", ref).replace(":radio", radio).replace(":channel", name).replace(":who", encodeURIComponent(credential.as ?? "x")).replace(":invite", B_INVITE).replace(":code", "BCDFGH").replace(":application", APPLICATION_ID);
       const before = state(ctx.w);
       const r = await ctx.w.call(`${path}?channel=${name}&who=1&spurt=1&before=${MAX}&name=Pop`, {
         method,
@@ -431,7 +454,7 @@ const isSteward = (path) => /^\/(portal\/api|admin)\/beta\//.test(path);
 test("A's Persons naming B in the Pops-Account header get 404 No such Account on every Portal route, and nothing changes", async () => {
   const ctx = await twoAccounts();
   const before = state(ctx.w);
-  const sample = { ":ref": ctx.targets[0].ref, ":radio": ctx.radios[0].ref, ":who": encodeURIComponent("bea@example.com"), ":invite": B_INVITE, ":code": ctx.radios[0].code };
+  const sample = { ":ref": ctx.targets[0].ref, ":radio": ctx.radios[0].ref, ":who": encodeURIComponent("bea@example.com"), ":invite": B_INVITE, ":code": ctx.radios[0].code, ":application": APPLICATION_ID };
   for (const route of ROUTES.filter((r) => r.path.startsWith("/portal/api/"))) {
     const path = route.path.replace(/:\w+/g, (p) => sample[p]);
     for (const method of route.methods) {
@@ -466,7 +489,7 @@ test("the Worker's table and admin.ts's role table list the same Portal routes",
 test("the Worker's table and beta.ts's Steward table list the same Steward routes, at /portal/api/beta and /admin/beta", async () => {
   const { STEWARD_ROUTES, stewardApi } = await import("../src/beta.ts");
   for (const base of ["/portal/api/beta", "/admin/beta"]) {
-    const worker = ROUTES.filter((r) => r.path.startsWith(`${base}/`)).flatMap((r) => r.methods.map((m) => ({ method: m, path: r.path.slice(base.length) })));
+    const worker = ROUTES.filter((r) => r.path.startsWith(`${base}/`)).flatMap((r) => r.methods.map((m) => ({ method: m, path: r.path.slice(base.length).replace(":application", APPLICATION_ID) })));
     for (const w of worker) assert.ok(STEWARD_ROUTES.some((s) => s.method === w.method && s.path.test(w.path)), `${w.method} ${base}${w.path} has no Steward route`);
     for (const s of STEWARD_ROUTES) assert.ok(worker.some((w) => w.method === s.method && s.path.test(w.path)), `${s.method} ${s.path} has no row under ${base}`);
   }

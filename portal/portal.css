@@ -168,3 +168,21 @@ dialog .row { justify-content: flex-end; }
 .portal-nav a { color: var(--ink); }
 .applications p { margin: 0; overflow-wrap: anywhere; }
 .applications .email { font: 500 0.9rem "IBM Plex Mono", monospace; }
+
+/* Reviewing Applications (#332): the filters, and one in full with its notes. */
+.filters { margin: 12px 0 0; }
+.filters label { font-weight: 700; }
+.filters select { font: 700 0.95rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel); border: 1.5px solid var(--line); border-radius: 12px; padding: 6px 12px; min-height: 44px; }
+.applications .role[data-status="new"], .detail .role[data-status="new"] { border-color: var(--accent); color: var(--accent); }
+.applications .role[data-status="approved"], .detail .role[data-status="approved"] { border-color: var(--good); color: var(--good); }
+.detail:focus { outline: none; }
+.detail .head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
+.detail .head h2 { margin: 0; }
+.detail h3 { font-size: 1.1rem; margin: 28px 0 4px; }
+.answers { display: grid; grid-template-columns: 13rem 1fr; gap: 8px 18px; margin: 16px 0 20px; padding: 16px 18px; background: var(--panel); border: 1.5px solid var(--line); border-radius: var(--radius); }
+.answers dt { font-weight: 700; }
+.answers dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+@media (max-width: 560px) { .answers { grid-template-columns: 1fr; gap: 2px; } .answers dd { margin-bottom: 10px; } }
+#note-text { width: 100%; font: 1rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel); border: 1.5px solid var(--line); border-radius: 12px; padding: 10px 14px; }
+#note .row { margin-top: 10px; }
+.note-text { white-space: pre-wrap; }

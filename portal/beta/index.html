@@ -10,12 +10,12 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Fraunces:ital,opsz,wght@0,9..144,600;0,9..144,800;1,9..144,600&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
-<!-- The Portal's Beta area (#331), for Stewards, behind Cloudflare Access on /portal like
+<!-- The Portal's Beta area (#331, #332), for Stewards, behind Cloudflare Access on /portal like
      the rest. It uses /portal/api/beta, which answers 404 to anyone but a Steward.
      ?v=: bump when the CSS or the scripts change (GitHub Pages caches 10 min). -->
 <link rel="stylesheet" href="/site.css">
-<link rel="stylesheet" href="/portal/portal.css?v=331-apply">
-<script type="module" src="/portal/beta-page.js?v=331-apply"></script>
+<link rel="stylesheet" href="/portal/portal.css?v=332-review">
+<script type="module" src="/portal/beta-page.js?v=332-review"></script>
 </head>
 <body>
 <header class="top">
@@ -27,12 +27,38 @@
 
 <main class="wrap portal">
   <h1>Beta</h1>
-  <p class="muted">Applications to the beta, newest first. Only Stewards see this.</p>
+  <p class="muted">Applications to the beta, newest first. Open one to read it in full, add notes, and approve or decline it. Only Stewards see this.</p>
 
   <p id="status" class="status" role="status" aria-live="polite" hidden></p>
 
   <div id="steward" hidden>
+  <!-- An Application in full (#332): opened by its id in the hash, #<id>. -->
+  <section id="detail" class="detail" hidden aria-labelledby="detail-title" tabindex="-1">
+    <p><a href="#" id="back">Back to the list</a></p>
+    <div class="head"><h2 id="detail-title"></h2> <span id="detail-status" class="role"></span></div>
+    <p id="detail-when" class="small muted"></p>
+    <dl id="answers" class="answers"></dl>
+    <div id="decide" class="row"></div>
+    <h3>Notes</h3>
+    <p class="small muted">Private to Stewards. The applicant never sees them.</p>
+    <ol id="notes" class="changes" aria-label="Notes"></ol>
+    <p id="no-notes" class="muted" hidden>No notes yet.</p>
+    <form id="note" class="add" novalidate>
+      <label for="note-text">Add a note</label>
+      <textarea id="note-text" rows="3" maxlength="2000" aria-describedby="note-problem"></textarea>
+      <p id="note-problem" class="problem" hidden></p>
+      <div class="row"><button class="btn primary" type="submit">Add note</button></div>
+    </form>
+  </section>
+
+  <div id="list-view">
     <h2>Applications</h2>
+    <div class="filters row">
+      <label for="filter-status">Status</label>
+      <select id="filter-status"></select>
+      <label for="filter-country">Country</label>
+      <select id="filter-country"></select>
+    </div>
     <ol id="applications" class="channels applications" aria-label="Applications"></ol>
     <p id="none" class="muted" hidden></p>
 
@@ -40,6 +66,7 @@
     <p class="small muted">What Stewards did, and Applications made, newest first. It names Applications by id, so it keeps nothing of an applicant's once theirs is erased.</p>
     <ol id="record" class="changes" aria-label="Steward record"></ol>
     <p id="record-note" class="muted" hidden></p>
+  </div>
   </div>
 </main>
 </body>

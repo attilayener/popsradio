@@ -1,6 +1,6 @@
 // The beta page (#331): draws the form, checks it, and sends it with Turnstile's token to
 // the service (service/src/beta.ts). The logic is in form.js, where the tests can reach it.
-import { serviceBase, countryOptions, guessCountry, GROUPS, RADIOS, WIFI, toApplication, problems, refusalText, withdrawLink } from "./form.js?v=331-apply";
+import { serviceBase, countryOptions, guessCountry, GROUPS, RADIOS, WIFI, toApplication, problems, refusalText, withdrawLink, withdrawFromUrl, withoutWithdraw, withdrawnText } from "./form.js?v=332-review";
 
 const $ = (id) => document.getElementById(id);
 const base = serviceBase(location.search);
@@ -94,7 +94,37 @@ async function startTurnstile() {
     say("Couldn't load the check that you're a person. Reload the page to try again.", true);
   }
 }
-startTurnstile();
+/** The withdraw link's page (#332): asks first, then withdraws. The token comes off the address at once. */
+function offerWithdraw(token) {
+  history.replaceState(null, "", withoutWithdraw(location.href));
+  $("intro").hidden = true;
+  $("withdraw").hidden = false;
+  $("withdraw").focus();
+  $("withdraw-yes").onclick = async () => {
+    $("withdraw-yes").disabled = true;
+    let status = 0;
+    try {
+      status = (await fetch(`${base}/beta/withdraw`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) })).status;
+    } catch { /* status 0: couldn't reach it */ }
+    const said = withdrawnText(status);
+    $("withdraw-said").textContent = said.text;
+    $("withdraw-said").classList.toggle("error", !said.done);
+    $("withdraw-said").hidden = false;
+    if (said.done) {
+      $("withdraw-title").textContent = "Withdrawn.";
+      $("withdraw-yes").hidden = true;
+      $("withdraw-lead").hidden = true;
+      $("withdraw-no").textContent = "Back to Pop's Radio";
+    } else {
+      $("withdraw-yes").disabled = false;
+    }
+  };
+}
+
+// A withdraw link (#332) opens the page to withdraw, in place of the form.
+const withdrawing = withdrawFromUrl(location.search);
+if (withdrawing) offerWithdraw(withdrawing);
+else startTurnstile();
 
 let sending = false;
 $("apply").addEventListener("submit", async (e) => {

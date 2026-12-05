@@ -33,8 +33,8 @@
      Turnstile and keeps the Application. ?base=http://127.0.0.1:8787 sends it to a local
      `wrangler dev` instead. ?v=: bump when beta.css or the scripts change. -->
 <link rel="stylesheet" href="site.css">
-<link rel="stylesheet" href="beta/beta.css?v=331-apply">
-<script type="module" src="beta/page.js?v=331-apply"></script>
+<link rel="stylesheet" href="beta/beta.css?v=332-review">
+<script type="module" src="beta/page.js?v=332-review"></script>
 </head>
 <body>
 
@@ -208,6 +208,18 @@
     <button id="copy" class="btn" type="button">Copy link</button>
   </div>
   <p><a href="./">Back to Pop's Radio</a></p>
+</section>
+
+<!-- Withdrawing (#332): the withdraw link opens this, in place of the form. -->
+<section id="withdraw" class="done" hidden aria-labelledby="withdraw-title" tabindex="-1">
+  <span class="tag">Beta</span>
+  <h1 id="withdraw-title">Withdraw your application?</h1>
+  <p id="withdraw-lead">We'll stop considering it, and erase it 90 days from now. If you change your mind again, you can apply again.</p>
+  <p id="withdraw-said" class="status" role="status" aria-live="polite" hidden></p>
+  <div class="row">
+    <button id="withdraw-yes" class="btn primary" type="button">Withdraw my application</button>
+    <a id="withdraw-no" class="btn" href="./">Keep it</a>
+  </div>
 </section>
 
 </main>

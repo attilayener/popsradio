@@ -22,7 +22,7 @@ export interface Route {
   /**
    * The path, with `:ref` for a Channel's or a Radio's reference, `:radio` for a Radio's after a Channel's, `:reference` for one as a
    * Radio sends it (any segment: the route answers 400 for one that breaks RFC 0004's rule),
-   * `:channel` for a Channel's name, `:who` for a Person's URL-encoded email, and `:code` for a Pairing code as typed.
+   * `:channel` for a Channel's name, `:application` for a beta Application's id, `:who` for a Person's URL-encoded email, and `:code` for a Pairing code as typed.
    */
   path: string;
   methods: string[];
@@ -82,14 +82,17 @@ export const ROUTES: Route[] = [
   // The beta (#331): applying from the site, and the Steward area, which names no Account.
   { path: "/beta/turnstile", methods: ["GET", "OPTIONS"], handle: betaPublic },
   { path: "/beta/apply", methods: ["POST", "OPTIONS"], handle: betaPublic },
-  { path: "/portal/api/beta/applications", methods: ["GET"], handle: stewardApi },
-  { path: "/portal/api/beta/record", methods: ["GET"], handle: stewardApi },
-  { path: "/admin/beta/applications", methods: ["GET"], handle: stewardApi },
-  { path: "/admin/beta/record", methods: ["GET"], handle: stewardApi },
+  { path: "/beta/withdraw", methods: ["POST", "OPTIONS"], handle: betaPublic },
+  ...["/portal/api/beta", "/admin/beta"].flatMap((base) => [
+    { path: `${base}/applications`, methods: ["GET"], handle: stewardApi },
+    { path: `${base}/applications/:application`, methods: ["GET", "PATCH"], handle: stewardApi },
+    { path: `${base}/applications/:application/notes`, methods: ["POST"], handle: stewardApi },
+    { path: `${base}/record`, methods: ["GET"], handle: stewardApi },
+  ]),
 ];
 
 /** What each `:part` of a route's path matches. */
-const PART: Record<string, string> = { ":ref": "[0-9a-f]{32}", ":radio": "[0-9a-f]{32}", ":invite": "[0-9a-f]{32}", ":reference": "[^/]+", ":channel": "[^/]+", ":who": "[^/]+", ":code": "[^/]{1,32}" };
+const PART: Record<string, string> = { ":ref": "[0-9a-f]{32}", ":radio": "[0-9a-f]{32}", ":invite": "[0-9a-f]{32}", ":application": "[0-9a-f]{32}", ":reference": "[^/]+", ":channel": "[^/]+", ":who": "[^/]+", ":code": "[^/]{1,32}" };
 /** Each route, with the pattern its path matches. */
 const MATCHES = ROUTES.map((r) => ({ route: r, re: new RegExp(`^${r.path.split("/").map((p) => PART[p] ?? p).join("/")}$`) }));
 
