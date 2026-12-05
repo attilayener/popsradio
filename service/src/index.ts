@@ -11,6 +11,7 @@ import { identify } from "./identity";
 import { accountOf, registerOf } from "./which-account";
 import { transcribe, transcripts } from "./transcribe";
 import { radioPair } from "./radio";
+import { betaPublic, stewardApi } from "./beta";
 
 export { Channel } from "./channel";
 export { Account } from "./account";
@@ -37,7 +38,8 @@ export interface Route {
  *
  * The Portal's rows (/portal/api/…) say only which paths reach portalApi. Who may use
  * each is its role rule, in admin.ts's own ROUTES (#337); the isolation suite checks
- * that the two tables list the same Portal routes.
+ * that the two tables list the same Portal routes. The Steward's rows (/portal/api/beta/…
+ * and /admin/beta/…) reach stewardApi instead, whose own table is beta.ts's STEWARD_ROUTES.
  */
 export const ROUTES: Route[] = [
   { path: "/", methods: ["GET", "HEAD"], handle: home },
@@ -77,6 +79,13 @@ export const ROUTES: Route[] = [
   { path: "/portal/api/invites", methods: ["GET", "POST"], handle: portalApi },
   { path: "/portal/api/invites/accept", methods: ["POST"], handle: portalApi },
   { path: "/portal/api/invites/:invite", methods: ["DELETE"], handle: portalApi },
+  // The beta (#331): applying from the site, and the Steward area, which names no Account.
+  { path: "/beta/turnstile", methods: ["GET", "OPTIONS"], handle: betaPublic },
+  { path: "/beta/apply", methods: ["POST", "OPTIONS"], handle: betaPublic },
+  { path: "/portal/api/beta/applications", methods: ["GET"], handle: stewardApi },
+  { path: "/portal/api/beta/record", methods: ["GET"], handle: stewardApi },
+  { path: "/admin/beta/applications", methods: ["GET"], handle: stewardApi },
+  { path: "/admin/beta/record", methods: ["GET"], handle: stewardApi },
 ];
 
 /** What each `:part` of a route's path matches. */

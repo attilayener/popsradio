@@ -69,7 +69,10 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
   const outbox = { sent: [], up: true, send: async (email) => (outbox.up ? (outbox.sent.push(email), true) : false) };
   /** The stand-in clock for Invites (#338): `clock.ahead` ms past the real time. Access tokens keep the real time. */
   const clock = { ahead: 0 };
+  /** Turnstile's stand-in (#331): passes the token "good" while `up`; null (couldn't ask) when not. Every check, in order. */
+  const turnstile = { up: true, seen: [], verify: async (token, ip) => (turnstile.seen.push([token, ip]), turnstile.up ? token === "good" : null) };
   const env = {
+    TURNSTILE: turnstile,
     OUTBOX: outbox,
     CLOCK: () => Date.now() + clock.ahead,
     ACCESS_AUD: AUD,
@@ -136,6 +139,7 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
     channelCalls,
     outbox,
     clock,
+    turnstile,
     /** The register of Account `id`, as its object sees itself. */
     register: (id) => env.ACCOUNT.get(id),
     /** The directory's own storage, for setting up Accounts this ticket can't make yet. */

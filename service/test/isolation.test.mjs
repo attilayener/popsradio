@@ -231,6 +231,18 @@ const radioRoutes = (base, refused) => ({
   ),
 });
 
+/** An Application to the beta (#331), as the beta page sends it. */
+const BETA_APPLICATION = {
+  name: "Ann", email: "ann@example.com", country: "NZ", city: "Nelson", heard: "A friend", group: "family", size: 4, ages: "9 to 88",
+  languages: "English", radios: ["browser"], wifi: "yes", hopes: "Gran hears us", feedback: true, call: true, consent: true, turnstile: "good",
+};
+
+// The Steward routes (#331): they name no Account. An Account's Owner is no Steward, so is 404 as for a path in no route.
+const stewardRoutes = (base) => ({
+  [`GET ${base}/applications`]: { implicit: () => [{ path: `${base}/applications` }] },
+  [`GET ${base}/record`]: { implicit: () => [{ path: `${base}/record` }] },
+});
+
 export const CASES = {
   "GET /": { implicit: () => [{ path: "/" }] },
   "HEAD /": { implicit: () => [{ path: "/", method: "HEAD" }] },
@@ -300,6 +312,14 @@ export const CASES = {
     aimed: (t) => [{ path: "/portal/api/invites/accept", method: "POST", body: { token: t.ref } }],
     refused: { ...portalOnly(404), person: 404 },
   },
+  // The beta (#331) names no Account. Applying is open to anyone, and keeps the Application
+  // outside every Account; the Steward routes are 404 to everyone here, as none is a Steward.
+  "GET /beta/turnstile": { implicit: () => [{ path: "/beta/turnstile" }] },
+  "OPTIONS /beta/turnstile": { implicit: () => [{ path: "/beta/turnstile", method: "OPTIONS" }] },
+  "POST /beta/apply": { implicit: () => [{ path: "/beta/apply", method: "POST", body: BETA_APPLICATION }] },
+  "OPTIONS /beta/apply": { implicit: () => [{ path: "/beta/apply", method: "OPTIONS" }] },
+  ...stewardRoutes("/portal/api/beta"),
+  ...stewardRoutes("/admin/beta"),
 };
 
 /** `${method} ${path}` for every method of every route in `routes` that `cases` has no case for. */
@@ -405,6 +425,8 @@ for (const route of ROUTES) {
 
 /** The Portal routes that name no Account, so have no role rule: any Person signed in may use them. */
 const NO_ACCOUNT = ["/portal/api/accounts", "/portal/api/invites/accept"];
+/** The Steward's routes (#331): no Account, and no role rule; only a Steward reaches them. */
+const isSteward = (path) => /^\/(portal\/api|admin)\/beta\//.test(path);
 
 test("A's Persons naming B in the Pops-Account header get 404 No such Account on every Portal route, and nothing changes", async () => {
   const ctx = await twoAccounts();
@@ -418,7 +440,9 @@ test("A's Persons naming B in the Pops-Account header get 404 No such Account on
         const req = { method, headers: { "Pops-Account": B }, ...(method !== "GET" && { body }) };
         const r = await ctx.w.call(path, { ...req, as: CREDENTIALS[kind].as });
         const text = await r.text();
-        if (NO_ACCOUNT.includes(route.path)) {
+        if (isSteward(route.path)) {
+          assert.equal(`${r.status} ${text}`, "404 Not found\n", `${method} ${route.path} as ${kind}: no Steward`);
+        } else if (NO_ACCOUNT.includes(route.path)) {
           // Names no Account: the header is no use here, and the answer holds nothing of B's.
           for (const s of ctx.secrets) assert.ok(!text.includes(s), `${method} ${route.path} as ${kind} answered with B's ${s}`);
         } else {
@@ -433,10 +457,20 @@ test("A's Persons naming B in the Pops-Account header get 404 No such Account on
 test("the Worker's table and admin.ts's role table list the same Portal routes", async () => {
   const { ROUTES: RULES } = await import("../src/admin.ts");
   const sample = { ":ref": "0123456789abcdef0123456789abcdef", ":radio": "fedcba9876543210fedcba9876543210", ":invite": "0123456789abcdef0123456789abcdef", ":who": "pat%40example.com", ":code": "BCDFGH" };
-  const worker = ROUTES.filter((r) => r.path.startsWith("/portal/api/") && !NO_ACCOUNT.includes(r.path)) // these name no Account, so have no role rule
+  const worker = ROUTES.filter((r) => r.path.startsWith("/portal/api/") && !NO_ACCOUNT.includes(r.path) && !isSteward(r.path)) // these name no Account, so have no role rule
     .flatMap((r) => r.methods.map((m) => ({ method: m, path: r.path.replace("/portal/api", "").replace(/:\w+/g, (p) => sample[p]) })));
   for (const rule of RULES) assert.ok(worker.some((w) => w.method === rule.method && rule.path.test(w.path)), `${rule.method} ${rule.path} has a role rule but no row in the Worker's ROUTES`);
   for (const w of worker) assert.ok(RULES.some((rule) => rule.method === w.method && rule.path.test(w.path)), `${w.method} ${w.path} is in the Worker's ROUTES but has no role rule`);
+});
+
+test("the Worker's table and beta.ts's Steward table list the same Steward routes, at /portal/api/beta and /admin/beta", async () => {
+  const { STEWARD_ROUTES, stewardApi } = await import("../src/beta.ts");
+  for (const base of ["/portal/api/beta", "/admin/beta"]) {
+    const worker = ROUTES.filter((r) => r.path.startsWith(`${base}/`)).flatMap((r) => r.methods.map((m) => ({ method: m, path: r.path.slice(base.length) })));
+    for (const w of worker) assert.ok(STEWARD_ROUTES.some((s) => s.method === w.method && s.path.test(w.path)), `${w.method} ${base}${w.path} has no Steward route`);
+    for (const s of STEWARD_ROUTES) assert.ok(worker.some((w) => w.method === s.method && s.path.test(w.path)), `${s.method} ${s.path} has no row under ${base}`);
+  }
+  for (const r of ROUTES) assert.equal(r.handle === stewardApi, isSteward(r.path), `${r.path}: Steward routes, and only they, reach stewardApi`);
 });
 
 test("a path in no route is 404 before anyone is asked who they are, and changes nothing", async () => {

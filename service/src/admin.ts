@@ -7,9 +7,10 @@
 // seam (src/identity.ts): a Person or a Steward gets in. The paths below are relative to
 // that, or to /admin for the local-only way in.
 //
-//   GET    /accounts                {"who", "list": [{"account", "name", "role"}, …]} the Accounts the
-//                                   Person is in, oldest first, with their role in each. Not in an Account:
-//                                   any Person, and a Person in none gets an empty list
+//   GET    /accounts                {"who", "steward", "list": [{"account", "name", "role"}, …]} the Accounts
+//                                   the Person is in, oldest first, with their role in each, and whether
+//                                   they're a Steward (#331). Not in an Account: any Person, and a Person
+//                                   in none gets an empty list
 //
 // Every other route acts in one Account (#334, #337): the one the request names in its
 // Pops-Account header (the Account's id, from /accounts), or, with none named, the one
@@ -276,7 +277,7 @@ export async function portalApi(request: Request, env: Env, url: URL, routes: re
   const who = await identify(request, env);
   if (who.kind !== "person" && who.kind !== "steward") return json({ error: "Sign in through the Portal" }, 401);
   const path = url.pathname.replace(/^\/portal\/api/, "");
-  if (path === "/accounts") return request.method === "GET" ? accounts(env, who.who) : json({ error: "Only GET" }, 405);
+  if (path === "/accounts") return request.method === "GET" ? accounts(env, who.who, who.kind === "steward") : json({ error: "Only GET" }, 405);
   if (path === "/invites/accept") return request.method === "POST" ? accept(request, env, who.who) : json({ error: "Only POST" }, 405);
 
   const seat = await seatOf(who.who, request, env);
@@ -297,8 +298,11 @@ function serve(routes: readonly Route[], c: Ctx, path: string): Promise<Response
   return c.request.method === "GET" ? run() : changed(c.env, c.account, run);
 }
 
-/** The Accounts `who` is in, oldest first, with their role in each as its register has it. */
-async function accounts(env: Env, who: string): Promise<Response> {
+/**
+ * The Accounts `who` is in, oldest first, with their role in each as its register has it,
+ * and whether they're a Steward, so the Portal shows them the Beta area (#331).
+ */
+async function accounts(env: Env, who: string, steward: boolean): Promise<Response> {
   const list = await Promise.all(
     (await directory(env).accountsOf(who)).map(async ({ account }) => {
       const reg = registerOf(env, account);
@@ -306,7 +310,7 @@ async function accounts(env: Env, who: string): Promise<Response> {
       return role === null ? null : { account, name: await reg.name(), role };
     }),
   );
-  return json({ who: who.toLowerCase(), list: list.filter((a) => a !== null) });
+  return json({ who: who.toLowerCase(), steward, list: list.filter((a) => a !== null) });
 }
 
 const RADIO_REFUSED: Record<Refused | "bad edit", [number, string]> = {
@@ -597,16 +601,16 @@ const shown = ({ id, email, role, channels, by, made, expires }: Invite) => ({ i
 const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
 
 /** An Invite's id, which the Portal revokes it by: 128 random bits as 32 hex digits, like a Channel's ref. */
-const newId = () => hex(crypto.getRandomValues(new Uint8Array(16)));
+export const newId = () => hex(crypto.getRandomValues(new Uint8Array(16)));
 
 /** 32 random bytes as base64url: an Invite link's token. */
-function newToken(): string {
+export function newToken(): string {
   const b = crypto.getRandomValues(new Uint8Array(32));
   return btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 /** The SHA-256 of an Invite's token, as hex: what the directory keeps. */
-async function hashOf(token: string): Promise<string> {
+export async function hashOf(token: string): Promise<string> {
   return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))));
 }
 

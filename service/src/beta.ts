@@ -1,0 +1,262 @@
+// The beta programme (spec #327, "Beta Applications" and "Steward area"): anyone applies
+// from the site's beta page, and Stewards review the Applications in the Portal's Beta
+// area. Applications live in the directory, outside every Account (ADR 0002); every
+// Steward action, and every Application made, writes an entry in the Steward record,
+// which is separate from every Account's record of changes. Pop's Radio's own, not
+// Overline. Every answer is JSON, but a refused Steward route's.
+//
+// The public side, at pops-api.chrisbarlow.nz, with CORS for the site (as /transcribe has):
+//
+//   GET  /beta/turnstile   {"siteKey"}: the key the page shows the Turnstile widget with
+//   POST /beta/apply       an Application (below) → 201 {"withdraw": token}: kept, status new.
+//                          The token is the applicant's withdraw link's; the service keeps
+//                          only its SHA-256. 400 {"error", "field"} for a missing or bad
+//                          answer, or no consent; 429 with Retry-After past the rate limit
+//                          (BETA_TRIES tries an hour from one IP address, refused ones
+//                          included); 403 if Turnstile says no; 503 if Turnstile couldn't be
+//                          asked. A refused one keeps nothing and records nothing
+//
+// An Application is {"name", "email", "country" (ISO 3166 alpha-2, such as "NZ"), "city",
+// "heard" (how they heard of Pop's Radio), "group" (family, team, friends or other),
+// "size" (how many people, 2 to 500), "ages" (roughly), "languages", "radios" (some of
+// browser, iphone, android, r1, puck), "wifi" (yes, no or unsure: at the older person's
+// home), "hopes" (what they hope it solves), "feedback" and "call" (true or false: will
+// they give feedback, join a short call), "consent" (true), "turnstile" (the widget's token)}.
+//
+// The Steward side, in the Portal at /portal/api/beta, behind Cloudflare Access like the
+// rest, for Stewards only: anyone else, signed in or not, a Radio or nobody, gets the 404
+// a path in no route gets, as if there were no Beta area.
+//
+//   GET  /beta/applications           {"list": [Summary, …]}, newest first
+//   GET  /beta/record?limit=N         {"list": [{"at", "by", "action", "application"}, …]}: the
+//                                     Steward record, newest first; N 1 to 500, default 50
+//
+// A Summary is {"id", "made", "status", "changed", "name", "email", "country", "city",
+// "group", "size"}: `changed` is when its status last changed. Statuses: new, approved,
+// declined, invited, joined, withdrawn.
+//
+// TEMPORARY(hack day): /admin/beta/…, the same Steward routes without Access, for local
+// checks only, as /admin/channels: behind ADMIN_PLACEHOLDER and the test token, acting as
+// the Steward `local`.
+
+import { identify, hasTestToken } from "./identity.ts";
+import { allowedOrigin } from "./transcribe.ts";
+import { directory } from "./which-account.ts";
+import { now } from "./clock.ts";
+import { hashOf, newId, newToken } from "./admin.ts";
+import { humanCheckOf, siteKey } from "./turnstile.ts";
+
+export const STATUSES = ["new", "approved", "declined", "invited", "joined", "withdrawn"] as const;
+export type Status = (typeof STATUSES)[number];
+
+export const GROUPS = ["family", "team", "friends", "other"] as const;
+export const RADIOS = ["browser", "iphone", "android", "r1", "puck"] as const;
+export const WIFI = ["yes", "no", "unsure"] as const;
+
+/** What an applicant says. */
+export interface Answers {
+  name: string;
+  email: string;
+  country: string;
+  city: string;
+  heard: string;
+  group: (typeof GROUPS)[number];
+  size: number;
+  ages: string;
+  languages: string;
+  radios: (typeof RADIOS)[number][];
+  wifi: (typeof WIFI)[number];
+  hopes: string;
+  feedback: boolean;
+  call: boolean;
+}
+
+/** An Application in full, as a Steward reads it. */
+export interface Application extends Answers {
+  id: string;
+  made: string; // ISO time
+  status: Status;
+  changed: string; // ISO time its status last changed
+}
+
+/** An Application as the Beta list shows it. */
+export type Summary = Pick<Application, "id" | "made" | "status" | "changed" | "name" | "email" | "country" | "city" | "group" | "size">;
+
+/** An entry in the Steward record: by a Steward's email, `applicant`, or `service`. */
+export interface RecordEntry {
+  at: string;
+  by: string;
+  action: "applied";
+  application: string;
+}
+
+/** How many tries to apply one IP address gets in an hour. */
+export const BETA_TRIES = 5;
+
+const EMAIL_RE = /^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/;
+
+/** The longest each free-text answer may be. */
+const TEXT: Record<"name" | "city" | "heard" | "ages" | "languages" | "hopes", number> = {
+  name: 100,
+  city: 100,
+  heard: 200,
+  ages: 100,
+  languages: 200,
+  hopes: 2000,
+};
+
+type Bad = { error: string; field: string };
+
+/** The answers in a body, checked; or why not, naming the field. */
+export function answers(b: Record<string, unknown> | null): Answers | Bad {
+  const bad = (field: string, error: string): Bad => ({ field, error });
+  if (b === null) return bad("", "Send the form's answers as JSON");
+  const text: Partial<Record<keyof typeof TEXT, string>> = {};
+  for (const [field, max] of Object.entries(TEXT) as [keyof typeof TEXT, number][]) {
+    const v = typeof b[field] === "string" ? (b[field] as string).trim() : "";
+    if (v.length === 0 || v.length > max) return bad(field, `Give ${field}: up to ${max} characters`);
+    text[field] = v;
+  }
+  const email = typeof b.email === "string" ? b.email.trim() : "";
+  if (email.length > 254 || !EMAIL_RE.test(email)) return bad("email", "Give an email address, such as pat@example.com");
+  if (typeof b.country !== "string" || !/^[A-Z]{2}$/.test(b.country)) return bad("country", "Give a country: its two-letter code, such as NZ");
+  if (!GROUPS.includes(b.group as Answers["group"])) return bad("group", `Give group: one of ${GROUPS.join(", ")}`);
+  if (typeof b.size !== "number" || !Number.isInteger(b.size) || b.size < 2 || b.size > 500) return bad("size", "Give size: how many people, 2 to 500");
+  const radios = b.radios;
+  if (!Array.isArray(radios) || radios.length === 0 || !radios.every((r) => RADIOS.includes(r)) || new Set(radios).size !== radios.length) {
+    return bad("radios", `Give radios: one or more of ${RADIOS.join(", ")}, each once`);
+  }
+  if (!WIFI.includes(b.wifi as Answers["wifi"])) return bad("wifi", `Give wifi: one of ${WIFI.join(", ")}`);
+  for (const f of ["feedback", "call"]) if (typeof b[f] !== "boolean") return bad(f, `Give ${f}: true or false`);
+  if (b.consent !== true) return bad("consent", "Tick the box to agree to how your application is used");
+  return {
+    name: text.name!,
+    email: email.toLowerCase(),
+    country: b.country,
+    city: text.city!,
+    heard: text.heard!,
+    group: b.group as Answers["group"],
+    size: b.size,
+    ages: text.ages!,
+    languages: text.languages!,
+    radios: radios as Answers["radios"],
+    wifi: b.wifi as Answers["wifi"],
+    hopes: text.hopes!,
+    feedback: b.feedback as boolean,
+    call: b.call as boolean,
+  };
+}
+
+function cors(request: Request): Record<string, string> {
+  const origin = allowedOrigin(request.headers.get("Origin"));
+  return origin
+    ? {
+        "Access-Control-Allow-Origin": origin,
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type",
+        "Access-Control-Expose-Headers": "Retry-After",
+        Vary: "Origin",
+      }
+    : { Vary: "Origin" };
+}
+
+const json = (body: object | null, status = 200, headers: Record<string, string> = {}) =>
+  new Response(body === null ? null : JSON.stringify(body), { status, headers: { ...(body === null ? {} : { "Content-Type": "application/json" }), ...headers } });
+
+async function body(request: Request): Promise<Record<string, unknown> | null> {
+  try {
+    const b = await request.json();
+    return b && typeof b === "object" && !Array.isArray(b) ? (b as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** /beta/…: the public side, which the site's beta page calls. */
+export async function betaPublic(request: Request, env: Env, url: URL): Promise<Response> {
+  const h = cors(request);
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: h });
+  switch (url.pathname) {
+    case "/beta/turnstile":
+      return request.method === "GET" ? json({ siteKey: siteKey(env) }, 200, h) : json({ error: "Only GET" }, 405, h);
+    case "/beta/apply":
+      return request.method === "POST" ? apply(request, env, h) : json({ error: "Only POST" }, 405, h);
+    default:
+      return json({ error: "Not found" }, 404, h);
+  }
+}
+
+/**
+ * An Application arrives: checked, then counted against the rate limit, then Turnstile,
+ * then kept. Each refusal keeps nothing of the applicant's.
+ */
+async function apply(request: Request, env: Env, h: Record<string, string>): Promise<Response> {
+  const b = await body(request);
+  const got = answers(b);
+  if ("error" in got) return json(got, 400, h);
+  const token = b?.turnstile;
+  if (typeof token !== "string" || token.length === 0 || token.length > 2048) return json({ error: "The check that you're a person didn't finish. Try again", field: "turnstile" }, 400, h);
+  const ip = request.headers.get("CF-Connecting-IP");
+  const dir = directory(env);
+  const t = now(env);
+  if (!(await dir.tryToApply(await hashOf(`beta:${ip ?? "unknown"}`), t, BETA_TRIES))) {
+    return json({ error: "Too many applications from here. Try again in an hour" }, 429, { ...h, "Retry-After": "3600" });
+  }
+  const human = await humanCheckOf(env).verify(token, ip);
+  if (human === null) return json({ error: "Couldn't check that you're a person. Try again in a minute" }, 503, h);
+  if (!human) return json({ error: "The check that you're a person didn't pass. Reload the page and try again", field: "turnstile" }, 403, h);
+  const withdraw = newToken();
+  await dir.apply(newId(), await hashOf(withdraw), got, t);
+  return json({ withdraw }, 201, h);
+}
+
+/** A Steward's request: who, as the Steward record names them. */
+export interface StewardCtx {
+  request: Request;
+  env: Env;
+  url: URL;
+  by: string;
+}
+
+/** One Steward route: its method and path (after /portal/api/beta or /admin/beta). */
+export interface StewardRoute {
+  method: string;
+  path: RegExp;
+  run(c: StewardCtx, match: RegExpExecArray): Promise<Response>;
+}
+
+/** Every Steward route. */
+export const STEWARD_ROUTES: readonly StewardRoute[] = [
+  { method: "GET", path: /^\/applications$/, run: async (c) => json({ list: await directory(c.env).applications() }) },
+  { method: "GET", path: /^\/record$/, run: record },
+];
+
+const notFound = () => new Response("Not found\n", { status: 404 });
+
+/** /portal/api/beta/… for Stewards, and its local-only twin /admin/beta/…. Anyone else: 404, as a path in no route. */
+export async function stewardApi(request: Request, env: Env, url: URL): Promise<Response> {
+  let by: string;
+  if (url.pathname.startsWith("/admin/")) {
+    const on = (env as Env & { ADMIN_PLACEHOLDER?: string }).ADMIN_PLACEHOLDER === "on";
+    const who = on ? await identify(request, env) : null;
+    if (!who || !hasTestToken(who)) return notFound();
+    by = "local";
+  } else {
+    const who = await identify(request, env);
+    if (who.kind !== "steward") return notFound();
+    by = who.who;
+  }
+  const path = url.pathname.replace(/^\/(portal\/api|admin)\/beta/, "");
+  const here = STEWARD_ROUTES.filter((r) => r.path.test(path));
+  if (here.length === 0) return notFound();
+  const route = here.find((r) => r.method === request.method);
+  if (!route) return json({ error: `Only ${here.map((r) => r.method).join(" or ")}` }, 405);
+  return route.run({ request, env, url, by }, route.path.exec(path)!);
+}
+
+/** The Steward record, newest first: `limit` entries, 50 unless it says, 500 at most. */
+async function record(c: StewardCtx): Promise<Response> {
+  const given = c.url.searchParams.get("limit");
+  if (given !== null && !/^[1-9]\d{0,8}$/.test(given)) return json({ error: "limit is a whole number from 1" }, 400);
+  return json({ list: await directory(c.env).stewardRecord(given === null ? 50 : Math.min(Number(given), 500)) });
+}
