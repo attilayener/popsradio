@@ -19,8 +19,13 @@
 # 3. The app's own Turn: the debug build's test tone in place of the microphone (`--es mic
 #    tone`; the emulator has none), the talk button held 3 s by touch. The scripted Member
 #    Nana (ios/ci/second-member.mjs) counts its Frames. Screenshot: TALKING.
-# 4. A swipe left moves it to the second Channel.
-# 5. A screenshot at twice the font size on a screen 320 dp wide.
+# 4. With the screen off (#430): the app stays on the Channel through its foreground service,
+#    whose notification names the Channel. A scripted Member's Turn is played: the app's log
+#    counts its Frames, and the player's says it played them. A headset button press talks and
+#    a second ends the Turn; Nana counts its Frames.
+# 5. A swipe left moves it to the second Channel.
+# 6. A screenshot at twice the font size on a screen 320 dp wide.
+# 7. Leave, from the Channel list: the service stops.
 set -euo pipefail
 
 : "${BASE:?}" "${TOKEN:?}" "${APK:?}" "${EMU_BASE:?}" "${OUT:?}"
@@ -57,6 +62,7 @@ cleanup() {
   [ -z "$logcat" ] || kill "$logcat" 2>/dev/null || true
   # Step 5's settings, put back even if it failed.
   adb shell wm density reset > /dev/null 2>&1 || true
+  adb shell input keyevent KEYCODE_WAKEUP > /dev/null 2>&1 || true # step 4's screen
   adb shell settings put system font_scale 1.0 > /dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -64,8 +70,12 @@ trap cleanup EXIT
 # 1. Pairing. -g grants the microphone, so no dialog covers the screen; the test tone is used anyway.
 adb install -r -g "$APK"
 adb shell pm clear nz.chrisbarlow.popsradio > /dev/null # a new Radio key, never paired
+# pm clear takes back what -g granted: the microphone (so the service is typed for it, as on a
+# phone that allowed it) and notifications (#430), whose dialog would cover the screen.
+adb shell pm grant nz.chrisbarlow.popsradio android.permission.RECORD_AUDIO
+adb shell pm grant nz.chrisbarlow.popsradio android.permission.POST_NOTIFICATIONS
 adb logcat -c
-adb logcat -v tag -s PopsRadio:I PopsChannel:I > "$log" 2>&1 &
+adb logcat -v tag -s PopsRadio:I PopsChannel:I PopsService:I PopsPlayback:I > "$log" 2>&1 &
 logcat=$!
 adb shell am start -W -n nz.chrisbarlow.popsradio/.MainActivity --es service "$EMU_BASE" --es mic tone
 seen 30 "Pairing code [2-9A-HJKMNP-TV-Z]{6}$" || fail "no Pairing code"
@@ -128,20 +138,90 @@ seen 20 "Transcript of [0-9]+'s Turn 0: $NAME: " || fail "no Transcript of the a
 sleep 1
 shot transcripts
 
-# 4. A swipe left, across the middle of the screen: the next Channel.
+# 4. The screen off, and the app in the background with it (#430).
+grep -E "Radio service: on" "$log" || fail "no foreground service on the Channel"
+grep -q "Radio service: on, microphone|mediaPlayback$" "$log" || fail "the service isn't typed microphone|mediaPlayback"
+adb shell dumpsys activity services nz.chrisbarlow.popsradio/.RadioService > "$OUT/service.txt"
+grep -q "isForeground=true" "$OUT/service.txt" || { cat "$OUT/service.txt"; fail "RadioService isn't in the foreground"; }
+grep -oE "isForeground=true foregroundId=[0-9]+ types=[0-9a-f]+" "$OUT/service.txt" || true
+mark
+adb shell input keyevent KEYCODE_SLEEP
+asleep=""
+for _ in $(seq 1 20); do
+  adb shell dumpsys power | grep -qE "mWakefulness=(Asleep|Dozing)" && { asleep=yes; break; }
+  sleep 0.5
+done
+[ -n "$asleep" ] || fail "the screen didn't go off"
+echo "The screen is off: $(adb shell dumpsys power | grep -oE 'mWakefulness=[A-Za-z]+')"
+sleep 2 # the screen stopped; anything it would drop goes now
+tone 3 > "$OUT/tone-talker-3.log" 2>&1 || { cat "$OUT/tone-talker-3.log"; fail "the screen-off tone talker's Turn failed"; }
+seen 10 "Heard a Turn from [0-9]+, spurt 0: 150 Frames, seq 0 to 149, codec 0$" || fail "with the screen off, the app didn't hear all 150 Frames"
+seen 10 "Turn played: [0-9]+ Frames" || fail "with the screen off, the player didn't play the Turn"
+tail -n +"$from" "$log" | grep -E "Heard a Turn from|Turn played:|Notification: "
+adb shell dumpsys power | grep -qE "mWakefulness=(Asleep|Dozing)" || fail "the screen came on"
+grep -qE "Notification: #$CH1, " "$log" || fail "the notification didn't name #$CH1"
+# A headset's button, with the screen off: press to talk, press again 3 s later to end. Sent
+# through the media session service, as a Bluetooth headset's are: `input keyevent` would
+# queue them for the stopped screen.
+before=$(grep -c "Nana heard a Turn from" "$OUT/nana.log" || true)
+mark
+adb shell cmd media_session dispatch headsethook # a wired headset's button
+seen 5 "Headset button: talk$" || fail "the headset button didn't talk"
+seen 5 "Screen: TALKING$" || fail "the headset button's Turn wasn't granted"
+sleep 3
+adb shell cmd media_session dispatch play-pause # a Bluetooth one's
+seen 5 "Headset button: end$" || fail "the second press didn't end the Turn"
+for _ in $(seq 1 20); do [ "$(grep -c "Nana heard a Turn from" "$OUT/nana.log" || true)" -gt "$before" ] && break; sleep 0.5; done
+line=$(grep -E "Nana heard a Turn from" "$OUT/nana.log" | tail -1)
+[ "$(grep -c "Nana heard a Turn from" "$OUT/nana.log" || true)" -gt "$before" ] || fail "Nana didn't hear the headset's Turn"
+echo "$line"
+frames=$(echo "$line" | sed -nE 's/.*: ([0-9]+) Frames.*/\1/p')
+# 3 s between TALKING and the second press, and the Pre-roll before it: 150 Frames and more.
+[ -n "$frames" ] && [ "$frames" -ge 140 ] && [ "$frames" -le 250 ] || fail "Nana heard ${frames:-no} Frames from the headset's Turn, expected 140 to 250"
+# The screen on again: the notification, then the app back in front.
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard
+sleep 1
+adb shell cmd statusbar expand-notifications
+sleep 2
+shot notification
+adb shell cmd statusbar collapse
+adb shell am start -W -n nz.chrisbarlow.popsradio/.MainActivity > /dev/null
+sleep 2
+
+# 5. A swipe left, across the middle of the screen: the next Channel.
 w=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1)
 sw=${w%x*}; sh=${w#*x}
 adb shell input swipe $(( sw * 4 / 5 )) $(( sh * 2 / 5 )) $(( sw / 5 )) $(( sh * 2 / 5 )) 200
 seen 10 "Swipe: #$CH1 -> #$CH2$" || fail "the swipe didn't change Channel"
 seen 10 "On #$CH2 as $NAME, with 1 on$" || fail "it didn't join #$CH2"
 
-# 5. Large text on a phone 320 dp wide: twice the font size, and the density that makes 320 dp.
+# 6. Large text on a phone 320 dp wide: twice the font size, and the density that makes 320 dp.
 adb shell settings put system font_scale 2.0
 adb shell wm density $(( sw * 160 / 320 ))
 sleep 5
 shot large-text-320dp
 adb shell wm density reset
 adb shell settings put system font_scale 1.0
+sleep 3
+
+# 7. Leave, from the Channel list under the Channel's name: off the Channel, the service stopped.
+mark
+tap() {
+  adb shell uiautomator dump /sdcard/ui.xml > /dev/null
+  b=$(adb shell cat /sdcard/ui.xml | grep -oiE "text=\"$1[^\"]*\"[^>]*bounds=\"\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]\"" | grep -oE '\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]' | head -1)
+  [ -n "$b" ] || return 1
+  read -r x1 y1 x2 y2 <<< "$(echo "$b" | tr -c '0-9' ' ')"
+  adb shell input tap $(( (x1 + x2) / 2 )) $(( (y1 + y2) / 2 ))
+}
+tap "#$CH2" || fail "no Channel name to tap"
+sleep 1
+shot channel-list
+tap "Leave" || fail "no Leave in the Channel list"
+seen 5 "Leaving #$CH2$" || fail "it didn't leave"
+seen 5 "Radio service: off$" || fail "the service didn't stop"
+sleep 1
+! adb shell dumpsys activity services nz.chrisbarlow.popsradio/.RadioService | grep -q "ServiceRecord" || fail "RadioService is still running"
 
 echo "--- the app"; cat "$log"
 echo "All checks passed"
