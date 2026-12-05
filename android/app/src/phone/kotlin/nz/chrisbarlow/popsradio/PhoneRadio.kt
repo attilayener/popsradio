@@ -276,7 +276,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
                 if (to == ref && c?.live == true) { c.label = channel; refresh() } else join(to)
                 main.postDelayed(listTick, ChannelPlan.LIST_EVERY_MS)
             }
-            RadioLink.Listed.Pairing, RadioLink.Listed.Removed -> showPairing()
+            RadioLink.Listed.Pairing, RadioLink.Listed.Removed, is RadioLink.Listed.Empty -> showPairing()
             is RadioLink.Listed.Busy -> main.postDelayed(listTick, got.ms)
             is RadioLink.Listed.Closed -> accountClosed(closedFor ?: got.ms, "the Channel list answered 423")
             is RadioLink.Listed.Problem -> {

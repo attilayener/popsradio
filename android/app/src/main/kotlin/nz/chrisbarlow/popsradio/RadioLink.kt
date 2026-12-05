@@ -29,7 +29,7 @@ class RadioLink(
     private val keys: Keys,
     private val http: Http,
     /** What kind of Radio this is (Overline's `model`), shown to the Admin: `R1`, or `Android` for the phone (#427). */
-    model: String = "R1",
+    private val model: String = "R1",
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     interface Keys {
@@ -58,13 +58,41 @@ class RadioLink(
     sealed interface Listed {
         /** The Channels, in the Portal's order. [changed] is false for a 304. */
         data class Got(val radio: String, val list: List<Channel>, val changed: Boolean) : Listed
-        /** 403 Not paired, or paired with no Channels. */
+        /** 403 Not paired: the pairing screen. */
         data object Pairing : Listed
+        /**
+         * Paired, with no Channels: a Radio paired by code shows its pairing screen, as for
+         * [Pairing]; a signed-in one asks for Channels (docs/client-behaviour.md, #435).
+         */
+        data class Empty(val radio: String) : Listed
         data object Removed : Listed
         data class Busy(val ms: Long) : Listed
         /** 423 Account closed (RFC 0008): CLOSED, and ask again in [ms]. The key and the list are kept. */
         data class Closed(val ms: Long) : Listed
         data class Problem(val why: String) : Listed
+    }
+
+    /** An Account, as a sign-in answer names it. [id] is opaque: kept and sent exactly as given. */
+    data class Account(val id: String, val name: String)
+
+    /** What `POST /radio/sign-in` answered (#435, docs/protocol.md "Signing In"). The R1 never signs in. */
+    sealed interface SignIn {
+        data class SignedIn(val radio: String, val person: String, val account: Account) : SignIn
+        /** The Person is in several Accounts: sign in again with one of these. */
+        data class Choose(val accounts: List<Account>) : SignIn
+        /** Not the service's own answer, or its 401 Not signed in: the provider didn't let the token through. */
+        data object Provider : SignIn
+        /** A refusal a person can act on, in the spec's words, such as `Name taken` or `Account closed`. */
+        data class Refused(val error: String) : SignIn
+        /** 429: try again in [ms]. */
+        data class Busy(val ms: Long) : SignIn
+        data class Problem(val why: String) : SignIn
+    }
+
+    /** What `POST /radio/sign-out` answered. On [SignedOut] a new key has been made. */
+    sealed interface SignOut {
+        data object SignedOut : SignOut
+        data class Problem(val why: String) : SignOut
     }
 
     /** The pairing request's body. [model] is a plain word, so it needs no escaping. */
@@ -116,7 +144,7 @@ class RadioLink(
                     val name = c.opt("name") as? String
                     if (ref != null && name != null && REF.matches(ref)) Channel(ref, name) else null
                 }
-                if (list.isEmpty()) { forget(); return Listed.Pairing }
+                if (list.isEmpty()) { forget(); return Listed.Empty(j.optString("radio")) }
                 etag = a.headers["etag"]
                 Listed.Got(j.optString("radio"), list, changed = true).also { last = it }
             }
@@ -127,6 +155,81 @@ class RadioLink(
             423 -> Listed.Closed(ChannelPlan.closedWait(a.headers["retry-after"]))
             else -> Listed.Problem(problem(a))
         }
+    }
+
+    /**
+     * `POST /radio/sign-in` (#435, RFC 0006) to [url], the sign-in URL the provider stands in
+     * front of, carrying the provider's [bearer] token as `Authorization: Bearer`, and no
+     * `Origin`. [account]: as a [SignIn.Choose] gave it. [name]: the Member name asked for, or
+     * none. On 410 a new key was made, and it signs in with that, once. The token is only
+     * passed on, never kept.
+     */
+    @Synchronized fun signIn(url: String, bearer: String, account: String? = null, name: String? = null): SignIn {
+        val body = JSONObject().put("alg", "Ed25519").put("model", model)
+        name?.trim()?.takeIf { it.isNotEmpty() }?.let { body.put("name", it) }
+        account?.let { body.put("account", it) }
+        val bytes = body.toString().toByteArray()
+        val headers = mapOf("Authorization" to "Bearer $bearer", "Content-Type" to "application/json")
+        for (attempt in 0..1) {
+            val a = request("POST", url, bytes, headers)
+            if (a.status == 0) return SignIn.Problem(problem(a))
+            if (!fromSignIn(a)) return SignIn.Provider
+            val j = json(a.body)!!
+            if (a.status == 200) {
+                val acc = j.optJSONObject("account")
+                return if (j.optString("state") == "signed-in") {
+                    SignIn.SignedIn(j.getString("radio"), j.getString("person"), Account(acc!!.getString("id"), acc.getString("name")))
+                } else {
+                    val arr = j.getJSONArray("accounts")
+                    SignIn.Choose((0 until arr.length()).map { arr.getJSONObject(it).let { o -> Account(o.getString("id"), o.getString("name")) } })
+                }
+            }
+            if (a.status == 410 && attempt == 0) continue // request() made the new key
+            val words = j.optString("error")
+            REFUSED.firstOrNull { it.equals(words, ignoreCase = true) }?.let { return SignIn.Refused(it) }
+            if (a.status == 429) return SignIn.Busy(retryMs(a, 2_000))
+            return SignIn.Problem(problem(a))
+        }
+        error("unreachable")
+    }
+
+    /**
+     * `POST /radio/sign-out` (RFC 0006) to the service host: the key is given up, and a new
+     * one made, as after a 410. 403 Not paired: the service doesn't know the key, so a new one
+     * is right too.
+     */
+    @Synchronized fun signOut(): SignOut {
+        val a = request("POST", "$https/radio/sign-out", "{}".toByteArray(), mapOf("Content-Type" to "application/json"))
+        return when {
+            a.status == 410 -> SignOut.SignedOut // request() made the new key
+            (a.status == 200 && json(a.body)?.optString("state") == "signed-out") || a.status == 403 -> {
+                forget(); keys.renew(); SignOut.SignedOut
+            }
+            else -> SignOut.Problem(problem(a))
+        }
+    }
+
+    /**
+     * Whether a sign-in answer is the service's own, from its table: a signed-in or choose
+     * answer, or a refusal it lists. Anything else, such as the provider's own 401, 403 or
+     * 404, means "not signed in at the provider". So does 401 Not signed in: its token was refused.
+     */
+    private fun fromSignIn(a: HttpAnswer): Boolean {
+        val j = json(a.body) ?: return false
+        if (a.status == 200) {
+            return when (j.optString("state")) {
+                "signed-in" -> j.opt("radio") is String && j.opt("person") is String &&
+                    j.optJSONObject("account")?.let { it.opt("id") is String && it.opt("name") is String } == true
+                "choose" -> j.optJSONArray("accounts")?.let { arr ->
+                    (0 until arr.length()).all { arr.optJSONObject(it)?.let { o -> o.opt("id") is String && o.opt("name") is String } == true }
+                } == true
+                else -> false
+            }
+        }
+        val words = j.opt("error") as? String ?: return false
+        if (a.status !in SIGN_IN_ERRORS) return false
+        val known = SIGN_IN_ERRORS[a.status] ?: return true
+        return words.lowercase() in known
     }
 
     /** The WebSocket join by reference (RFC 0004): signed, with the token while it lasts, and no name. */
@@ -191,6 +294,22 @@ class RadioLink(
     companion object {
         /** A Channel's reference (docs/protocol.md "Connecting"). */
         private val REF = Regex("[A-Za-z0-9_-]{1,64}")
+
+        /** The sign-in refusals a person can act on, in the spec's words (docs/client-behaviour.md "Signing in"). */
+        val REFUSED = listOf("Not in an Account", "Already paired", "Name taken", "Bad name", "Account closed", "No such Account")
+
+        /** /radio/sign-in's own refusals by status, as its table has them, lower case; null: any JSON error. */
+        private val SIGN_IN_ERRORS: Map<Int, List<String>?> = mapOf(
+            400 to null,
+            401 to listOf("bad signature", "clock", "replayed"),
+            403 to listOf("not in an account", "bad origin"),
+            404 to listOf("no such account"),
+            409 to listOf("already paired", "name taken"),
+            410 to listOf("removed"),
+            415 to null,
+            423 to listOf("account closed"),
+            429 to listOf("too many"),
+        )
 
         /** A Pairing code as a Radio shows it: two groups of three, "K7P 2XM". */
         fun showCode(code: String) = if (code.length == 6) "${code.substring(0, 3)} ${code.substring(3)}" else code
