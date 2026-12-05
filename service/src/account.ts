@@ -53,7 +53,7 @@ export interface ChannelEntry {
   name: string;
   position: number;
   archived: boolean;
-  /** Where its relay was made (#414): one of src/region.ts's hints; null only in a register with no region yet. */
+  /** Where its Channel object was made (#414): one of src/region.ts's hints; null only in a register with no region yet. */
   region: string | null;
 }
 
@@ -308,7 +308,7 @@ export class Account extends DurableObject<Env> {
     // The Account's own settings (its region) and its Persons with their roles (#334).
     this.sql.exec("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS people (who TEXT PRIMARY KEY, role TEXT NOT NULL)");
-    // Each Channel's region (#414): where its relay was made. Added to a register made before
+    // Each Channel's region (#414): where its object was made. Added to a register made before
     // it, whose Channels take the Account's region at the time, once. A register with no region
     // yet (the first Account before it moves in) leaves them null, and moveIn fills them.
     if (!this.sql.exec<{ name: string }>("PRAGMA table_info(channels)").toArray().some((c) => c.name === "region")) {

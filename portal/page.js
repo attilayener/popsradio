@@ -143,7 +143,7 @@ function liveItem(c, i, count) {
     el("span", { className: "pos", textContent: `${i + 1}.` }),
     el("span", { className: "name", textContent: c.name }));
   const link = talkLink(c.name);
-  const where = channelRegionLine(c.region); // where its relay was made (#414)
+  const where = channelRegionLine(c.region); // where its Channel object was made (#414)
   const li = el("li", {},
     head,
     ...(where ? [el("p", { className: "small muted channel-region", textContent: where })] : []),
@@ -642,14 +642,13 @@ $("add").onsubmit = (e) => {
   const problem = nameProblem(name);
   fieldProblem(input, $("new-name-problem"), problem);
   if (problem) return input.focus();
-  // Its region (#414): sent only when it isn't the Account's, which the service uses by default.
-  const chosen = accountRegion ? $("new-region").value : null;
-  const other = chosen && chosen !== accountRegion ? chosen : undefined;
+  // Its region (#414): the one the form shows, so a change of the Account's meanwhile doesn't move it.
+  const chosen = accountRegion ? $("new-region").value : undefined;
   act(async () => {
-    await api.create(name, other);
+    await api.create(name, chosen);
     input.value = "";
     drawNewRegion();
-  }, other ? `Added ${name}, in ${regionText(other)}.` : `Added ${name}.`);
+  }, chosen && chosen !== accountRegion ? `Added ${name}, in ${regionText(chosen)}.` : `Added ${name}.`);
 };
 
 /** Making a Channel (#414): its region menu, the Account's chosen, and what the choice means. */
@@ -657,7 +656,7 @@ function drawNewRegion() {
   $("new-region-field").hidden = !accountRegion;
   if (!accountRegion) return;
   const select = $("new-region");
-  select.replaceChildren(...newChannelChoices(accountRegion).map((r) => el("option", { value: r.value, textContent: r.text, selected: r.selected })));
+  select.replaceChildren(...optionsOf(newChannelChoices(accountRegion)));
   const note = () => {
     const text = newChannelRegionNote(accountRegion, select.value);
     $("new-region-note").textContent = text ?? "";
@@ -886,7 +885,11 @@ async function loadRegion(role) {
 }
 
 /** The region menu's options, `chosen` selected: starting an Account (#336) and changing its region (#344). */
-const regionOptions = (chosen) => regionChoices(chosen).map((r) => el("option", { value: r.value, textContent: r.text, selected: r.selected }));
+const regionOptions = (chosen) => optionsOf(regionChoices(chosen));
+/** A menu's options from region choices ({value, text, selected}): these and making a Channel's (#414). */
+function optionsOf(choices) {
+  return choices.map((r) => el("option", { value: r.value, textContent: r.text, selected: r.selected }));
+}
 
 function showRegion(region, owner) {
   accountRegion = region;

@@ -107,10 +107,10 @@
 //                                   today's use (the UTC day), and the next 00:00 UTC. Only a
 //                                   Steward sets the quota
 //
-// A Channel is {"ref", "name", "position", "archived", "region"}: "region" is where its relay
-// was made (#414), which never changes; Channels made before #414 have the Account's region then. Names follow the join URL's
-// rule: 1 to 32 of a-z, 0-9 and '-'. 400 for a bad body, 404 for an unknown ref or
-// Person, 405 for a method a path doesn't have. <who> is the Person's email (or
+// A Channel is {"ref", "name", "position", "archived", "region"}: "region" is where its
+// object was made (#414), which never changes; Channels made before #414 have the
+// Account's region then. Names follow the join URL's rule: 1 to 32 of a-z, 0-9 and '-'.
+// 400 for a bad body, 404 for an unknown ref or Person, 405 for a method a path doesn't have. <who> is the Person's email (or
 // `service:<client id>`), URL-encoded. An Account always has an Owner: making the last
 // Owner anything else, or the last Owner leaving, is 409.
 //

@@ -71,7 +71,7 @@ test("Recent changes: the region changed, from and to, for new Channels", () => 
   assert.equal(changeText(first), "set the Account's region to Western Europe, for new Channels");
 });
 
-// Each Channel's region (#414): the one its relay was made in, and choosing one when making a Channel.
+// Each Channel's region (#414): where its object was made, and choosing one when making a Channel.
 
 test("each Channel's region in words, with the note when Cloudflare serves it from elsewhere", () => {
   assert.equal(channelRegionLine("oc"), "Region: Oceania.");

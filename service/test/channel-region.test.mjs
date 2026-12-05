@@ -1,4 +1,4 @@
-// Each Channel's region (#414, spec #327 "Regions"): the one its relay was made in. A new
+// Each Channel's region (#414, spec #327 "Regions"): where its object was made. A new
 // Channel takes the Account's region, or one an Owner or Admin chose for it; the Portal's
 // Channel list names it; its `created` entry names it. Channels made before #414 take the
 // Account's region at the time. Through the Worker's HTTP surface, with Access tokens
@@ -88,7 +88,7 @@ test("today's Channels, moved into the first Account, are in its region", async 
 });
 
 test("Channels made before #414 take the Account's region at the time, once", async () => {
-  const { w, make, reg } = await regionWorld();
+  const { w, make } = await regionWorld();
   await make({ name: "kitchen" });
   await call(w, "/portal/api/region", { method: "PUT", as: AS.owner, body: { region: "weur" } });
   // A register from before #414: its channels table has no region.
@@ -101,5 +101,5 @@ test("Channels made before #414 take the Account's region at the time, once", as
   await call(after, "/portal/api/region", { method: "PUT", as: AS.owner, body: { region: "apac" } });
   const again = after.restart();
   for (const c of (await call(again, "/portal/api/channels", { as: AS.owner })).body.list) assert.equal(c.region, "weur", c.name);
-  assert.ok(reg);
+
 });

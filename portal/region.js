@@ -41,7 +41,7 @@ export function regionLine(region) {
   return withNote(`Region: ${regionText(region)}. New Channels are made here.`, region);
 }
 
-/** A Channel's region (#414), the one its relay was made in, in the Channels list; null for none. */
+/** A Channel's region (#414), where its object was made, in the Channels list; null for none. */
 export function channelRegionLine(region) {
   return region ? withNote(`Region: ${regionText(region)}.`, region) : null;
 }
