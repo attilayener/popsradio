@@ -13,7 +13,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
-import android.provider.Settings
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
@@ -41,8 +40,17 @@ import java.time.LocalDate
  * (F9, from our Magisk remap), connected to the Channel service. It wires the
  * microphone and playback into the Channel client through the audio seam.
  *
- * Name, channel and microphone source can be set once over adb, and are remembered:
- *   adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es name "R1 A" --es channel family --es mic voice
+ * It is a paired Radio (#208, RFC 0003 and 0004): with no Channels it shows its pairing
+ * screen, and once an Admin has added it in the Portal it joins the first Channel on its
+ * list, by reference, and the wheel follows the list's order. Its name is the one the Admin
+ * gave it.
+ *
+ * The microphone source can be set once over adb, and is remembered:
+ *   adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es mic voice
+ *
+ * In a debug build, the Channel service can be another one, such as `wrangler dev` on the laptop
+ * (`default` goes back to the built-in one). Remembered too:
+ *   adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es service ws://192.168.178.141:8803
  *
  * Which codec it sends (#55, [SendCodec]) is set the same way, and takes effect from the next press:
  *   adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es codec 1   # Opus
@@ -78,9 +86,22 @@ class MainActivity : Activity(), ChannelClient.Events {
     private var client: ChannelClient? = null
     private lateinit var cues: CuePlayer // the Talker's chirp, buzz and busy tone (#46)
 
-    private var name = ""
-    private var channel = ""
     private var mic = DEFAULT_MIC
+    /** The Channel service: the built-in one, or a debug build's `--es service`. */
+    private var serviceUrl = BuildConfig.SERVICE_URL
+    private lateinit var keys: RadioKeys
+    /** Pairing and the Channel list (#208), signed with the Radio key. Its requests run on [net]. */
+    private lateinit var link: RadioLink
+    private val net = java.util.concurrent.Executors.newSingleThreadExecutor()
+    /** The Radio's Channels in the Portal's order, the one it's on, and its name, from the Channel list. */
+    private var channels: List<Channel> = emptyList()
+    private var ref: String? = null
+    private var radioName = ""
+    private val channel get() = ChannelPlan.nameOf(channels, ref) ?: ""
+    private lateinit var pairing: PairingScreen
+    /** Goes up whenever the radio screen stops or the service changes, so an answer from before is dropped. */
+    private var gen = 0
+    private val listBackoff = ChannelPlan.Backoff()
     private var you = 0
     /** The Members on the Channel now, and the Talker, for the strip and the who's-on panel (#126). */
     private val whosOn = WhosOn(PANEL_MS)
@@ -101,6 +122,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         // The screen sleeps after the normal timeout (#97). The radio stays on the Channel
         // through RadioService, and a heard Turn or the side button wakes it.
         setShowWhenLocked(true)
+        keys = RadioKeys(this)
         applyExtras(intent)
         buildUi()
         cues = CuePlayer()
@@ -109,6 +131,7 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     override fun onDestroy() {
         offChannel()
+        net.shutdownNow()
         RadioService.button = null
         cues.release()
         super.onDestroy()
@@ -116,14 +139,15 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (applyExtras(intent)) restart()
+        if (applyExtras(intent)) { offChannel(); gen++; fetchList("the Channel service changed") }
     }
 
     override fun onStart() {
         super.onStart()
         // RadioService runs exactly while the radio is on the Channel. Started here, in front,
         // because Android only lets a service keep the microphone if it began that way.
-        if (client == null) { startForegroundService(Intent(this, RadioService::class.java)); restart() }
+        // The Channel list says where to be, or that it's the pairing screen (RFC 0004: fetched at start).
+        if (client?.live != true) fetchList("starting") else radioService(true) // in case it couldn't start while asleep
         wake()
         fullScreen()
         ticker.post(tick)
@@ -155,21 +179,56 @@ class MainActivity : Activity(), ChannelClient.Events {
         // The screen went to sleep: stay on the Channel (#97). Pop left the radio for the
         // home screen or Zello: get off it, so two radios never talk at once.
         if (getSystemService(PowerManager::class.java).isInteractive) offChannel()
+        // The pairing screen stops asking while the screen is off or Pop has left it (RFC 0003), and asks once on the way back.
+        else if (client?.live != true) gen++
+        ticker.removeCallbacks(pollTick)
         super.onStop()
     }
 
     private fun offChannel() {
+        gen++ // drops any answer still on its way, and stops the pairing screen asking
+        ticker.removeCallbacks(pollTick); ticker.removeCallbacks(listTick)
         client?.stop()
         client = null
-        stopService(Intent(this, RadioService::class.java))
+        radioService(false)
     }
 
-    /** Reads name/channel extras, remembers them, and says whether anything changed. */
+    private var serviceOn = false
+
+    /**
+     * RadioService on or off. Android lets it start (and keep the microphone) only while the radio
+     * screen is in front; a join with the screen asleep, which only follows the pairing screen, which
+     * stops asking while asleep, is logged rather than crashing.
+     */
+    private fun radioService(on: Boolean) {
+        if (on == serviceOn) return
+        val i = Intent(this, RadioService::class.java)
+        if (!on) { stopService(i); serviceOn = false; return }
+        try {
+            startForegroundService(i); serviceOn = true
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "Couldn't start the radio service from the background: ${e.message}")
+        }
+    }
+
+    /**
+     * Reads the adb extras and remembers them. Says whether the Channel service changed, which
+     * starts again from the Channel list. A new microphone source rejoins the same Channel.
+     */
     private fun applyExtras(i: Intent): Boolean {
         val prefs = getSharedPreferences("radio", MODE_PRIVATE)
-        val before = Triple(name, channel, mic)
-        i.getStringExtra("name")?.let { prefs.edit().putString("name", it).apply() }
-        i.getStringExtra("channel")?.let { prefs.edit().putString("channel", it).apply() }
+        val before = mic
+        // A debug build only: the built-in service is the only one a release build talks to.
+        if (BuildConfig.DEBUG) i.getStringExtra("service")?.let {
+            if (it == "default") prefs.edit().remove("service").apply() else prefs.edit().putString("service", it.trimEnd('/')).apply()
+        }
+        val service = (if (BuildConfig.DEBUG) prefs.getString("service", null) else null) ?: BuildConfig.SERVICE_URL
+        val serviceChanged = !::link.isInitialized || service != serviceUrl
+        if (serviceChanged) {
+            serviceUrl = service
+            link = RadioLink(serviceUrl, keys, OkHttpLink())
+            Log.i(TAG, "Channel service: $serviceUrl")
+        }
         i.getStringExtra("mic")?.let { prefs.edit().putString("mic", it).apply() }
         mic = prefs.getString("mic", null) ?: DEFAULT_MIC
         // The send-codec switch (#55): takes effect from the next press, so no restart is needed.
@@ -182,11 +241,8 @@ class MainActivity : Activity(), ChannelClient.Events {
         if (codec != sendCodec) Log.i(ChannelClient.TAG, "Send codec: ${SendCodec.describe(codec)}, from the next press")
         sendCodec = codec
         micIn?.prepareEncoder() // switched on: the next press needn't wait for an encoder
-        @SuppressLint("HardwareIds")
-        val fallback = "R1-" + (Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: "0000").takeLast(4)
-        name = prefs.getString("name", null) ?: fallback
-        channel = prefs.getString("channel", null) ?: BuildConfig.DEFAULT_CHANNEL
-        return before != Triple(name, channel, mic)
+        if (mic != before && client?.live == true) ref?.let { join(it) }
+        return serviceChanged
     }
 
     /**
@@ -204,11 +260,17 @@ class MainActivity : Activity(), ChannelClient.Events {
         else -> MicSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "VOICE_COMMUNICATION", { sendCodec })
     }
 
-    private fun restart() {
+    /** Joins the Channel [to], by its reference (#208), leaving the one it was on. */
+    private fun join(to: String) {
         client?.stop()
-        // The last Channel's words and names don't belong on this one (#116). A restart on the
-        // same Channel, for a new name or microphone, keeps them.
-        if (transcripts.channel(channel)) known.clear()
+        ref = to
+        hidePairing()
+        // RadioService runs while the radio is on a Channel. Started while the radio screen is in
+        // front, because Android only lets a service keep the microphone if it began that way.
+        radioService(true)
+        // The last Channel's words and names don't belong on this one (#116). A rejoin of the
+        // same Channel, for a new microphone, keeps them.
+        if (transcripts.channel(to)) known.clear()
         showTranscripts()
         whosOn.clear(); you = 0; waiting = false
         onChannel.restarted(); dropNote = null
@@ -217,8 +279,96 @@ class MainActivity : Activity(), ChannelClient.Events {
         val source: FrameSource = micSource().also { micIn = it }
         val sink: FrameSink = SinkFanOut(PlaybackSink(), counter)
         // TEMPORARY(hack day): the shared test token, baked in from secrets.properties.
-        client = ChannelClient(BuildConfig.SERVICE_URL, BuildConfig.TEST_TOKEN, channel, name, this, source, sink)
+        client = ChannelClient(link, BuildConfig.TEST_TOKEN, to, channel, this, source, sink)
             .also { it.start() }
+        refresh()
+    }
+
+    // The Channel list and the pairing screen (#208, RFC 0003 and 0004). The requests run one at a
+    // time on [net]; their answers come back here, on the main thread, unless [gen] has moved on.
+
+    /** Runs [work] on [net] and hands its answer to [then] on the main thread, if nothing has changed since. */
+    private fun <T> ask(work: () -> T, then: (T) -> Unit) {
+        val asked = gen
+        net.execute {
+            val answer = try {
+                work()
+            } catch (e: Exception) {
+                // Such as the Keystore failing: start again from the Channel list, after a while.
+                Log.w(TAG, "Couldn't ask the Channel service: ${e.message}")
+                ticker.post { if (asked == gen) { ticker.removeCallbacks(listTick); ticker.postDelayed(listTick, listBackoff.next()) } }
+                return@execute
+            }
+            ticker.post { if (asked == gen) then(answer) }
+        }
+    }
+
+    /** Fetch the Channel list (RFC 0004), and be where it says: on a Channel, or on the pairing screen. */
+    private fun fetchList(why: String) {
+        Log.i(TAG, "Fetching the Channel list: $why")
+        ticker.removeCallbacks(listTick)
+        ask({ link.channels() }) { got -> onList(got) }
+    }
+
+    /** The hourly check (RFC 0004), or a retry after the service was busy or out of reach. */
+    private val listTick = Runnable { fetchList("checking again") }
+
+    private fun onList(got: RadioLink.Listed) {
+        when (got) {
+            is RadioLink.Listed.Got -> {
+                listBackoff.reset()
+                if (got.changed) Log.i(TAG, "Channel list for ${got.radio}: ${got.list.joinToString { "#${it.name}" }}")
+                channels = got.list; radioName = got.radio
+                val to = ChannelPlan.whereNext(got.list, ref)!!
+                // Still on its Channel: leave the connection alone, and show a new name if it has one.
+                val c = client
+                if (to == ref && c?.live == true) { c.label = channel; refresh() } else join(to)
+                ticker.postDelayed(listTick, ChannelPlan.LIST_EVERY_MS)
+            }
+            RadioLink.Listed.Pairing, RadioLink.Listed.Removed -> showPairing()
+            is RadioLink.Listed.Busy -> ticker.postDelayed(listTick, got.ms)
+            is RadioLink.Listed.Problem -> {
+                Log.w(TAG, "Channel list: ${got.why}")
+                if (client?.live != true) { dropNote = got.why; refresh() }
+                ticker.postDelayed(listTick, listBackoff.next())
+            }
+        }
+    }
+
+    /** Off the Channel, onto the pairing screen, asking every 5 s whether an Admin has added this Radio. */
+    private fun showPairing() {
+        if (client != null) Log.i(TAG, "No Channels: the pairing screen")
+        client?.stop(); client = null
+        radioService(false)
+        ticker.removeCallbacks(listTick) // the pairing screen's own asking finds out when it's added
+        channels = emptyList(); ref = null
+        if (pairing.visibility != View.VISIBLE) { pairing.waiting(); pairing.visibility = View.VISIBLE }
+        // Not while the screen is off (RFC 0003): onStart asks again when it comes back.
+        if (getSystemService(PowerManager::class.java).isInteractive) poll()
+    }
+
+    private fun hidePairing() {
+        ticker.removeCallbacks(pollTick)
+        pairing.visibility = View.GONE
+    }
+
+    private val pollTick = Runnable { poll() }
+
+    /** One `POST /radio/pair`: a code to show, or added at last, so fetch the list. */
+    private fun poll() {
+        ticker.removeCallbacks(pollTick)
+        ask({ link.pair() }) { got ->
+            if (pairing.visibility != View.VISIBLE) return@ask
+            when (got) {
+                is RadioLink.Pair.Waiting -> {
+                    if (pairing.show(got)) Log.i(TAG, "Pairing code ${got.code}, good for ${(got.expires - System.currentTimeMillis() - link.offset) / 60_000} min")
+                }
+                is RadioLink.Pair.Paired -> { Log.i(TAG, "Added as ${got.name}"); fetchList("added in the Portal") }
+                is RadioLink.Pair.Problem -> { Log.w(TAG, "Pairing: ${got.why}"); pairing.problem(got.why) }
+                else -> Unit
+            }
+            if (got !is RadioLink.Pair.Paired) ticker.postDelayed(pollTick, ChannelPlan.pollAfter(got))
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -372,7 +522,11 @@ class MainActivity : Activity(), ChannelClient.Events {
         }
         root.addView(centre, LinearLayout.LayoutParams(full, 0, 1f))
         root.addView(talk, LinearLayout.LayoutParams(full, TALK_HEIGHT_PX))
-        setContentView(root)
+        pairing = PairingScreen(this).apply { visibility = View.GONE }
+        setContentView(FrameLayout(this).apply {
+            addView(root, FrameLayout.LayoutParams(full, full))
+            addView(pairing, FrameLayout.LayoutParams(full, full))
+        })
         show(State.CONNECTING)
     }
 
@@ -545,17 +699,16 @@ class MainActivity : Activity(), ChannelClient.Events {
         Log.i(TAG, if (dim) "Screen dimmed" else "Screen bright")
     }
 
-    /** Leave this Channel and join the next one in [CHANNELS], and say which. */
+    /** Leave this Channel and join the next one on the Channel list, in the Portal's order (#208), and say which. */
     private fun changeChannel(by: Int) {
         if (buttonDown) return // not while talking
-        val to = Wheel.next(CHANNELS, channel, by)
-        if (to == channel) return
-        Log.i(TAG, "Wheel: #$channel -> #$to")
+        val from = ref ?: return // the pairing screen: no Channels to move through
+        val to = ChannelPlan.wheel(channels, from, by)
+        if (to == from) return
+        Log.i(TAG, "Wheel: #$channel -> #${ChannelPlan.nameOf(channels, to)}")
         cues.play(CuePlayer.Cue.TICK) // the wheel has nothing to feel, so each move is heard
-        channel = to
-        getSharedPreferences("radio", MODE_PRIVATE).edit().putString("channel", to).apply()
-        restart()
-        dropNote = "Channel #$to"
+        join(to)
+        dropNote = "Channel #$channel"
         refresh()
     }
 
@@ -684,6 +837,20 @@ class MainActivity : Activity(), ChannelClient.Events {
         }
     }
 
+    // The Channel list (#208, RFC 0004): a `channels` message, or an Admin archived or deleted this Channel.
+    override fun onListChanged(why: String) = fetchList(why)
+
+    override fun onRefused(r: ChannelPlan.Refused, why: String) {
+        Log.w(TAG, "Refused: $why")
+        when (r) {
+            ChannelPlan.Refused.FETCH_LIST -> fetchList(why)
+            ChannelPlan.Refused.PAIRING -> showPairing()
+            // RadioLink makes the new key on its own thread, before the pairing screen registers it.
+            ChannelPlan.Refused.NEW_KEY -> ask({ link.removed() }) { showPairing() }
+            ChannelPlan.Refused.RECONNECT -> Unit
+        }
+    }
+
     private val closePanel = Runnable { showPanel() }
 
     /** The who's-on panel, open or not, with who's on now. Called on every change and each second. */
@@ -750,9 +917,6 @@ class MainActivity : Activity(), ChannelClient.Events {
         val PRIVATE_COLOUR = Color.rgb(0x6A, 0x1B, 0x9A)
         const val CHIME_MUTE_MS = 600L // the 330 ms chime, about 240 ms of R1 speaker latency (#90), and a margin
         const val CHIRP_MUTE_MS = 360L // the 100 ms chirp, about 240 ms of R1 speaker latency (measured, #90), and a margin
-
-        /** The Channels the wheel moves through (#57), in order. */
-        val CHANNELS = listOf("family", "test")
 
         const val TAG = "PopsRadio"
     }
