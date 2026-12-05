@@ -128,6 +128,8 @@ public final class DispatchSessionClock: SessionClock {
         queue.asyncAfter(deadline: .now() + seconds, execute: item)
         return DispatchSessionTimer(item)
     }
+
+    public var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 }
 
 final class DispatchSessionTimer: SessionTimer {

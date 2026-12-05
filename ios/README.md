@@ -133,6 +133,12 @@ The iPhone sounds and looks like every other Radio (#302; docs/client-behaviour.
 
 CI screenshots every state: a debug build launched with `POPSRADIO_TEST_STATE=wait` (or `connecting`, `ready`, `asking`, `talking`, `not-connected`, `listening:Nana`) shows it in place of the real one. It then plays a scripted Turn and checks the order of the `Sound:` lines: a press off the Channel (`POPSRADIO_TEST_PRESS_OFFLINE`) buzzes; on it, the tone talker's Turn is `kerchunk`, a press during it (`POPSRADIO_TEST_PRESSES=5:2,16:2`) is `busy`, its end is `roger`, and the app's own Turn is `chirp`.
 
+### A closed Account
+
+When its Account is closed (#450, RFC 0008; docs/protocol.md "Closed Accounts"), the connection is closed with the reason `closed`, or a request gets 423 `Account closed`. `ChannelSession` gives up with `.accountClosed` (any other unknown close reason is still a drop), and `ChannelsController` goes to `.closed`: off the Channel, keeping its key, its Channel list and its Channel, never the pairing screen. It fetches its list again no sooner than `Retry-After` (60 s after a close, which carries none, and after a join's 423, whose header the WebSocket can't read), every `Retry-After` while in the front, once on coming back, and on a press at most once a minute (`pressed()`). A 200 list takes it back to its Channel quietly; a 403 to the pairing screen. A 423 from `/transcribe` or `/transcripts` does the same through `TranscriptsController.onAccountClosed`. Joined by name, the session checks again itself, by joining, on the same waits.
+
+The screen is `RadioState.closed`, CLOSED on `#555555`, with `AccountClosed.line` ("This Account isn't open just now. Ask its Owner.") where the newest Transcript sits. No sound when it closes; a press gives the no-connection buzz and stays CLOSED. CI screenshots it with `POPSRADIO_TEST_STATE=closed`.
+
 ## What needs a person
 
 - **A Mac**, to run the app in Xcode or a simulator by hand.

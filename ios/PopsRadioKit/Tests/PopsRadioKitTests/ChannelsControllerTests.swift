@@ -20,6 +20,8 @@ final class ChannelsControllerTests: XCTestCase {
     var clock: FakeClock!
     var sleep: FakeSleep!
     var store: InMemoryRadioKeyStore!
+    /// The controller's clock, which a test may move.
+    var seconds: Double = 1_764_792_000
 
     override func setUp() async throws {
         connector = FakeConnector()
@@ -40,7 +42,7 @@ final class ChannelsControllerTests: XCTestCase {
     func controller(_ http: FakeHTTP, remembered: String? = nil) -> ChannelsController {
         let signer = ServiceSigner(keys: RadioKeys(store: store), http: http)
         return ChannelsController(signer: signer, service: service, token: "t0k", connector: connector, clock: clock,
-                                  remembered: remembered, jitter: { 0 }, now: { Date(timeIntervalSince1970: 1_764_792_000) }, sleep: { [sleep] in try await sleep!.sleep($0) })
+                                  remembered: remembered, jitter: { 0 }, now: { [unowned self] in Date(timeIntervalSince1970: self.seconds) }, sleep: { [sleep] in try await sleep!.sleep($0) })
     }
 
     func params(_ url: String) -> [String: String] {
@@ -336,5 +338,126 @@ final class ChannelsControllerTests: XCTestCase {
         c.start()
         XCTAssertEqual(c.session?.state, .connecting)
         await settle("fetched on coming back") { http.sent.count == 2 }
+    }
+
+    // MARK: - A closed Account (#450; docs/protocol.md "Closed Accounts")
+
+    func closed(_ retryAfter: String? = "60") -> HTTPAnswer {
+        error(423, "Account closed", headers: retryAfter.map { ["retry-after": $0] } ?? [:])
+    }
+
+    /// Joined to kitchen, then the next fetches answer `answers`.
+    func onKitchen(then answers: HTTPAnswer?...) async -> (ChannelsController, FakeHTTP) {
+        let http = FakeHTTP([listed([kitchen, family])] + answers)
+        let c = await started(http)
+        connector.last.open()
+        connector.last.join()
+        return (c, http)
+    }
+
+    /// The Account is closed, and nothing else: its key, list and Channel are kept.
+    func assertClosedKeepingEverything(_ c: ChannelsController, key: String?, file: StaticString = #filePath, line: UInt = #line) throws {
+        XCTAssertEqual(c.state, .closed, file: file, line: line)
+        XCTAssertEqual(c.current, kitchen, "its Channel is kept", file: file, line: line)
+        XCTAssertEqual(c.list?.list, [kitchen, family], "its list is kept", file: file, line: line)
+        XCTAssertNil(c.problem, "no reason, no date", file: file, line: line)
+        let signer = ServiceSigner(keys: RadioKeys(store: store), http: FakeHTTP([]))
+        XCTAssertEqual(params(try signer.signedURL(method: "GET", url: "https://x/radio/channels"))["key"], key, "its key is kept", file: file, line: line)
+    }
+
+    func testClosedKeepsEverythingAndSendsNothingFor60s() async throws {
+        let (c, http) = await onKitchen(then: listed([kitchen, family]))
+        var unpaired = 0
+        c.onUnpaired = { unpaired += 1 }
+        let key = params(http.sent[0].url)["key"]
+        connector.last.drop(code: 1000, reason: "closed")
+        await settle("waiting to check") { self.sleep.requests.count == 2 && self.sleep.sleepers == 1 }
+        try assertClosedKeepingEverything(c, key: key)
+        XCTAssertEqual(sleep.requests.last, 60, "a close carries no Retry-After: 60 s")
+        XCTAssertEqual(http.sent.count, 1, "nothing sent meanwhile")
+        XCTAssertEqual(connector.sockets.count, 1)
+        XCTAssertEqual(unpaired, 0, "never the pairing screen")
+
+        sleep.wake() // 60 s on: the check is a fetch of its list, which says it's open again
+        await settle("back on its Channel") { c.state == .channels && self.connector.sockets.count == 2 }
+        XCTAssertEqual(c.current, kitchen)
+        XCTAssertTrue(connector.last.url.absoluteString.contains("/ref/kitchen0ref/ws"), "quietly back on its Channel")
+    }
+
+    func testA423ListWaitsItsRetryAfterAndChecksEveryRetryAfter() async throws {
+        let (c, http) = await onKitchen(then: closed("120"), closed("90"), listed([kitchen, family], etag: #""2""#))
+        let key = params(http.sent[0].url)["key"]
+        sleep.wake()
+        await settle("closed") { c.state == .closed && self.sleep.requests.count == 2 && self.sleep.sleepers == 1 }
+        try assertClosedKeepingEverything(c, key: key)
+        XCTAssertNotNil(connector.last.closedWith, "off the Channel")
+        XCTAssertEqual(sleep.requests.last, 120)
+        sleep.wake()
+        await settle("still closed") { self.sleep.requests.count == 3 && self.sleep.sleepers == 1 }
+        XCTAssertEqual(sleep.requests.last, 90, "each 423's own Retry-After")
+        XCTAssertEqual(c.state, .closed)
+        XCTAssertEqual(connector.sockets.count, 1, "no join while closed")
+        sleep.wake()
+        await settle("open again") { c.state == .channels && self.connector.sockets.count == 2 }
+        XCTAssertEqual(c.current, kitchen)
+    }
+
+    func testA423WithNoRetryAfterWaits60s() async {
+        let (c, _) = await onKitchen(then: closed(nil))
+        sleep.wake()
+        await settle("closed") { c.state == .closed && self.sleep.requests.count == 2 && self.sleep.sleepers == 1 }
+        XCTAssertEqual(sleep.requests.last, 60)
+    }
+
+    func testErasedWhileClosedGoesToThePairingScreen() async {
+        let (c, _) = await onKitchen(then: closed(), error(403, "Not paired"))
+        var unpaired = 0
+        c.onUnpaired = { unpaired += 1 }
+        sleep.wake()
+        await settle("closed") { c.state == .closed && self.sleep.sleepers == 1 }
+        sleep.wake()
+        await settle("the pairing screen") { c.state == .pairing }
+        XCTAssertEqual(unpaired, 1)
+    }
+
+    func testComingBackToTheFrontChecksOnceButNeverSoonerThanRetryAfter() async {
+        let (c, http) = await onKitchen(then: closed("60"), listed([kitchen, family]))
+        sleep.wake()
+        await settle("closed") { c.state == .closed && self.sleep.sleepers == 1 }
+        c.stop()
+        await settle("no more asking") { !c.isAsking }
+        seconds += 20
+        c.start()
+        await settle("waiting out the rest") { self.sleep.requests.count == 3 && self.sleep.sleepers == 1 }
+        XCTAssertEqual(sleep.requests.last, 40, "the rest of the Retry-After")
+        XCTAssertEqual(http.sent.count, 2)
+        XCTAssertEqual(connector.sockets.count, 1, "the session isn't started while closed")
+        c.stop()
+        await settle("no more asking") { !c.isAsking }
+        seconds += 100
+        c.start()
+        await settle("checked at once") { http.sent.count == 3 && c.state == .channels }
+    }
+
+    func testAPressChecksAtMostOnceAMinuteAndNeverSoonerThanRetryAfter() async {
+        let (c, http) = await onKitchen(then: closed("60"), closed("60"), listed([kitchen, family]))
+        sleep.wake()
+        await settle("closed") { c.state == .closed && self.sleep.sleepers == 1 }
+        seconds += 30
+        c.pressed()
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(http.sent.count, 2, "too soon after the 423")
+        seconds += 30
+        c.pressed()
+        await settle("checked") { http.sent.count == 3 && self.sleep.sleepers == 1 }
+        seconds += 30
+        c.pressed()
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(http.sent.count, 3, "at most once a minute")
+        seconds += 30
+        c.pressed()
+        await settle("checked again") { http.sent.count == 4 && c.state == .channels }
+        c.pressed()
+        XCTAssertEqual(http.sent.count, 4, "open: a press is just a press")
     }
 }

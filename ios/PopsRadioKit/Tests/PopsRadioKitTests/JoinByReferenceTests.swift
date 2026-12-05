@@ -121,4 +121,19 @@ final class JoinByReferenceTests: XCTestCase {
         connector.last.refuse(401)
         XCTAssertEqual(s.state, .closed(.wrongToken))
     }
+
+    /// By reference, the Channel list does the checking (ChannelsController), so the session waits.
+    func testAClosedAccountEndsItAndLeavesTheCheckingToTheList() {
+        let closes: [(FakeSocket) -> Void] = [{ $0.drop(code: 1000, reason: "closed") }, { $0.refuse(423) }]
+        for close in closes {
+            connector = FakeConnector()
+            let s = session()
+            s.start()
+            close(connector.last)
+            XCTAssertEqual(s.state, .closed(.accountClosed))
+            XCTAssertEqual(s.screen, .closed(.accountClosed))
+            clock.advance(by: 600)
+            XCTAssertEqual(connector.sockets.count, 1)
+        }
+    }
 }

@@ -75,7 +75,7 @@ struct RadioView: View {
                     ChannelDots(channels: radio.channels, current: radio.current)
                 }
                 stateArea
-                if canTalk && (!radio.transcripts.isEmpty || radio.pausedLine != nil) {
+                if canTalk && (!radio.transcripts.isEmpty || radio.pausedLine != nil || radio.closedLine != nil) {
                     TranscriptsView(radio: radio)
                         .frame(maxHeight: 260)
                 }

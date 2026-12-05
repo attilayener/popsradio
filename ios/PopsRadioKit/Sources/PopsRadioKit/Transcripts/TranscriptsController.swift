@@ -40,6 +40,8 @@ public final class TranscriptsController {
     public var onChange: (() -> Void)?
     /// A line for the log: each Transcript heard and sent, and why one wasn't.
     public var onLog: ((String) -> Void)?
+    /// A request got 423 `Account closed` (#450), with its wait in seconds: show CLOSED.
+    public var onAccountClosed: ((Double) -> Void)?
 
     private let now: () -> Date
     private let sleep: @Sendable (Double) async throws -> Void
@@ -129,6 +131,9 @@ public final class TranscriptsController {
                 self.onLog?("Transcript: none for spurt \(turn.spurt), Transcripts are paused")
                 self.setPaused(resumes)
                 self.onChange?()
+            case .accountClosed(let wait):
+                self.onLog?("Transcript: none for spurt \(turn.spurt), the Account is closed")
+                self.onAccountClosed?(wait)
             case .failed(let why):
                 self.onLog?("Transcript failed: spurt \(turn.spurt): \(why)")
             }
@@ -158,6 +163,7 @@ public final class TranscriptsController {
                 self.list += older.reversed().filter { t in !self.list.contains { Self.same($0, t) } }
             case .failure(let f):
                 self.onLog?("Older Transcripts failed: \(f.words)")
+                if let wait = f.accountClosedWait { self.onAccountClosed?(wait) }
             }
             self.onChange?()
         }

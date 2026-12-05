@@ -255,6 +255,34 @@ final class TranscriptsControllerTests: XCTestCase {
         XCTAssertNil(c.pausedLine())
     }
 
+    // MARK: - A closed Account (#450)
+
+    func closedAnswer(_ retryAfter: String) -> HTTPAnswer {
+        TranscriptsFakeHTTP.json(423, #"{"error":"Account closed"}"#, headers: ["retry-after": retryAfter])
+    }
+
+    func testA423FromTranscribeSaysTheAccountIsClosedWithItsWait() async {
+        let c = controller()
+        var waits: [Double] = []
+        c.onAccountClosed = { waits.append($0) }
+        http.queue(closedAnswer("90"))
+        await c.turnEnded(turn)?.value
+        XCTAssertEqual(waits, [90])
+        XCTAssertEqual(http.sent.count, 1, "never sent again")
+        XCTAssertFalse(logs.contains { $0.hasPrefix("Transcript failed") }, "\(logs)")
+    }
+
+    func testA423FromOlderTranscriptsSaysTheAccountIsClosed() async {
+        let c = controller()
+        var waits: [Double] = []
+        c.onAccountClosed = { waits.append($0) }
+        c.heard(.transcripts([tr(5, "Five", at: 500)]))
+        http.queue(closedAnswer("120"))
+        await c.loadOlder()?.value
+        XCTAssertEqual(waits, [120])
+        XCTAssertEqual(c.list.map(\.text), ["Five"], "the list is kept")
+    }
+
     // MARK: - Transcripts paused
 
     func testA429PausesUntilResumesAndThatTurnIsNeverSentAgain() async {
