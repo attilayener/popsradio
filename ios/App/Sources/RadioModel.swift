@@ -72,7 +72,7 @@ final class RadioModel: ObservableObject {
             let capture: AudioCapture = testTurn == nil
                 ? MicrophoneCapture()
                 : ToneCapture(clock: DispatchSessionClock(), now: now) // the simulator has no microphone
-            let t = TalkController(capture: capture, sink: s, now: now)
+            let t = TalkController(capture: capture, sink: s, now: now, sendCodec: settings.sendCodec)
             t.onLog = { NSLog("PopsRadio: %@", $0) }
             // The connector, the clocks and the capture all deliver on the main queue.
             t.onChange = { [weak self] in MainActor.assumeIsolated { self?.refresh() } }

@@ -158,6 +158,16 @@ struct SettingsView: View {
                 } footer: {
                     Text("Typed once and kept in this iPhone's Keychain.")
                 }
+                Section {
+                    Toggle("Send Opus", isOn: Binding(
+                        get: { settings.sendCodec == .opus },
+                        set: { settings.sendCodec = $0 ? .opus : .pcm16 }
+                    ))
+                } header: {
+                    Text("Audio")
+                } footer: {
+                    Text("Opus is codec 1, about 27 kbit/s. Off sends raw sound, codec 0, ten times as much. Every Radio plays both.")
+                }
                 #if DEBUG
                 Section {
                     TextField("http://127.0.0.1:8787", text: $settings.service)

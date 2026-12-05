@@ -31,6 +31,18 @@ public enum Codec1 {
     }
 }
 
+extension Codec {
+    /// The send-codec setting as text, as the R1 takes it (SendCodec.kt): "1" or "opus" for
+    /// codec 1, "0" or "pcm" for codec 0, nil for anything else.
+    public init?(setting: String?) {
+        switch setting?.trimmingCharacters(in: .whitespaces).lowercased() {
+        case "1", "opus": self = .opus
+        case "0", "pcm": self = .pcm16
+        default: return nil
+        }
+    }
+}
+
 /// One Turn's encoder: 320 samples in, one Opus packet out. Made fresh at each press.
 public protocol Codec1Encoding: AnyObject {
     /// 20 ms of 16 kHz mono to one packet, or nil if the encoder couldn't.

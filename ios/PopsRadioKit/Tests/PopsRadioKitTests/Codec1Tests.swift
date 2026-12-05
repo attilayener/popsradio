@@ -81,6 +81,15 @@ final class Codec1Tests: XCTestCase {
         XCTAssertEqual(d.decode(packets[6])?.count, 320, "and the next packet decodes after it")
     }
 
+    func testTheSendCodecSettingReadsAsTheR1s() {
+        XCTAssertEqual(Codec(setting: "1"), .opus)
+        XCTAssertEqual(Codec(setting: " Opus "), .opus)
+        XCTAssertEqual(Codec(setting: "0"), .pcm16)
+        XCTAssertEqual(Codec(setting: "pcm"), .pcm16)
+        XCTAssertNil(Codec(setting: "2"))
+        XCTAssertNil(Codec(setting: nil))
+    }
+
     func testTheDecoderRejectsWhatIsntOne20msPacket() throws {
         let d = try Codec1Decoder()
         XCTAssertNil(d.decode(Data()), "empty")
