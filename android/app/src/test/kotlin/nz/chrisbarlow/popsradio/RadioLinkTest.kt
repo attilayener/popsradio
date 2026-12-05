@@ -47,6 +47,12 @@ class RadioLinkTest {
         assertEquals("""{"alg":"Ed25519","model":"R1"}""", s.bodies.single())
     }
 
+    @Test fun aPhoneSaysItIsAnAndroid() {
+        val s = Service(answer(200, """{"state":"paired","name":"Pat's phone"}"""))
+        RadioLink("wss://h", keys, s, model = "Android") { clock }.pair()
+        assertEquals("""{"alg":"Ed25519","model":"Android"}""", s.bodies.single())
+    }
+
     @Test fun pairedGivesTheName() =
         assertEquals(RadioLink.Pair.Paired("Kitchen R1"), link(Service(answer(200, """{"state":"paired","name":"Kitchen R1"}"""))).pair())
 
@@ -133,6 +139,37 @@ class RadioLinkTest {
 
     @Test fun theListIsBusyAfter429() =
         assertEquals(RadioLink.Listed.Busy(1_000), link(Service(answer(429, null, "Retry-After" to "1"))).channels())
+
+    // RFC 0008: the Account is closed. The Radio keeps its key and its list, and waits Retry-After.
+    @Test fun aClosedAccountsListWaitsRetryAfter() =
+        assertEquals(
+            RadioLink.Listed.Closed(120_000),
+            link(Service(answer(423, """{"error":"Account closed"}""", "Retry-After" to "120"))).channels(),
+        )
+
+    @Test fun aClosedAccountWithoutRetryAfterWaitsAMinute() =
+        assertEquals(RadioLink.Listed.Closed(60_000), link(Service(answer(423, """{"error":"Account closed"}"""))).channels())
+
+    @Test fun aClosedAccountKeepsTheKeyAndTheList() {
+        val s = Service(
+            answer(200, listJson, "ETag" to "\"7\""),
+            answer(423, """{"error":"Account closed"}""", "Retry-After" to "60"),
+            answer(304, null, "ETag" to "\"7\""),
+        )
+        val l = link(s)
+        l.channels(); l.channels()
+        assertEquals("opened again, the same list", RadioLink.Listed.Got("Kitchen R1", listed, changed = false), l.channels())
+        assertEquals("\"7\"", s.asked[2].third["If-None-Match"])
+        assertEquals(0, keys.made)
+    }
+
+    @Test fun afterErasureTheListIsThePairingScreen() {
+        val s = Service(answer(423, """{"error":"Account closed"}""", "Retry-After" to "60"), answer(403, """{"error":"Not paired"}"""))
+        val l = link(s)
+        l.channels()
+        assertEquals(RadioLink.Listed.Pairing, l.channels())
+        assertEquals(0, keys.made)
+    }
 
     @Test fun aJoinIsSignedWithTheTokenAndNoName() {
         val url = link(Service()).joinUrl("aaa", "t+1")

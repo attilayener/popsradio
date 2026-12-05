@@ -19,6 +19,7 @@ data class Channel(val ref: String, val name: String)
  * - **410 Removed:** the key is refused for good, so it makes a new one ([Keys.renew]).
  * - **403 Not paired**, or an empty list: the pairing screen.
  * - **429:** wait for `Retry-After`.
+ * - **423 Account closed:** keep the key and the list, and wait for `Retry-After` (RFC 0008).
  * - **304:** the list sent with the last `ETag` still holds.
  *
  * Plain Kotlin, for the JVM tests: the HTTP is [Http], blocking, so call it off the main thread.
@@ -27,6 +28,8 @@ class RadioLink(
     serviceUrl: String,
     private val keys: Keys,
     private val http: Http,
+    /** What kind of Radio this is (Overline's `model`), shown to the Admin: `R1`, or `Android` for the phone (#427). */
+    model: String = "R1",
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     interface Keys {
@@ -59,8 +62,13 @@ class RadioLink(
         data object Pairing : Listed
         data object Removed : Listed
         data class Busy(val ms: Long) : Listed
+        /** 423 Account closed (RFC 0008): CLOSED, and ask again in [ms]. The key and the list are kept. */
+        data class Closed(val ms: Long) : Listed
         data class Problem(val why: String) : Listed
     }
+
+    /** The pairing request's body. [model] is a plain word, so it needs no escaping. */
+    private val pairBody = """{"alg":"Ed25519","model":"$model"}""".toByteArray()
 
     /** The service's clock minus ours, from the last `Date` seen (RFC 0003, "Clocks"). */
     @Volatile var offset = 0L
@@ -75,7 +83,7 @@ class RadioLink(
 
     /** `POST /radio/pair`: register the key, or ask whether an Admin has added it. */
     @Synchronized fun pair(): Pair {
-        val a = request("POST", "$https/radio/pair", PAIR_BODY)
+        val a = request("POST", "$https/radio/pair", pairBody)
         if (a.status == 200) {
             val j = json(a.body)
             when (j?.optString("state")) {
@@ -116,6 +124,7 @@ class RadioLink(
             403 -> { forget(); Listed.Pairing }
             410 -> { forget(); Listed.Removed }
             429 -> Listed.Busy(retryMs(a, 1_000))
+            423 -> Listed.Closed(ChannelPlan.closedWait(a.headers["retry-after"]))
             else -> Listed.Problem(problem(a))
         }
     }
@@ -180,9 +189,6 @@ class RadioLink(
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     companion object {
-        /** What this Radio is, shown to the Admin in the Portal. */
-        private val PAIR_BODY = """{"alg":"Ed25519","model":"R1"}""".toByteArray()
-
         /** A Channel's reference (docs/protocol.md "Connecting"). */
         private val REF = Regex("[A-Za-z0-9_-]{1,64}")
 

@@ -5,14 +5,17 @@
 import { admin, portalApi } from "./admin";
 import { joinByReference } from "./by-reference";
 import { radioChannels } from "./channel-list";
+import { radioPush } from "./push";
 import { CHANNEL_RE, validName } from "./params";
 import { agree, NO_VERSION } from "./subprotocol";
 import { identify } from "./identity";
 import { accountOf, registerOf } from "./which-account";
 import { transcribe, transcripts } from "./transcribe";
 import { radioPair } from "./radio";
+import { radioSignIn, radioSignOut } from "./sign-in";
 import { betaPublic, stewardApi } from "./beta";
 import { addPaused } from "./quota";
+import { closedJoin } from "./closed";
 
 export { Channel } from "./channel";
 export { Account } from "./account";
@@ -49,11 +52,17 @@ export const ROUTES: Route[] = [
   { path: "/transcribe", methods: ["POST", "OPTIONS"], handle: transcribe },
   { path: "/transcripts", methods: ["GET", "OPTIONS"], handle: transcripts },
   { path: "/radio/pair", methods: ["POST", "OPTIONS"], handle: radioPair },
+  // A Person signs in on a Radio, and the Radio signs out (#321, docs/protocol.md "Signing In"). GET sends a browser back to talk.html.
+  { path: "/radio/sign-in", methods: ["GET", "HEAD", "POST"], handle: radioSignIn },
+  { path: "/radio/sign-out", methods: ["POST", "OPTIONS"], handle: radioSignOut },
   { path: "/radio/channels", methods: ["GET", "OPTIONS"], handle: radioChannels },
+  // A paired Radio's Push token, for waking it when a Turn starts (#312, RFC 0005).
+  { path: "/radio/push", methods: ["POST", "OPTIONS"], handle: radioPush },
   { path: "/ref/:reference/ws", methods: ["GET"], handle: joinByReference },
   { path: "/admin/channels", methods: ["GET", "POST"], handle: admin },
   { path: "/admin/channels/order", methods: ["PUT"], handle: admin },
   { path: "/admin/channels/:ref", methods: ["PATCH", "DELETE"], handle: admin },
+  { path: "/admin/channels/:ref/region", methods: ["PUT"], handle: admin }, // #415
   { path: "/admin/channels/:ref/members", methods: ["GET"], handle: admin },
   { path: "/admin/channels/:ref/members/:radio", methods: ["PUT", "DELETE"], handle: admin },
   { path: "/admin/changes", methods: ["GET"], handle: admin },
@@ -65,6 +74,7 @@ export const ROUTES: Route[] = [
   { path: "/portal/api/channels", methods: ["GET", "POST"], handle: portalApi },
   { path: "/portal/api/channels/order", methods: ["PUT"], handle: portalApi },
   { path: "/portal/api/channels/:ref", methods: ["PATCH", "DELETE"], handle: portalApi },
+  { path: "/portal/api/channels/:ref/region", methods: ["PUT"], handle: portalApi }, // moving a Channel to another region (#415)
   { path: "/portal/api/channels/:ref/members", methods: ["GET"], handle: portalApi },
   { path: "/portal/api/channels/:ref/members/:radio", methods: ["PUT", "DELETE"], handle: portalApi },
   { path: "/portal/api/changes", methods: ["GET"], handle: portalApi },
@@ -151,6 +161,7 @@ async function join(request: Request, env: Env, url: URL): Promise<Response> {
   if (account === null) return new Response("No such Account\n", { status: 404 });
   const reg = registerOf(env, account);
   const found = await reg.resolve(channel);
+  if (found === "closed") return closedJoin(); // the Account is closed (#447), whatever the name
   if (found === "unknown") return new Response("No such Channel\n", { status: 400 });
   if (found === "archived") return new Response("The Channel is archived\n", { status: 400 });
 
@@ -160,6 +171,9 @@ async function join(request: Request, env: Env, url: URL): Promise<Response> {
   // and, while the Account's Transcripts are paused, when they resume (RFC 0007).
   const inner = new URL("https://channel/ws");
   inner.searchParams.set("name", name);
+  // Where the Channel is, so a Turn on it can wake its Radios (#312).
+  inner.searchParams.set("account", account);
+  inner.searchParams.set("ref", found.ref);
   await addPaused(inner, reg, env);
   const stub = env.CHANNEL.get(env.CHANNEL.idFromName(found.object));
   return stub.fetch(new Request(inner, request));

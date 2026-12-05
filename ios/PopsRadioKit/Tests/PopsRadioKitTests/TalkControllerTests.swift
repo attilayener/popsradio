@@ -65,9 +65,10 @@ final class TalkControllerTests: XCTestCase {
         logs = []
     }
 
-    /// A controller on the Channel, as sender 7.
+    /// A controller on the Channel, as sender 7, sending codec 0 so a test can read the samples
+    /// (Codec1TalkTests send codec 1).
     func linked() -> TalkController {
-        let t = TalkController(capture: capture, sink: sink, now: { [unowned self] in now })
+        let t = TalkController(capture: capture, sink: sink, now: { [unowned self] in now }, sendCodec: .pcm16)
         t.onLog = { [unowned self] in logs.append($0) }
         t.linkChanged(up: true)
         return t
@@ -86,6 +87,28 @@ final class TalkControllerTests: XCTestCase {
         XCTAssertTrue(capture.running)
         XCTAssertEqual(t.floor.state, .requesting)
         XCTAssertEqual(t.screen, .waiting)
+    }
+
+    func testEachPressThatAsksForTheFloorStartsATurn() {
+        let t = linked()
+        var started = 0
+        t.onTurnStarted = { started += 1 }
+        t.press()
+        XCTAssertEqual(started, 1, "at the press, before the grant (#305)")
+        t.heard(.granted)
+        t.release()
+        XCTAssertEqual(started, 1)
+        t.press()
+        XCTAssertEqual(started, 2)
+    }
+
+    func testAPressOffTheChannelStartsNoTurn() {
+        let t = TalkController(capture: capture, sink: sink, now: { 0 })
+        var started = 0
+        t.onTurnStarted = { started += 1 }
+        t.press()
+        XCTAssertEqual(sink.messages, [], "no link: no floor")
+        XCTAssertEqual(started, 0)
     }
 
     func testAudioBeforeTheGrantIsHeldThenSentFromSeqZeroAndGoesOnLive() {
@@ -170,7 +193,7 @@ final class TalkControllerTests: XCTestCase {
         XCTAssertFalse(capture.running)
         XCTAssertEqual(sink.wire, ["floor", "frame", "frame", "end"])
         XCTAssertEqual(t.floor.state, .ready)
-        XCTAssertTrue(logs.contains("Turn sent: spurt 0, 2 Frames (0.04 s)"), "\(logs)")
+        XCTAssertTrue(logs.contains("Turn sent: spurt 0, 2 Frames (0.04 s), codec 0"), "\(logs)")
     }
 
     func testEachFloorIsTheNextSpurtAndSeqStartsAgain() {

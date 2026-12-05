@@ -30,6 +30,7 @@ normative:
 
 informative:
   RFC6562:
+  RFC4918:
   RFC6585:
   RFC8446:
   CLIENT-BEHAVIOUR:
@@ -44,6 +45,10 @@ informative:
     title: "Overline RFC 0004: The Channel list and joining by reference"
     target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0004-channel-list-and-join-by-reference.md
     date: 2026-12-05
+  OVERLINE-RFC0005:
+    title: "Overline RFC 0005: Waking a Radio for a Turn"
+    target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0005-waking-a-radio.md
+    date: 2026-12-05
   OVERLINE-RFC0006:
     title: "Overline RFC 0006: A signed-in Person's Radio"
     target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0006-signed-in-radio.md
@@ -52,6 +57,22 @@ informative:
     title: "Overline RFC 0007: Telling a Radio its Account's Transcripts are paused"
     target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0007-transcripts-paused.md
     date: 2026-12-05
+  OVERLINE-RFC0008:
+    title: "Overline RFC 0008: Telling a Radio its Account is closed"
+    target: https://github.com/cgbarlow/popsradio/blob/main/docs/rfcs/0008-account-closed.md
+    date: 2026-12-06
+  APNS:
+    title: "Sending notification requests to APNs"
+    target: https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns
+    author:
+      - org: Apple Inc.
+    date: false
+  APPLE-PTT:
+    title: "Creating a Push to Talk app"
+    target: https://developer.apple.com/documentation/pushtotalk/creating-a-push-to-talk-app
+    author:
+      - org: Apple Inc.
+    date: false
 
 --- abstract
 
@@ -61,7 +82,8 @@ WebSocket to a Channel service, which grants the Floor to one Talker at a time a
 passes that Talker's audio Frames to every other Member unchanged. This document
 specifies the connection, the JSON control messages, the binary audio Frame, the
 turn-taking rules, the Transcript and Private features, and how a Radio signs its
-requests with its own key, is paired or signed in, and learns its Channels.
+requests with its own key, is paired or signed in, learns its Channels, is
+woken to hear a Turn from its start, and is told when its Account is closed.
 
 --- middle
 
@@ -181,6 +203,10 @@ Transcript:
 : The words of one Turn, made once from the Talker's recording and sent to every
   Member of the Channel.
 
+Push token:
+: A token a platform's push service gives a Radio, which the service uses to
+  wake that Radio when a Turn starts ({{waking-a-radio}}).
+
 Sender id:
 : A small integer the service gives each connection, used in control messages
   (`id`, `who`, `you`) and in the Frame header (`sender`).
@@ -214,6 +240,7 @@ Channel name is accepted only during the move to references
 | `channel` | The Channel name: 1 to 32 characters from `a-z`, `0-9` and `-`. The service resolves it within the one Account |
 | `name` | By name only: the name others see and hear, 1 to 32 characters, percent-encoded {{RFC3986}}. By reference it is not sent: the service takes the Member's name from the Radio's record, the `radio` of its Channel list, and ignores a `name` sent anyway |
 | `token` | The shared test token ({{hack-day-shortcuts}}). Sent in the query because browsers cannot set headers on a WebSocket |
+| `replay` | By reference only, optional: `1` asks for the Channel's kept Turn from its start ({{hearing-a-turn-from-its-start}}). Inside the signed query like any other parameter. The join by name ignores it |
 | `key`, `ts`, `nonce`, `sig` | By reference only: the signature ({{signing-a-request}}), with method `GET`, path `/ref/<ref>/ws` and no body |
 {: title="Connection URL parts"}
 
@@ -234,17 +261,19 @@ The service MUST answer before the upgrade with HTTP {{RFC9110}} status:
 | 400 | `The Channel is archived` | By name, the Channel is archived |
 | 400 | `Bad reference` | `ref` does not match the rule above |
 | 400 | `No supported Overline version` | No supported Overline version ({{subprotocol}}) |
-| 400 | | By reference, a signature parameter missing or malformed ({{signing-a-request}}) |
+| 400 | | By reference, a signature parameter missing or malformed ({{signing-a-request}}), or `replay` with a value other than `1` |
 | 401 | | A wrong token; or, by reference, `Bad signature`, `Clock` or `Replayed` ({{signing-a-request}}) |
 | 403 | `Not paired` | By reference, the key is not paired ({{unknown-and-removed-keys}}) |
 | 404 | `No such Channel` | By reference, no Channel has this reference, or it was deleted |
 | 404 | `The Channel is archived` | By reference, the Channel is archived |
 | 409 | `Channel full` | Ten Members are already on the Channel |
 | 410 | `Removed` | By reference, the key was removed ({{unknown-and-removed-keys}}) |
+| 423 | `Account closed` | The Radio's Account is closed, or by name, the Channel is in a closed Account ({{closed-accounts}}). Carries `Retry-After` in seconds |
 {: title="Answers before the upgrade"}
 
 A browser cannot see these codes, only that the connection failed. On 404 a
-Radio fetches its Channel list again ({{the-channel-list}}).
+Radio fetches its Channel list again ({{the-channel-list}}). On 423 it waits
+`Retry-After` ({{closed-accounts}}).
 
 A Radio that joins by reference and a Radio that joins by name land on the same
 Channel when the name resolves to that reference, and hear each other. Nothing
@@ -257,9 +286,15 @@ connection and opens a new one. A Channel holds up to ten Members.
 There is no client "join" message: the URL does that job, and `joined`
 ({{joined}}) is the answer.
 
-**Archived and deleted Channels.** When an Admin archives or deletes a Channel,
-the service closes every connection to it with status code 1000 and the reason
-`archived` or `deleted`. A paired Radio then fetches its Channel list again.
+**Archived and deleted Channels, and closed Accounts.** When an Admin archives or
+deletes a Channel, the service closes every connection to it with status code
+1000 and the reason `archived` or `deleted`. A paired Radio then fetches its
+Channel list again. When an Account is closed ({{closed-accounts}}), the service
+closes every connection on every one of its Channels with status code 1000 and
+the reason `closed`.
+
+A Radio MUST treat a close with a reason it does not know as a drop, and
+reconnect with its usual backoff ({{reconnecting}}).
 
 ## Subprotocol
 
@@ -405,8 +440,8 @@ requests that took it before keyed Radios take it now: the WebSocket join,
 token as well, inside the signed query. The service checks the token as before
 and the signature as above, and refuses a request whose signature fails even if
 the token is right. `POST /radio/pair`, `POST /radio/sign-in`,
-`POST /radio/sign-out` and `GET /radio/channels` take no token: the signature is
-enough, with the Person's sign-in for `/radio/sign-in`.
+`POST /radio/sign-out`, `GET /radio/channels` and `POST /radio/push` take no
+token: the signature is enough, with the Person's sign-in for `/radio/sign-in`.
 
 **Clocks.** Every answer from the service MUST carry an HTTP `Date` header
 (Section 6.6.1 of {{RFC9110}}). A Radio SHOULD keep the difference between its
@@ -423,6 +458,7 @@ service:
 | `POST /radio/sign-in` | {{signing-in}} |
 | `POST /radio/sign-out` | {{signing-out}} |
 | `GET /radio/channels` | {{the-channel-list}} |
+| `POST /radio/push` | {{registering-a-push-token}} |
 | The WebSocket join by reference, `/ref/<ref>/ws` | {{connecting}} |
 | `POST /transcribe` and `GET /transcripts` with `ref` | {{transcripts}} |
 {: title="Signed requests"}
@@ -447,6 +483,12 @@ endpoint: `Not paired`, `Removed`, `Bad signature`, `No such Channel`. On the
 endpoints under `/radio/` and on `/transcribe` and `/transcripts`, an error
 answer is JSON, as in `{"error":"Not paired"}`. On the WebSocket join it is a
 plain-text line. Each is how that endpoint's other refusals already are.
+
+**A closed Account comes after the key.** For a paired key whose Account is
+closed, the service answers **423** `Account closed` with `Retry-After`
+({{closed-accounts}}), after the checks above and before it looks at the
+Channel or anything else the request asks for. A removed key still gets 410,
+and an unknown one 403.
 
 When an Admin removes a Radio, the service marks its key removed and keeps that
 mark for good. It SHOULD close the Radio's open connections. A Radio that signs
@@ -506,6 +548,10 @@ with or without Channels:
 | 410 | `Removed`: this key was removed. Make a new one and register that |
 | 429 | `Too many` (below). Carries `Retry-After` in seconds |
 {: title="/radio/pair answers"}
+
+`/radio/pair` answers the same while a key's Account is closed
+({{closed-accounts}}): a paired key is still paired, and its Radio then gets
+423 from its Channel list.
 
 **The Pairing code** is six characters drawn uniformly at random from this
 alphabet of 30:
@@ -672,11 +718,17 @@ from the Person's email, since every Member on a Channel sees and hears it.
 | 409 | `Name taken` | `name` is another Radio's in the Account | Asks the person for another name |
 | 410 | `Removed` | The key was removed, or signed out | Makes a new key and signs in with that, once |
 | 415 | | `Content-Type` is not `application/json` | Its own fault: logs it |
+| 423 | `Account closed` | `account` names a closed Account, or it is absent and the Person's only Account is closed ({{closed-accounts}}). Carries `Retry-After` in seconds | Shows that the Account is closed |
 | 429 | `Too many` | Over the limits below. Carries `Retry-After` in seconds | Waits |
 {: title="/radio/sign-in answers"}
 
 Every answer is JSON, with a `Date` header, as on the other endpoints under
 `/radio/` ({{unknown-and-removed-keys}}). A refusal binds nothing.
+
+**A closed Account is refused.** A Person cannot sign a Radio in to an Account
+while it is closed ({{closed-accounts}}): the service answers 423 and binds
+nothing. A `choose` answer still lists a closed Account, since the Person knows
+their Accounts anyway, and choosing it gets the 423.
 
 **A key paired by code is refused.** A Radio already paired with a Pairing code
 gets 409 `Already paired`, and is not linked to the Person by signing in. An
@@ -731,7 +783,8 @@ reason `removed`. It answers:
 ~~~
 
 The Radio then forgets its key, makes a new one ({{the-key-pair}}), and shows
-its pairing screen, as after a 410.
+its pairing screen, as after a 410. A Radio may sign out while its Account is
+closed ({{closed-accounts}}): giving up a key is always allowed.
 
 | Status | Body | When |
 |---|---|---|
@@ -809,6 +862,7 @@ is enough. The service answers with the Radio's Channels and an `ETag`:
 | 400, 401 | A signature problem ({{signing-a-request}}) |
 | 403 | `Not paired`: show the pairing screen ({{unknown-and-removed-keys}}) |
 | 410 | `Removed`: make a new key and show the pairing screen ({{unknown-and-removed-keys}}) |
+| 423 | `Account closed`: the Radio's Account is closed ({{closed-accounts}}), in place of the list. Carries `Retry-After` in seconds |
 | 429 | `Too many`: at most one a second per key. Carries `Retry-After` in seconds |
 {: title="/radio/channels answers"}
 
@@ -831,13 +885,270 @@ Person's Channels ({{following-a-person}}).
   ({{following-a-person}});
 - after a `channels` message ({{channels}});
 - after a join by reference is refused with 404 ({{connecting}}), or a
-  `/transcribe` or `/transcripts` by reference is ({{transcripts}});
+  `/transcribe` or `/transcripts` by reference is ({{transcripts}}), or a
+  `/radio/push` is ({{registering-a-push-token}});
 - after the service closes its connection with the reason `archived` or
   `deleted` ({{connecting}});
+- while its Account is closed, every `Retry-After`, as {{closed-accounts}}
+  says;
 - at least once an hour while it is running, with `If-None-Match`.
 
 What a Radio does with a new list, such as staying on a renamed Channel, is
 client behaviour and not part of this specification. It is in {{CLIENT-BEHAVIOUR}}.
+
+# Waking a Radio
+
+A Radio that is not in use may hold no connection: a phone suspends an app soon
+after it leaves the screen, and its WebSocket goes with it. Such a Radio hears
+nothing. This section lets the service wake it when a Turn starts, and lets it
+hear that Turn from its first word once it is on the Channel. It has three parts:
+a paired Radio registers a Push token for one of its Channels
+({{registering-a-push-token}}); the service pushes to it when a Turn starts there
+({{when-the-service-pushes}}); and the woken Radio joins asking for the Turn from
+its start ({{hearing-a-turn-from-its-start}}). The reasons for the choices below
+are in {{OVERLINE-RFC0005}}.
+
+A Radio that does none of this, such as one that stays on the Channel while in
+use, never registers and never asks, and sees no change.
+
+## Registering a Push Token
+
+A paired Radio registers a token with a signed request ({{signing-a-request}})
+to the service host. It carries no shared test token: the signature is enough,
+as for `/radio/channels`.
+
+~~~
+POST /radio/push?key=<key>&ts=<ts>&nonce=<nonce>&sig=<sig>
+Content-Type: application/json
+
+{"kind":"apns-ptt","token":"5f1c0e...9a","env":"production",
+ "ref":"3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21"}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `kind` | string | What the token is for. `apns-ptt`: an APNs token from Apple's Push to Talk framework {{APPLE-PTT}}. Other kinds come by RFC |
+| `token` | string or `null` | The token, as the platform gave it: for `apns-ptt`, its bytes in lowercase hex, 2 to 400 characters. `null` clears the Radio's token |
+| `env` | string | `apns-ptt` only: `production` or `sandbox`, the APNs environment the app was signed for. A TestFlight or App Store build is `production`; a development build is `sandbox` |
+| `ref` | string | The Channel to be woken for, exactly as the Radio's Channel list gave it ({{the-channel-list}}). Absent when `token` is `null` |
+{: title="/radio/push request"}
+
+**One token per Radio, for one Channel.** A Radio has at most one token. A new
+registration replaces the old one, whatever its `kind`, `env` or `ref`. A Radio
+that wants to be woken for another Channel registers again with that `ref`.
+
+The service answers:
+
+~~~ json
+{"state":"registered"}
+~~~
+
+or, for `"token":null`, `{"state":"cleared"}`. Clearing a Radio that has no
+token is not an error.
+
+| Status | Body | When |
+|---|---|---|
+| 200 | `registered` or `cleared` | Above |
+| 400 | `Bad push` | The body is not JSON, a field is missing or breaks its rule, or `kind` is one the service does not know |
+| 400, 401 | | A signature problem ({{signing-a-request}}) |
+| 403 | `Not paired` | ({{unknown-and-removed-keys}}) |
+| 404 | `No such Channel` | `ref` is not on the Radio's Channel list. The Radio fetches its list again ({{the-channel-list}}) |
+| 410 | `Removed` | ({{unknown-and-removed-keys}}) |
+| 423 | `Account closed` | The Radio's Account is closed ({{closed-accounts}}). Carries `Retry-After` in seconds |
+| 429 | `Too many` | More than 10 a minute from this key. Carries `Retry-After` in seconds |
+{: title="/radio/push answers"}
+
+**When a Radio registers.** A Radio SHOULD register each time the platform
+gives it a new token, each time it changes the Channel it is to be woken for,
+and each time it comes to the foreground with a token, so that the service's
+copy stays fresh. It clears its token when it stops being woken, such as on
+leaving the Push to Talk channel. On a **410** it makes a new key, as always
+({{the-key-pair}}), and needs to clear nothing: the service has already
+forgotten the token.
+
+**When the service forgets a token,** without being asked:
+
+- the Radio is removed, signs out, or is removed with its Person
+  ({{unknown-and-removed-keys}});
+- `ref` leaves the Radio's Channel list: unlinked, archived or deleted;
+- the Account is erased;
+- for `apns-ptt`, APNs answers `410`, or `400` with `BadDeviceToken` or
+  `DeviceTokenNotForTopic`.
+
+Only paired Radios register. A Radio that joins by name has no key and no
+Channel list, and cannot be woken.
+
+## When the Service Pushes
+
+When it sends `granted` for a Turn, the service sends one push to every Radio
+with a token registered for that Channel's reference that has no open
+connection to the Channel. It never pushes:
+
+- to the Talker's Radio;
+- to a Radio on the Channel now, joined by reference;
+- more than once to a Radio for one Turn;
+- more than 20 times to one Radio in any minute. Pushes past that are dropped,
+  not queued;
+- while the Account is closed ({{closed-accounts}}).
+
+The push goes out after `granted` and `talking` have been sent, and MUST NOT
+delay them. It is sent once: the service does not retry a failed push, because
+a late wake is no use.
+
+**For `apns-ptt`,** the push is an APNs request {{APNS}} to
+`api.push.apple.com`, or `api.sandbox.push.apple.com` for `env` `sandbox`, with
+token-based authentication:
+
+| Header | Value |
+|---|---|
+| `apns-push-type` | `pushtotalk` |
+| `apns-topic` | The app's bundle id with `.voip-ptt` added, such as `nz.chrisbarlow.popsradio.voip-ptt`. The service's setting, not the Radio's |
+| `apns-priority` | `10` |
+| `apns-expiration` | `0` |
+{: title="APNs headers for a Push to Talk push"}
+
+The push payload is the same for every kind:
+
+~~~ json
+{"ref":"3f9c0a1e5b7d4c2a9e8f1b6d0c4a7e21"}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `ref` | string | The Channel a Turn has started on |
+{: title="Push payload"}
+
+That is all it carries: no Talker's name, no sender id, no `spurt`, no words,
+and never audio. A Radio MUST ignore payload fields it does not know, so that
+later RFCs can add to them.
+
+**The woken Radio.** Apple's framework requires the app to answer the push at
+once, without the network, with the participant to show {{APPLE-PTT}}. The
+Radio shows the Channel name from its own Channel list as the participant. It
+then joins `ref` with `replay=1` ({{hearing-a-turn-from-its-start}}), and once
+`replay` names the Talker it shows their name instead. A Radio answers a payload
+whose `ref` is not on its list, or that it cannot read, by leaving the Push to
+Talk channel. What it shows is in {{CLIENT-BEHAVIOUR}}.
+
+## Hearing a Turn from Its Start
+
+**The service keeps one Turn per Channel.** From `granted`, it keeps a copy of
+each Frame it forwards for the Turn, in order, exactly as forwarded. It keeps
+them while the Turn goes on and for **10 seconds after its `end`**, then drops
+them. A new `granted` drops the last Turn's Frames at once, so it never holds
+more than one Turn. It keeps at most **3,000 Frames** (60 seconds, the Turn
+limit, {{turn-taking}}), and none past that. The copy is kept in memory only,
+never written to storage, and a service restart loses it. This applies on a
+Private Channel too ({{private}}).
+
+**A Radio asks by joining with `replay=1`** ({{connecting}}):
+
+~~~
+wss://<service host>/ref/<ref>/ws?token=<token>&replay=1&key=<key>
+                                 &ts=<ts>&nonce=<nonce>&sig=<sig>
+~~~
+
+**What the asking Radio gets.** Straight after `joined`, `transcripts` and,
+while the Account's Transcripts are paused, `paused`, the service sends
+`replay` ({{replay}}), then the kept Frames from `seq` 0, all at once, then
+carries on as for any Member: the live Frames, `end`, and the rest. Nothing goes
+between `joined` and the last kept Frame, so no Frame is doubled or skipped at
+the join. With no Turn kept, `replay` says `frames: 0` and no kept Frame
+follows. A Radio that does not ask gets no `replay` and no kept Frames.
+
+**How the Radio plays it.** The Radio plays the kept Frames from `seq` 0 at
+normal speed, starting as for any Turn ({{CLIENT-BEHAVIOUR}}), then the live
+Frames straight after them. It hears the whole Turn, behind the other Members by
+as long as it took to come on the Channel. Its playout MUST be able to hold
+`frames` and every live Frame behind them, up to 3,000, and MUST NOT drop a kept
+Frame as late. For a Turn in progress it has caught up when `end` comes and its
+playout runs dry; for an ended Turn, after the last kept Frame.
+
+**The Floor does not change.** The late Member is a listener. `joined`'s
+`talking` names the Talker while the Turn goes on, and `floor` is answered as
+for any Member ({{turn-taking}}). The Floor can be free while the Radio is still
+playing what it was sent; what it does if its person presses then is in
+{{CLIENT-BEHAVIOUR}}. The Turn's `transcript` comes to every Member on the
+Channel, the late one included.
+
+**An older service.** A service that does not know `replay=1` may accept the
+join as a plain one ({{versioning}}). A Radio that asked treats a Frame, or any control message other
+than `transcripts` and `paused`, arriving after `joined` with no `replay` before
+it as "not replayed", and hears the live Frames only. A service that does not
+know `/radio/push` answers it 404, and the Radio cannot be woken.
+
+At most one Turn of at most 3,000 Frames is kept per Channel: about 200 KB at
+codec 1, 1.9 MB at codec 0, and 4.5 MB in the worst case of 1,500-byte Frames.
+The burst to the late Radio is the same size, once.
+
+# Closed Accounts
+
+An Account may be closed for a time, by those who run the service or by its own
+Owners. It is opened again, or erased. Why it is closed is not part of this
+protocol, and the wire has one word for it, `closed`, whatever the reason. The
+reasons for the choices below are in {{OVERLINE-RFC0008}}.
+
+**While it is closed,** the service closes every connection on its Channels with
+1000 `closed` ({{connecting}}), and answers every request for it with **423**
+`Account closed` (Section 11.3 of {{RFC4918}}) and `Retry-After`, as each
+endpoint's answers table says: the Channel list, the joins by reference and by
+name, `/transcribe` with or without a Channel, `/transcripts`, `/radio/push`
+and `/radio/sign-in`. On the endpoints under `/radio/` and on `/transcribe` and
+`/transcripts` the body is JSON. On the WebSocket join it is a plain-text line,
+as every other refusal there is:
+
+~~~
+HTTP/1.1 423 Locked
+Content-Type: application/json
+Retry-After: 60
+
+{"error":"Account closed"}
+~~~
+{: title="A signed request while the Account is closed"}
+
+~~~
+HTTP/1.1 423 Locked
+Retry-After: 60
+
+Account closed
+~~~
+{: title="A join while the Account is closed"}
+
+`Retry-After` is in whole seconds (Section 10.2.3 of {{RFC9110}}). It is the
+soonest the Radio should try again. The service sends 60 for now, and may send
+more to slow Radios down. It is a pace, not a promise of when the Account
+reopens. No answer says why the Account is closed, or when it might be erased.
+
+`POST /radio/pair` ({{pairing}}) and `POST /radio/sign-out` ({{signing-out}})
+answer as before. A signed request's signature, clock and key are checked first
+({{unknown-and-removed-keys}}), so a removed key still gets 410 and an unknown
+one 403. Nothing is sent to say the Account has opened again: it has no
+connections to send on.
+
+**A Radio that gets 423, or is closed with the reason `closed`:**
+
+- keeps its key, its Channel list and the Channel it was on, and MUST NOT show
+  its pairing screen or make a new key;
+- MUST NOT try again sooner than `Retry-After`. After a close, which carries
+  none, it waits 60 seconds;
+- tries again with the request that answers first in its own flow: a paired
+  Radio fetches its Channel list ({{the-channel-list}}), and a Radio joined by
+  name joins;
+- tries again every `Retry-After` while it is in use, and once when it comes
+  back into use. It need not try while it sleeps;
+- when an answer is not 423, carries on as that answer says. A 200 list takes
+  it back to its Channel, and a 403 `Not paired` (the Account was erased and its
+  keys with it) takes it to its pairing screen.
+
+A Radio that cannot see a refusal's status, such as a browser on a WebSocket
+join, learns that the Account is closed only from the `closed` reason. It
+reconnects with its usual backoff ({{reconnecting}}).
+
+**Once the Account is erased,** its Radio keys are gone, and every signed request
+is answered as for an unknown key: **403** `Not paired`
+({{unknown-and-removed-keys}}).
+
+What a Radio shows while its Account is closed is in {{CLIENT-BEHAVIOUR}}.
 
 # Control Messages
 
@@ -1018,6 +1329,34 @@ by name: the Account's Transcripts are paused, or have resumed early. See
 | `resumes` | integer | With `on: true` only: when they resume, in milliseconds since 1970-01-01T00:00:00Z. Absent with `on: false` |
 {: title="paused"}
 
+### replay
+
+Sent only to a Radio that joined with `replay=1`, after `joined`, `transcripts`
+and any `paused`: how many kept Frames of the Channel's last Turn follow
+straight after it. See {{hearing-a-turn-from-its-start}}.
+
+~~~ json
+{"t":"replay","who":1,"name":"Pop","spurt":7,"frames":96}
+~~~
+
+~~~ json
+{"t":"replay","who":1,"name":"Pop","spurt":7,"frames":61,
+ "ended":"end"}
+~~~
+
+~~~ json
+{"t":"replay","frames":0}
+~~~
+
+| Field | Type | Meaning |
+|---|---|---|
+| `frames` | integer | How many kept Frames follow straight after this message. `0` when no Turn is kept, and then no other field is sent |
+| `who` | integer | The Talker's sender id, as in the Frames' `sender` |
+| `name` | string | The Talker's name. For an ended Turn the Talker may be off the Channel and their sender id given to someone else, so the Radio shows this name for this Turn |
+| `spurt` | integer | The Turn's `spurt`, as in the Frames |
+| `ended` | string | Only for a Turn that has already ended: its `end` reason ({{end-from-the-service}}). No `end` follows for it: the last kept Frame is the end of the Turn |
+{: title="replay"}
+
 ### pong
 
 Sent to the Radio that pinged, in reply to `ping`.
@@ -1112,7 +1451,8 @@ The service MUST drop a Frame, without telling anyone, if the header is short or
 a `version` other than the connection's N ({{versioning}}), if the Frame is over 1,500 bytes, if `sender` is not the
 connection's own sender id, or if the sender does not hold the Floor. Otherwise it
 MUST forward the exact bytes to every other Member on the Channel, in the order
-received. The Talker never gets their own audio back.
+received, and keep a copy for a Radio that comes on the Channel late
+({{hearing-a-turn-from-its-start}}). The Talker never gets their own audio back.
 
 ## Receiving Frames
 
@@ -1213,6 +1553,7 @@ nothing.
 | 409 | The Channel is Private ({{private}}) |
 | 410 | `Removed` ({{unknown-and-removed-keys}}) |
 | 413 | Too long |
+| 423 | `Account closed`: the Account is closed ({{closed-accounts}}), with or without `ref` or `channel`. Carries `Retry-After` in seconds. The Turn has no Transcript |
 | 429 | `Transcripts paused`: the Account's quota of transcribed minutes for today is used up. The body carries `resumes`, and `Retry-After` the seconds to it. The Turn has no Transcript, and the Radio MUST NOT send it again ({{transcripts-paused}}) |
 | 502 | Transcription failed |
 {: title="/transcribe answers"}
@@ -1220,7 +1561,7 @@ nothing.
 The service checks a request in this order, and answers the first that fails:
 a body over the limit (413), by its `Content-Length` before anything is read,
 or for a signed Turn once read; the token or the signature and the key (401,
-403, 410); the parameters and the Channel (400, 404); the Channel's mode (409);
+403, 410); the Account (423); the parameters and the Channel (400, 404); the Channel's mode (409);
 the Account's quota (429); the body (413, 400); then transcription (200, 502). The service reads the body only to check a signature
 before the quota check.
 
@@ -1239,7 +1580,8 @@ A Radio coming on the Channel gets a `transcripts` message
 replaces whatever Transcripts the Radio was showing. A Radio that does not know
 the message ignores it ({{control-messages}}). While the Account's Transcripts
 are paused, a `paused` message follows straight after `transcripts`
-({{transcripts-paused}}).
+({{transcripts-paused}}). A Radio that joined with `replay=1` then gets `replay`
+and the kept Frames ({{hearing-a-turn-from-its-start}}).
 
 ## Older Transcripts
 
@@ -1267,6 +1609,7 @@ means there are no more.
 | 403 | `Not paired` ({{unknown-and-removed-keys}}) |
 | 404 | `No such Channel` or `The Channel is archived`, as for `/transcribe` |
 | 410 | `Removed` ({{unknown-and-removed-keys}}) |
+| 423 | `Account closed`, as for `/transcribe` ({{closed-accounts}}) |
 {: title="/transcripts answers"}
 
 ## Keeping Transcripts
@@ -1440,6 +1783,12 @@ sig = w-YQNopQEVxXJKB3DLP3U9W2cR7Ll32t8K_AAQn3HxX4G9cTpc20Tc4K
 The request is `GET /radio/channels?`, then the fourth line of the signed text,
 then `&sig=` and the signature.
 
+Some Ed25519 signers add randomness to each signature, as Apple's CryptoKit
+does, so their signature of this text differs from `sig` above, and from one
+signing to the next, while still verifying with `key`. Such a Radio checks its
+signed text byte for byte against the vector, that `sig` verifies with `key`,
+and that its own signature verifies. The service only verifies.
+
 # Versioning
 
 Version N of Overline is the WebSocket subprotocol `overline.v<N>`, with N a
@@ -1458,21 +1807,27 @@ first, before either side sends anything. The service drops a Frame whose
 Any change to the wire format MUST bump the version: the subprotocol, the
 `version` byte and the `v` in `joined`. Three changes are exceptions:
 
-- **A new control message.** Radios ignore messages they do not know, so adding
-  one does not bump the version (`transcript`, `transcripts`, `private`,
-  `channels` and `paused` were added this way).
+- **A new control message or close reason.** Radios ignore messages they do not
+  know, and treat a close with a reason they do not know as a drop
+  ({{reconnecting}}), so adding either does not bump the version (`transcript`,
+  `transcripts`, `private`, `channels`, `paused` and `replay` were added this
+  way, and the close reasons `removed` and `closed`).
 - **A new codec value.** A codec value added by an RFC does not bump the version,
   provided every conforming Radio is required to decode it (codec 1 was added
   this way).
 - **A new endpoint, query parameter or refusal.** A new path or query
   parameter, or a new error answer from an HTTP endpoint, does not bump the
-  version, provided nothing sent on an open connection changes and any other
-  request a Radio could already send gets the same answer as before. A Radio
-  that does not know a new path or parameter never uses it, and a service that
-  does not know it refuses it before any upgrade. A Radio that does not know a
-  new error answer treats it as the endpoint's failure (signed requests,
-  pairing, the Channel list, joining by reference, signing in and out, and the
-  quota's 429 on `/transcribe` were added this way).
+  version, provided nothing sent on the open connection of a Radio that does
+  not use it changes, and any other request a Radio could already send gets
+  the same answer as before. A Radio that does not know a new path or
+  parameter never uses it, and a service that does not know it refuses it
+  before any upgrade or, for a query parameter, ignores it. A Radio that does
+  not know a new error answer treats it as the endpoint's failure. A new query
+  parameter may change what its own sender gets on its connection, as
+  `replay=1` does, provided no other Radio's connection changes. Signed
+  requests, pairing, the Channel list, joining by reference, signing in and
+  out, the quota's 429 on `/transcribe`, `/radio/push`, `replay=1` and 423
+  `Account closed` were added this way.
 
 The service MUST accept every version that has shipped, so a Radio that missed an
 update keeps talking. How Radios of different versions share one Channel is for
@@ -1486,13 +1841,15 @@ Wire changes go through a numbered RFC in `docs/rfcs/` of the repository, accept
 by both authors (issue #146). Wording fixes, and the client behaviour in
 {{CLIENT-BEHAVIOUR}}, may be changed by either author.
 
-This version folds in six accepted RFCs: RFC 0001 from issue #149, the
+This version folds in eight accepted RFCs: RFC 0001 from issue #149, the
 `overline.v1` subprotocol; RFC 0002 from issue #54, Opus as codec 1; RFC 0003
 from issue #201, Radio keys and pairing {{OVERLINE-RFC0003}}; RFC 0004 from
 issue #202, the Channel list and joining by reference {{OVERLINE-RFC0004}};
-RFC 0006 from issue #317, a signed-in Person's Radio {{OVERLINE-RFC0006}}; and
+RFC 0005 from issue #296, waking a Radio for a Turn {{OVERLINE-RFC0005}};
+RFC 0006 from issue #317, a signed-in Person's Radio {{OVERLINE-RFC0006}};
 RFC 0007 from issue #341, telling a Radio its Account's Transcripts are paused
-{{OVERLINE-RFC0007}}.
+{{OVERLINE-RFC0007}}; and RFC 0008 from issue #390, telling a Radio its Account
+is closed {{OVERLINE-RFC0008}}.
 
 # Security Considerations
 
@@ -1550,6 +1907,26 @@ Points already decided:
   refuses on the quota before it reads the body, except to check a signed Turn's
   signature, which covers the body. That audio is not transcribed, kept or
   counted.
+- **A Radio can only be woken for its own Channels.** The service checks `ref`
+  against the Radio's Channel list when it registers a Push token, and forgets
+  the token when the Channel leaves it ({{registering-a-push-token}}).
+- **Waking cannot be used to pester.** Pushes go only on a granted Turn, which
+  only a Member on the Channel can start, once per Turn per Radio and at most 20
+  a minute ({{when-the-service-pushes}}).
+- **Audio is held a little longer.** The service already passes every Frame
+  through its memory. It now holds one Turn per Channel for as long as the Turn
+  plus 10 seconds, in memory only, never in storage or a log, on a Private
+  Channel too ({{hearing-a-turn-from-its-start}}). With end-to-end sealing, the
+  kept Frames are sealed bytes like any others.
+- **The push service's key** is a service secret, never sent to a Radio.
+- **Only a closed Account's own Radios learn it is closed.** The 423 comes after
+  the signature and key checks ({{unknown-and-removed-keys}}), so it says
+  nothing to a stranger. `/transcribe` refuses before it reads the body, so no
+  audio of a closed Account is read, transcribed or kept, and its Radios check
+  once a `Retry-After` rather than looping ({{closed-accounts}}).
+- **Erasure stays erasure.** Once an Account is erased its keys are gone, and
+  the 403 is an unknown key's answer. The service keeps no mark that a key was
+  ever in that Account, which a 410 or an answer of its own would need.
 
 # Privacy Considerations
 
@@ -1571,9 +1948,29 @@ Points already decided:
   the service never makes from the email ({{signing-in}}). A `choose` answer
   lists only the Person's own Accounts, and `No such Account` does not say
   whether an Account exists.
+- **A Push token** is kept with the Radio's record, never logged, never shown
+  to any Member, and never sent back on the wire. It is forgotten with the
+  Radio and with the Account ({{registering-a-push-token}}).
+- **What the push service learns:** the token, that a push for this app went to
+  this Radio at this time, and the Channel's reference. Not who is talking, not
+  their name, not the Channel name, and no audio or words
+  ({{when-the-service-pushes}}). The reference is opaque, but it is stable, so
+  the push service could tell that pushes to several Radios are for the same
+  Channel.
+- **Replay lets a late Member hear a Turn from before it came,** and no more
+  than it would have heard on the Channel. Only a Member that joins by
+  reference, with its own key, can ask, and every Member sees it arrive with
+  `member`. It cannot ask for an older Turn than the last, or one more than 10
+  seconds over ({{hearing-a-turn-from-its-start}}).
 - **`paused`** ({{paused}}) goes only to the Account's own Channels and carries
   no counts. Every Account resumes at the same 00:00 UTC, so `resumes` says
   nothing about the Account.
+- **Why an Account is closed is not on the wire** ({{closed-accounts}}). A Radio
+  is often held by someone who is not a Person of the Account, such as a child
+  or a grandparent. Whether those running the service suspended it or an Owner
+  is deleting it, and when it might be erased, is told to its Persons in the
+  Portal, not to everyone within earshot of a Radio. One word, `closed`, tells
+  the Radio all it needs.
 
 # IANA Considerations
 
@@ -1669,6 +2066,15 @@ RFC ({{changing-this-specification}}).
     rewording the third Versioning exception rather than moving to
     `overline.v2`: the reasons and the alternatives are in {{OVERLINE-RFC0006}}
     and {{OVERLINE-RFC0007}}.
+13. **Waking a Radio.** One Push token per Radio for one Channel, a payload
+    with only the Channel's reference, keeping the last Turn 10 seconds past its
+    `end`, the `replay` message with `frames: 0`, and staying `overline.v1`:
+    the reasons and the alternatives are in {{OVERLINE-RFC0005}}.
+14. **Closed Accounts.** One word, `closed`, for a suspension and a deletion,
+    423 on every request in place of the list, checking every `Retry-After`
+    rather than a message on reopening, no reason or date on the wire, 403
+    after erasure, and staying `overline.v1`: the reasons and the alternatives
+    are in {{OVERLINE-RFC0008}}.
 
 # Implementation Notes
 {: removeInRFC="true"}
@@ -1691,3 +2097,11 @@ on the site, top level; a phone app runs Access's Managed OAuth in the system's
 browser sheet and sends the access token it gets as `Authorization: Bearer`.
 When Access is replaced, the Radio sends the new provider's token the same way,
 and the endpoint does not change ({{signing-in}}).
+
+The reference service sends APNs pushes with token-based authentication: a
+`.p8` key kept as a service secret, never in the repository, and a JWT made
+from it reused for up to an hour, as Apple asks. APNs takes HTTP/2 only;
+whether a Cloudflare Worker's `fetch` reaches it over HTTP/2 is proved in the
+service's own tests before anything depends on it. If it cannot, a small relay
+inside the Channel service that speaks HTTP/2 sends the push, and nothing on
+the wire changes ({{when-the-service-pushes}}).

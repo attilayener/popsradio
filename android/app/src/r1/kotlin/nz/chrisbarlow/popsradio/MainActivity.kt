@@ -58,17 +58,7 @@ import java.time.LocalDate
  */
 class MainActivity : Activity(), ChannelClient.Events {
 
-    // The colours decided on #112 (docs/protocol.md "What clients show and play"). White on
-    // the amber is only about 3:1, so NOT CONNECTED and WAIT take dark text.
-    private enum class State(val word: String, val colour: Int, val dark: Boolean = false) {
-        CONNECTING("CONNECTING", Color.rgb(0x55, 0x55, 0x55)),
-        NOT_CONNECTED("NOT CONNECTED", AMBER, dark = true),
-        READY("READY", Color.rgb(0x4A, 0x4A, 0x4A)),
-        ASKING("…", Color.rgb(0x6A, 0x6A, 0x6A)),
-        TALKING("TALKING", Color.rgb(0xC6, 0x28, 0x28)),
-        WAIT("WAIT", AMBER, dark = true),
-        LISTENING("LISTENING", Color.rgb(0x2E, 0x7D, 0x32)),
-    }
+    // The states and colours decided on #112 are RadioState's, shared with the phone (#429).
 
     /** Whether the R1 is on the Channel, and what the screen shows while it isn't (#114). */
     private val onChannel = OnChannel()
@@ -102,6 +92,8 @@ class MainActivity : Activity(), ChannelClient.Events {
     /** Goes up whenever the radio screen stops or the service changes, so an answer from before is dropped. */
     private var gen = 0
     private val listBackoff = ChannelPlan.Backoff()
+    /** Whether the Account is closed, and when it may check again (RFC 0008, #448). */
+    private val closed = AccountClosed()
     private var you = 0
     /** The Members on the Channel now, and the Talker, for the strip and the who's-on panel (#126). */
     private val whosOn = WhosOn(PANEL_MS)
@@ -142,6 +134,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         if (applyExtras(intent)) {
             offChannel()
             channels = emptyList(); ref = null // another service's Channels
+            closed.opened() // and its own Accounts
             refresh()
             fetchList("the Channel service changed")
         }
@@ -186,6 +179,8 @@ class MainActivity : Activity(), ChannelClient.Events {
         if (getSystemService(PowerManager::class.java).isInteractive) offChannel()
         // The pairing screen stops asking while the screen is off or Pop has left it (RFC 0003), and asks once on the way back.
         else if (client?.live != true) gen++
+        // A closed Account needn't check while the R1 sleeps (RFC 0008): onStart checks once, when it may.
+        if (closed.isClosed) ticker.removeCallbacks(listTick)
         ticker.removeCallbacks(pollTick)
         super.onStop()
     }
@@ -196,6 +191,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         client?.stop()
         client = null
         onChannel.restarted(); whosOn.clear(); you = 0 // off the Channel: the screen mustn't say READY
+        if (closed.isClosed) onChannel.accountClosed() // still CLOSED when Pop comes back to it
         radioService(false)
     }
 
@@ -311,8 +307,15 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     /** Fetch the Channel list (RFC 0004), and be where it says: on a Channel, or on the pairing screen. */
     private fun fetchList(why: String) {
-        Log.i(TAG, "Fetching the Channel list: $why")
         ticker.removeCallbacks(listTick)
+        // While the Account is closed, never sooner than Retry-After, whatever asks (RFC 0008, #448).
+        val wait = closed.waitLeft(SystemClock.elapsedRealtime())
+        if (wait > 0) {
+            Log.i(TAG, "Not fetching the Channel list yet ($why): the Account is closed, so in ${wait / 1_000} s")
+            ticker.postDelayed(listTick, wait)
+            return
+        }
+        Log.i(TAG, "Fetching the Channel list: $why")
         ask({ link.channels() }) { got -> onList(got) }
     }
 
@@ -323,6 +326,8 @@ class MainActivity : Activity(), ChannelClient.Events {
         when (got) {
             is RadioLink.Listed.Got -> {
                 listBackoff.reset()
+                // Open again (RFC 0008): back to its Channel quietly, as after any reconnect, and the line goes.
+                if (closed.isClosed) { Log.i(TAG, "The Account is open again"); closed.opened() }
                 if (got.changed) Log.i(TAG, "Channel list for ${got.radio}: ${got.list.joinToString { "#${it.name}" }}")
                 channels = got.list; radioName = got.radio
                 val to = ChannelPlan.whereNext(got.list, ref)!!
@@ -331,14 +336,37 @@ class MainActivity : Activity(), ChannelClient.Events {
                 if (to == ref && c?.live == true) { c.label = channel; refresh() } else join(to)
                 ticker.postDelayed(listTick, ChannelPlan.LIST_EVERY_MS)
             }
-            RadioLink.Listed.Pairing, RadioLink.Listed.Removed -> showPairing()
+            // After erasure, a closed Account's 403 is the pairing screen, as for any unknown key.
+            RadioLink.Listed.Pairing, RadioLink.Listed.Removed -> { closed.opened(); showPairing() }
             is RadioLink.Listed.Busy -> ticker.postDelayed(listTick, got.ms)
+            is RadioLink.Listed.Closed -> accountClosed(got.ms, "the Channel list answered 423")
             is RadioLink.Listed.Problem -> {
                 Log.w(TAG, "Channel list: ${got.why}")
-                if (client?.live != true) { dropNote = got.why; refresh() }
-                ticker.postDelayed(listTick, listBackoff.next())
+                if (client?.live != true) { dropNote = got.why; refresh(wake = !closed.isClosed) }
+                // Still closed as far as it knows: no sooner than a closed Account's wait (RFC 0008).
+                ticker.postDelayed(listTick, if (closed.isClosed) ChannelPlan.CLOSED_WAIT_MS else listBackoff.next())
             }
         }
+    }
+
+    /**
+     * The Account is closed (RFC 0008, docs/client-behaviour.md "Account closed"): off the Channel,
+     * keeping the key, the Channel list and the Channel, and CLOSED with its line, silently. A
+     * dimmed screen stays dim and a sleeping one asleep. The list is fetched again after [retryMs].
+     */
+    private fun accountClosed(retryMs: Long, why: String) {
+        val wait = closed.closed(SystemClock.elapsedRealtime(), retryMs)
+        Log.i(TAG, "The Account is closed ($why): checking again in ${wait / 1_000} s")
+        client?.stop(); client = null
+        // Off the Channel for what may be days: no microphone service, wake lock or Wi-Fi lock.
+        radioService(false)
+        onChannel.accountClosed(); whosOn.clear(); you = 0; waiting = false; dropNote = null
+        ticker.removeCallbacks(graceOver)
+        ticker.removeCallbacks(listTick)
+        // In use, check again after the wait; asleep, onStart checks once it's back in use.
+        if (getSystemService(PowerManager::class.java).isInteractive) ticker.postDelayed(listTick, wait)
+        showTranscripts()
+        refresh(wake = false)
     }
 
     /** Off the Channel, onto the pairing screen, asking every 5 s whether an Admin has added this Radio. */
@@ -497,7 +525,7 @@ class MainActivity : Activity(), ChannelClient.Events {
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
                 cornerRadius = 24f
-                setColor(TALK_COLOUR)
+                setColor(RadioState.TALK_BUTTON)
             }
             stateListAnimator = null // no Material lift and shadow over the orange
             setOnTouchListener { _, e ->
@@ -533,7 +561,7 @@ class MainActivity : Activity(), ChannelClient.Events {
             addView(root, FrameLayout.LayoutParams(full, full))
             addView(pairing, FrameLayout.LayoutParams(full, full))
         })
-        show(State.CONNECTING)
+        show(RadioState.CONNECTING)
     }
 
     // The side button sends F9 (tools/r1/magisk-module-ptt). Ignore key repeats.
@@ -570,7 +598,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     private var drawnOn: LocalDate? = null // the day the times were drawn for: "7:51" turns into "Yesterday 7:51"
     private lateinit var modeChip: TextView
     private var chipShows: Boolean? = null // the mode the chip was last drawn for
-    private var pausedShows: String? = null // the paused line last drawn (#371)
+    private var lineShows: String? = null // the closed or paused line last drawn (RFC 0008, #371)
     private lateinit var modeLine: TextView
 
     override fun onTranscript(t: Transcript) {
@@ -615,6 +643,9 @@ class MainActivity : Activity(), ChannelClient.Events {
     /** "Transcripts paused until 13:00", or null. */
     private fun pausedLine() = client?.let { it.paused.line(it.serviceNow()) }
 
+    /** The steady line where the newest Transcript sits: the Account closed (RFC 0008), else Transcripts paused, else none. */
+    private fun steadyLine() = if (closed.isClosed) AccountClosed.LINE else pausedLine()
+
     /** The chip and the banner, as the Channel's mode says. */
     private fun showMode() {
         val c = client
@@ -639,7 +670,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         modeChip.setCompoundDrawables(icon, null, null, null)
         modeChip.background = GradientDrawable().apply {
             cornerRadius = 14f
-            if (private) setColor(PRIVATE_COLOUR) else setStroke(2, ink)
+            if (private) setColor(RadioState.PRIVATE_CHIP) else setStroke(2, ink)
         }
     }
 
@@ -647,14 +678,14 @@ class MainActivity : Activity(), ChannelClient.Events {
     private fun showTranscripts() {
         transcriptRows.removeAllViews()
         drawnOn = LocalDate.now()
-        pausedShows = pausedLine()
-        pausedShows?.let { transcriptRows.addView(pausedRow(it)) }
+        lineShows = steadyLine()
+        lineShows?.let { transcriptRows.addView(steadyRow(it)) }
         transcripts.items.forEachIndexed { i, t -> transcriptRows.addView(transcriptRow(t, newest = i == 0)) }
-        transcriptScroll.visibility = if (transcripts.items.isEmpty() && pausedShows == null) View.GONE else View.VISIBLE
+        transcriptScroll.visibility = if (transcripts.items.isEmpty() && lineShows == null) View.GONE else View.VISIBLE
     }
 
-    /** The paused line: plain, in the older Transcripts' ink, with no colour of its own. */
-    private fun pausedRow(line: String) = TextView(this).apply {
+    /** The paused or closed line: plain, in the older Transcripts' ink, with no colour of its own. */
+    private fun steadyRow(line: String) = TextView(this).apply {
         text = line
         textSize = 16f // the older Transcripts' size, so it fits one line
         setTypeface(typeface, Typeface.ITALIC)
@@ -707,7 +738,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         override fun run() {
             applyDim(); showPanel(); showMode()
             // Past midnight ("Yesterday 7:51"), or the paused line came or went (at `resumes`, #371).
-            if (drawnOn != LocalDate.now() || pausedLine() != pausedShows) showTranscripts()
+            if (drawnOn != LocalDate.now() || steadyLine() != lineShows) showTranscripts()
             ticker.postDelayed(this, 1_000)
         }
     }
@@ -730,6 +761,7 @@ class MainActivity : Activity(), ChannelClient.Events {
     /** Leave this Channel and join the next one on the Channel list, in the Portal's order (#208), and say which. */
     private fun changeChannel(by: Int) {
         if (buttonDown) return // not while talking
+        if (closed.isClosed) return // every Channel is closed with the Account, and a join would ask before Retry-After
         val from = ref ?: return // the pairing screen: no Channels to move through
         val to = ChannelPlan.wheel(channels, from, by)
         if (to == from) return
@@ -752,11 +784,13 @@ class MainActivity : Activity(), ChannelClient.Events {
         // A press off the Channel: the low double buzz, and NOT CONNECTED while it's held (#114).
         if (onChannel.pressed()) {
             cues.play(CuePlayer.Cue.BUZZ)
+            // Closed (RFC 0008): a press checks again too, at most once a minute, for someone just told it's open.
+            if (closed.pressChecks(SystemClock.elapsedRealtime())) fetchList("the talk button, while the Account is closed")
             refresh()
             return
         }
         if (c == null) return
-        show(State.ASKING)
+        show(RadioState.ASKING)
         c.talkDown()
     }
 
@@ -769,13 +803,13 @@ class MainActivity : Activity(), ChannelClient.Events {
         refresh()
     }
 
-    private fun show(state: State, extra: String? = null) {
-        wake() // every screen update comes from something happening
+    private fun show(state: RadioState, extra: String? = null, wake: Boolean = true) {
+        if (wake) wake() // every screen update comes from something happening, but CLOSED brightens nothing
         word.text = state.word
         root.setBackgroundColor(state.colour)
         if (darkInk != state.dark) { darkInk = state.dark; inkText() }
         // LISTENING and WAIT name the Talker on their own line, so the word stays one line.
-        val who = if (state == State.LISTENING || state == State.WAIT) talker?.let { known[it] ?: "Someone" } else null
+        val who = if (state.namesTalker) talker?.let { known[it] ?: "Someone" } else null
         talkerLine.text = who ?: ""
         talkerLine.visibility = if (who != null) View.VISIBLE else View.GONE
         strip.text = when {
@@ -819,7 +853,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         this.you = you
         whosOn.joined(you, members, talking)
         known.putAll(members)
-        if (talking != null) show(State.LISTENING) else show(State.READY)
+        if (talking != null) show(RadioState.LISTENING) else show(RadioState.READY)
     }
 
     override fun onMember(id: Int, name: String, present: Boolean) {
@@ -835,7 +869,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         micIn?.muteFor(CHIRP_MUTE_MS)
         cues.play(CuePlayer.Cue.CHIRP)
         talker = you
-        show(State.TALKING)
+        show(RadioState.TALKING)
     }
 
     override fun onDenied(who: Int) {
@@ -849,14 +883,14 @@ class MainActivity : Activity(), ChannelClient.Events {
     override fun onTalking(who: Int) {
         talker = who
         if (who != you) RadioService.wakeScreen(this) // a heard Turn wakes a sleeping radio
-        show(State.LISTENING)
+        show(RadioState.LISTENING)
     }
 
     override fun onEnd(who: Int, reason: String) {
         lastReason = reason
         waiting = false
         if (talker == who) talker = null
-        show(State.READY, if (who == you) "Your turn ended ($reason)" else "${known[who] ?: "Turn"} ended ($reason)")
+        show(RadioState.READY, if (who == you) "Your turn ended ($reason)" else "${known[who] ?: "Turn"} ended ($reason)")
     }
 
     /** Counts the Talker's Frames for the log (the screen has no room). Sink calls come on the network thread. */
@@ -880,8 +914,12 @@ class MainActivity : Activity(), ChannelClient.Events {
             // RadioLink makes the new key on its own thread, before the pairing screen registers it.
             ChannelPlan.Refused.NEW_KEY -> ask({ link.removed() }) { showPairing() }
             ChannelPlan.Refused.RECONNECT -> Unit
+            ChannelPlan.Refused.ACCOUNT_CLOSED -> Unit // comes as onAccountClosed, with its Retry-After
         }
     }
+
+    // The Account is closed (RFC 0008): closed with `closed`, or a 423 on the join or a Transcript.
+    override fun onAccountClosed(retryMs: Long, why: String) = accountClosed(retryMs, why)
 
     private val closePanel = Runnable { showPanel() }
 
@@ -894,15 +932,16 @@ class MainActivity : Activity(), ChannelClient.Events {
         panel.text = if (lines.isEmpty()) "Not on #$channel yet" else lines.joinToString("\n")
     }
 
-    private fun refresh() = when (onChannel.shows(SystemClock.elapsedRealtime())) {
+    private fun refresh(wake: Boolean = true) = when (onChannel.shows(SystemClock.elapsedRealtime())) {
         OnChannel.Shows.KEEP -> Unit // a short drop: the screen stays as it was
-        OnChannel.Shows.CONNECTING -> show(State.CONNECTING, dropNote)
-        OnChannel.Shows.NOT_CONNECTED -> show(State.NOT_CONNECTED, "Press again once connected")
+        OnChannel.Shows.CONNECTING -> show(RadioState.CONNECTING, dropNote, wake)
+        OnChannel.Shows.NOT_CONNECTED -> show(RadioState.NOT_CONNECTED, "Press again once connected", wake)
+        OnChannel.Shows.CLOSED -> show(RadioState.CLOSED, null, wake) // never a reason or a date
         OnChannel.Shows.CHANNEL -> showChannel()
     }
 
     /** The text colour for the state on screen now. */
-    private fun ink() = if (darkInk == true) DARK_TEXT else Color.WHITE
+    private fun ink() = if (darkInk == true) RadioState.DARK_TEXT else Color.WHITE
 
     /** The same colour at [alpha], for the lines that matter less. */
     private fun ink(alpha: Int) = (ink() and 0x00FFFFFF) or (alpha shl 24)
@@ -919,10 +958,10 @@ class MainActivity : Activity(), ChannelClient.Events {
     }
 
     private fun showChannel() = when {
-        waiting -> show(State.WAIT)
-        talker == you -> show(State.TALKING)
-        talker != null -> show(State.LISTENING)
-        else -> show(State.READY)
+        waiting -> show(RadioState.WAIT)
+        talker == you -> show(RadioState.TALKING)
+        talker != null -> show(RadioState.LISTENING)
+        else -> show(RadioState.READY)
     }
 
     companion object {
@@ -940,13 +979,6 @@ class MainActivity : Activity(), ChannelClient.Events {
         const val CHIP_GAP_PX = 6 // between the padlock and the words
         const val CHIP_PAD_PX = 11
         const val CHIP_CLEAR_OF_DOT_PX = 48
-        /** NOT CONNECTED and WAIT's amber, with [DARK_TEXT] on it (#112). */
-        val AMBER = Color.rgb(0xC7, 0x7C, 0x02)
-        val DARK_TEXT = Color.rgb(0x1C, 0x1C, 0x1C)
-        /** The talk button, on every client (#112). */
-        val TALK_COLOUR = Color.rgb(0xE8, 0x6A, 0x1C)
-        /** The Private chip's fill, as talk.html's PRIVATE marker (#125). */
-        val PRIVATE_COLOUR = Color.rgb(0x6A, 0x1B, 0x9A)
         const val CHIME_MUTE_MS = 600L // the 330 ms chime, about 240 ms of R1 speaker latency (#90), and a margin
         const val CHIRP_MUTE_MS = 360L // the 100 ms chirp, about 240 ms of R1 speaker latency (measured, #90), and a margin
 

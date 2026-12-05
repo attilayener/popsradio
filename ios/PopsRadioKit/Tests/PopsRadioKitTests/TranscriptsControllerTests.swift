@@ -197,12 +197,90 @@ final class TranscriptsControllerTests: XCTestCase {
         XCTAssertEqual(http.sent.count, 1)
     }
 
+    // MARK: - Private at any moment from the press to the end (#305)
+
+    func testATurnPressedWhilePrivateIsNotPostedThoughItEndsInTranscribe() {
+        let c = controller(joined: true)
+        c.turnStarted()
+        c.heard(.privateMode(on: false, who: 1, name: "Alice"))
+        XCTAssertNil(c.turnEnded(turn))
+        XCTAssertEqual(http.sent.count, 0)
+        XCTAssertTrue(logs.contains("Transcript: not sent for spurt 4, the Channel was Private during it"), "\(logs)")
+    }
+
+    func testATurnDuringWhichAnotherMemberTurnedPrivateOnIsNotPosted() {
+        let c = controller()
+        c.turnStarted()
+        c.heard(.privateMode(on: true, who: 1, name: "Alice"))
+        XCTAssertNil(c.turnEnded(turn))
+        XCTAssertEqual(http.sent.count, 0)
+        XCTAssertTrue(logs.contains("Transcript: not sent for spurt 4, the Channel is Private"), "\(logs)")
+    }
+
+    func testATurnThatWasPrivateForAMomentIsNotPosted() {
+        let c = controller()
+        c.turnStarted()
+        c.heard(.privateMode(on: true, who: 1, name: "Alice"))
+        c.heard(.privateMode(on: false, who: 1, name: "Alice"))
+        XCTAssertNil(c.turnEnded(turn))
+        XCTAssertEqual(http.sent.count, 0)
+    }
+
+    func testATurnThatNeverSawPrivateIsPosted() async {
+        let c = controller()
+        c.heard(.privateMode(on: true, who: 1, name: "Alice"))
+        c.heard(.privateMode(on: false, who: 1, name: "Alice"))
+        c.turnStarted()
+        http.queue(ok("Hi"))
+        await c.turnEnded(turn)?.value
+        XCTAssertEqual(http.sent.count, 1)
+    }
+
+    func testAFlipShowsItsLineForFiveSeconds() {
+        let c = controller()
+        XCTAssertNil(c.privateLine())
+        XCTAssertEqual(c.chip, "Private: off")
+        c.heard(.privateMode(on: true, who: 1, name: "Alice"))
+        XCTAssertEqual(c.chip, "Private: on")
+        XCTAssertEqual(c.privateLine(), "Alice turned Private on")
+        time.advance(5)
+        XCTAssertNil(c.privateLine())
+    }
+
     func testA409IsNoTranscriptAndNoError() async {
         let c = controller()
         http.queue(TranscriptsFakeHTTP.json(409, #"{"error":"The Channel is Private"}"#))
         await c.turnEnded(turn)?.value
         XCTAssertTrue(logs.contains("Transcript: none for spurt 4, the Channel is Private"), "\(logs)")
         XCTAssertNil(c.pausedLine())
+    }
+
+    // MARK: - A closed Account (#450)
+
+    func closedAnswer(_ retryAfter: String) -> HTTPAnswer {
+        TranscriptsFakeHTTP.json(423, #"{"error":"Account closed"}"#, headers: ["retry-after": retryAfter])
+    }
+
+    func testA423FromTranscribeSaysTheAccountIsClosedWithItsWait() async {
+        let c = controller()
+        var waits: [Double] = []
+        c.onAccountClosed = { waits.append($0) }
+        http.queue(closedAnswer("90"))
+        await c.turnEnded(turn)?.value
+        XCTAssertEqual(waits, [90])
+        XCTAssertEqual(http.sent.count, 1, "never sent again")
+        XCTAssertFalse(logs.contains { $0.hasPrefix("Transcript failed") }, "\(logs)")
+    }
+
+    func testA423FromOlderTranscriptsSaysTheAccountIsClosed() async {
+        let c = controller()
+        var waits: [Double] = []
+        c.onAccountClosed = { waits.append($0) }
+        c.heard(.transcripts([tr(5, "Five", at: 500)]))
+        http.queue(closedAnswer("120"))
+        await c.loadOlder()?.value
+        XCTAssertEqual(waits, [120])
+        XCTAssertEqual(c.list.map(\.text), ["Five"], "the list is kept")
     }
 
     // MARK: - Transcripts paused

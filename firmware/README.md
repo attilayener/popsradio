@@ -55,16 +55,32 @@ idf.py menuconfig             # "Pop's Radio": the Channel, this Radio's name, a
 - **Each build stamps itself** with its commit and the time. The stamp shows on the CONNECTING screen and in the log every 10 seconds, so you can tell which build a puck is running.
 - **"Check the microphone and speaker at boot"** in menuconfig logs the microphone's level and plays one chirp. Use it when a puck is silent.
 
+## Picking the board
+
+One firmware builds for two boards. "Board" in menuconfig's "Pop's Radio" picks one:
+
+- **puck**, the default. Everything above is the puck, and its build is as it was.
+- **radio**, the radio Pop will hold, built from modules ([#452](https://github.com/cgbarlow/popsradio/issues/452)). For now it's a stub with no screen, audio or inputs, and its log says "radio board". Wi-Fi setup from a phone works the same, with no QR code: the log names its network.
+
+Build the radio in its own build folder, with `sdkconfig.radio` on top of the defaults. That picks the board and sets the radio's 16 MB of flash, and leaves the puck's `build/` and `sdkconfig` alone:
+
+```sh
+idf.py -B build-radio -D SDKCONFIG=build-radio/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.radio" build
+```
+
 ## Where things are
 
 | File | What it does |
 | --- | --- |
-| `main/main.c` | The BOOT button, and starting the rest |
-| `main/wifi.c` | Wi-Fi: the saved network, and the puck's own network and setup page when there is none |
+| `main/main.c` | The talk button, and starting the rest |
+| `main/wifi.c` | Wi-Fi: the saved network, and the Radio's own network and setup page when there is none. The same on every board |
 | `main/form.c` | Reads the setup page's form |
 | `main/session.c` | The connection to the Channel: joining, the Floor, Frames in and out, and sending each Turn for its Transcript |
-| `main/audio.c` | The microphone and speaker, the playout buffer and the Radio sounds |
-| `main/ui.c` | The screen and touch |
+| `main/audio.c` | The playout buffer and the Radio sounds, between the session and the board's microphone and speaker |
+| `main/board.h` | The board layer: what each board gives the rest. Only a board's own folder knows its pins and parts |
+| `main/board/puck/board.c` | The puck's BOOT button and its audio codec |
+| `main/board/puck/ui.c` | The puck's screen and touch |
+| `main/board/radio/board.c` | The radio: a stub for now |
 | `render/` | Draws every screen on a computer, with no puck |
 
 ## Checking a change without a puck
@@ -75,9 +91,9 @@ make -C firmware/render    # checks the setup form, writes render/puck-screens.p
 make -C firmware/render live   # the screen in a window to press and play with
 ```
 
-`render/` builds the real `main/ui.c` against LVGL, so the picture is what the puck would draw. It needs `idf.py build` to have run once, to fetch LVGL, and it uses `sips`, so it runs on macOS. When a change alters a screen, run it and put the new picture in the pull request.
+`render/` builds the real `main/board/puck/ui.c` against LVGL, so the picture is what the puck would draw. It needs `idf.py build` to have run once, to fetch LVGL, and it uses `sips`, so it runs on macOS. When a change alters a screen, run it and put the new picture in the pull request.
 
-`make live` opens the same `main/ui.c` in a window, cut to the round glass. It needs SDL2 (`brew install sdl2`). The mouse is the finger, and the window plays the Channel with keys, which it lists when it starts: space is BOOT (hold it), `c` joins or drops the Channel, `t` starts or ends another Member's Turn, `p` is Private, `w` is Wi-Fi, `u` is USB power, and `s` saves the glass to `render/build/live-N.bmp`. `render/build/live "c s"` plays keys a second apart and quits after the last, for a picture without touching anything. The Channel here is a stand-in for `session.c`, enough to reach every screen, and there's no sound.
+`make live` opens the same `ui.c` in a window, cut to the round glass. It needs SDL2 (`brew install sdl2`). The mouse is the finger, and the window plays the Channel with keys, which it lists when it starts: space is BOOT (hold it), `c` joins or drops the Channel, `t` starts or ends another Member's Turn, `p` is Private, `w` is Wi-Fi, `u` is USB power, and `s` saves the glass to `render/build/live-N.bmp`. `render/build/live "c s"` plays keys a second apart and quits after the last, for a picture without touching anything. The Channel here is a stand-in for `session.c`, enough to reach every screen, and there's no sound.
 
 ## Not done yet
 

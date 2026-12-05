@@ -60,7 +60,7 @@ function handshakeAt(at, protocol) {
       let body = "";
       res.setEncoding("utf8");
       res.on("data", (d) => (body += d));
-      res.on("end", () => ok({ status: res.statusCode, body }));
+      res.on("end", () => ok({ status: res.statusCode, body, retryAfter: res.headers["retry-after"] }));
     });
     req.on("error", fail);
     req.end();
@@ -444,8 +444,9 @@ console.log("\nThe record of Admins' changes (#252)");
 const changes = (q = "", token = TOKEN) => fetch(`${BASE}/admin/changes?token=${encodeURIComponent(token ?? "")}${q}`);
 const record = await changes("&limit=500").then((r) => (r.status === 200 ? r.json() : { status: r.status }));
 // The move (#334) is the service's own entry, by system; every other here is by local.
+// Entries by an email are the Portal's and Persons' from an earlier run of sign-in.mjs (#321).
 const allEntries = record.list ?? [];
-const entries = allEntries.filter((e) => e.admin !== "system");
+const entries = allEntries.filter((e) => e.admin !== "system" && !e.admin.includes("@"));
 check(entries.length > 0 && entries.every((e) => e.admin === "local"), `GET /admin/changes lists the changes, each by the Admin local (${entries.length})`);
 const movedIn = allEntries.filter((e) => e.action === "moved in");
 // A long-lived local service may have pushed it out of the newest 500; a fresh one can't have.
@@ -479,6 +480,49 @@ if (loggedChange !== null) check(loggedChange, "the Worker logs each change");
 // #336: each new Channel's object is made at once in its Account's region (oc for the first).
 const placeFailed = await logHas("placing Channel", 500);
 if (placeFailed !== null) check(!placeFailed, "each new Channel's object is made in the Account's region: no placing failure logged");
+// #414: each Channel has a region: the Account's, or one chosen for it.
+const inOwn = await adminApi("", "POST", { name: `r-${RUN}` });
+check(inOwn.status === 201 && (await inOwn.json()).region === "oc", "a Channel made with no region is in the Account's (oc)");
+const inWest = await adminApi("", "POST", { name: `rw-${RUN}`, region: "weur" });
+const west = await inWest.json();
+check(inWest.status === 201 && west.region === "weur", "a Channel made with region weur is in weur");
+check((await adminApi("", "POST", { name: `rx-${RUN}`, region: "mars" })).status === 400, "a Channel made with a bad region is 400");
+const regionsListed = (await (await adminApi("")).json()).list;
+check(regionsListed.every((c) => typeof c.region === "string") && regionsListed.find((c) => c.ref === west.ref)?.region === "weur", "every Channel in the list has its region");
+const createdEntry = (await (await changes("&limit=20")).json()).list.find((e) => e.action === "created" && e.ref === west.ref);
+check(createdEntry?.region === "weur", "its `created` entry names its region");
+// #415: moving a Channel to another region: a new object there, with its Transcripts and Private.
+const own = (await adminApi("")).ok && regionsListed.find((c) => c.name === `r-${RUN}`);
+const mv = radio(own.name, "Mo");
+const mvClosed = new Promise((ok) => mv.ws.addEventListener("close", (e) => ok(e.code)));
+await mv.opened;
+const mvJoined = await mv.waitFor((m) => m.t === "joined");
+await transcribe(`channel=${own.name}&who=${mvJoined?.you}&spurt=4`);
+mv.send({ t: "private", on: true });
+await mv.waitFor((m) => m.t === "private");
+const movedTo = await adminApi(`/${own.ref}/region`, "PUT", { region: "weur" });
+const movedBody = await movedTo.json();
+check(movedTo.status === 200 && movedBody.ref === own.ref && movedBody.name === own.name && movedBody.region === "weur", `moving it to weur: 200, the same reference and name, in weur (${movedTo.status})`);
+check((await mvClosed) === 1012, "its Member is closed with 1012, a drop it rejoins after");
+const mv2 = radio(own.name, "Mo");
+await mv2.opened;
+const mv2Joined = await mv2.waitFor((m) => m.t === "joined");
+check(mv2Joined !== null && mv2Joined.private === true, "it rejoins, and the Channel is still Private");
+check((await kept(own.name)).list?.[0]?.spurt === 4, "its kept Transcript came across");
+const mvHear = radio(own.name, "Ear");
+await mvHear.opened;
+await mvHear.waitFor((m) => m.t === "joined");
+mv2.send({ t: "floor" });
+await mv2.waitFor((m) => m.t === "granted");
+mv2.ws.send(frame(mv2Joined?.you ?? 0, 1, 0));
+for (const end = Date.now() + 3000; mvHear.frames.length === 0 && Date.now() < end; ) await sleep(20);
+check(mvHear.frames.length === 1, "a Radio on it now hears another's Frame");
+for (const r of [mv2, mvHear]) await r.close();
+const movedEntry = (await (await changes("&limit=20")).json()).list.find((e) => e.action === "region changed" && e.ref === own.ref);
+check(movedEntry?.from === "oc" && movedEntry?.region === "weur" && movedEntry?.name === own.name, "a `region changed` entry for the Channel, from oc to weur");
+check((await adminApi(`/${own.ref}/region`, "PUT", { region: "weur" })).status === 409, "moving it to the region it's in is 409");
+check((await adminApi(`/${own.ref}/region`, "PUT", { region: "mars" })).status === 400, "moving it to a bad region is 400");
+check((await fetch(`${BASE}/portal/api/channels/${own.ref}/region`, { method: "PUT", body: JSON.stringify({ region: "oc" }) })).status === 401, "PUT /portal/api/channels/<ref>/region without an Access token is 401");
 const startNoAccess = await fetch(`${BASE}/portal/api/invites/accept`, { method: "POST", body: JSON.stringify({ token: "x", name: "Mine", region: "oc" }) });
 check(startNoAccess.status === 401, "POST /portal/api/invites/accept (starting an Account) without an Access token is 401");
 
@@ -538,6 +582,50 @@ byName.ws.send(frame((await byName.waitFor((m) => m.t === "joined")).you, 0, 0))
 await sleep(300);
 check(kitchenR1.frames.length === 1, "and the Radio by reference hears its Frames");
 byName.send({ t: "end" });
+await byName.waitFor((m) => m.t === "end");
+
+// RFC 0005 (#314): a Radio joining 1 s into a 3 s Turn with replay=1 hears it from seq 0.
+console.log("\nHearing a Turn from its start (#314)");
+/** Joins and records what it hears, in order: control messages by `t`, Frames as their seq. */
+const recorded = (r) => {
+  const order = [];
+  r.onControl((m) => order.push(m.t));
+  r.onFrame((b) => order.push(readHeader(b).seq));
+  return order;
+};
+const talkerId = (await byName.waitFor((m) => m.t === "joined")).you;
+byName.got.length = 0;
+byName.send({ t: "floor" });
+check(!!(await byName.waitFor((m) => m.t === "granted")), "Pop takes the Floor for a 3 s Turn");
+let lateAsking, lateOrder, plainLate, plainOrder;
+for (let seq = 0; seq < 150; seq++) {
+  if (seq === 50) {
+    lateAsking = radio(null, myName, { url: await byRef(lounge.ref, `${tokenQuery}&replay=1`), protocols: ["overline.v1"] });
+    lateOrder = recorded(lateAsking);
+    plainLate = radio(lounge.name, "Plain");
+    plainOrder = recorded(plainLate);
+  }
+  byName.ws.send(frame(talkerId, 9, seq));
+  await sleep(20);
+}
+byName.send({ t: "end" });
+await lateAsking.waitFor((m) => m.t === "end");
+await plainLate.waitFor((m) => m.t === "end");
+const lateReplay = lateAsking.got.find((m) => m.t === "replay");
+const lateSeqs = lateOrder.filter((x) => typeof x === "number");
+check(lateOrder.slice(0, 3).join() === "joined,transcripts,replay", `the asking Radio gets joined, transcripts, then replay (${lateOrder.slice(0, 3)})`);
+check(lateReplay?.who === talkerId && lateReplay?.name === "Pop" && lateReplay?.spurt === 9 && lateReplay?.frames > 0 && !("ended" in lateReplay), `replay names the Talker, the spurt and how many kept Frames follow (${JSON.stringify(lateReplay)})`);
+check(lateSeqs.length === 150 && lateSeqs.every((s, i) => s === i), `then every Frame from seq 0, in order, no gap or repeat (${lateSeqs.length} Frames, ${lateReplay?.frames} kept)`);
+check(lateOrder.at(-1) === "end", "then the Turn's end");
+const plainSeqs = plainOrder.filter((x) => typeof x === "number");
+check(!plainLate.got.some((m) => m.t === "replay") && plainSeqs.length > 0 && plainSeqs[0] > 0 && plainSeqs.every((s, i) => s === plainSeqs[0] + i), `one that doesn't ask gets no replay and only the live Frames (from seq ${plainSeqs[0]})`);
+const endedJoin = radio(null, myName, { url: await byRef(lounge.ref, `${tokenQuery}&replay=1`), protocols: ["overline.v1"] });
+const endedReplay = await endedJoin.waitFor((m) => m.t === "replay");
+await sleep(300);
+check(endedReplay?.frames === 150 && endedReplay?.ended === "end" && endedJoin.frames.length === 150, `just after end, the Turn is still kept: replay with ended "end" and all 150 Frames (${JSON.stringify(endedReplay)})`);
+const badReplay = await handshakeAt(await byRef(lounge.ref, `${tokenQuery}&replay=2`), "overline.v1");
+check(badReplay.status === 400, `replay with a value other than 1: 400 (${badReplay.status})`);
+await Promise.all([lateAsking, plainLate, endedJoin].map((r) => r.close()));
 
 const heardChannels = () => kitchenR1.got.filter((m) => m.t === "channels").length;
 const everyRef = (await all()).map((c) => c.ref);
@@ -731,7 +819,8 @@ check(mine.join() === "applicant applied,local noted,local approved,local invite
 
 console.log(`\nA Member that goes silent (no pings, no close; dropped after ${STALE_MS / 1000} s)`);
 check(ghostOpened && ghostJoined?.you === 2, "Ghost joins as 2, after Watcher");
-const gone = await watcher.waitFor((m) => m.t === "member" && m.id === 2 && m.present === false, STALE_MS + 15_000 - (Date.now() - ghostAt));
+// At least one look: on a slow run the time left can be under 0, and Watcher has heard it already.
+const gone = await watcher.waitFor((m) => m.t === "member" && m.id === 2 && m.present === false, Math.max(20, STALE_MS + 15_000 - (Date.now() - ghostAt)));
 const goneAfter = (ghostGoneAt ?? Date.now()) - ghostAt;
 check(!!gone && goneAfter >= STALE_MS - 1000, `Watcher is told Ghost left (present false), after ${(goneAfter / 1000).toFixed(1)} s`);
 check(!!gone && goneAfter <= STALE_MS + 15_000, `within ${(STALE_MS + 15_000) / 1000} s of Ghost joining`);
@@ -753,18 +842,42 @@ const accountsList = await stewardCall("/accounts").then((r) => r.json());
 const firstUsage = accountsList.list?.[0];
 check(accountsList.list?.length === 1 && firstUsage.suspended === false && firstUsage.channels > 0 && typeof firstUsage.today?.turns === "number", "a Steward lists the first Account's usage counts");
 check(!JSON.stringify(accountsList).includes(quiet), "and no Channel's name");
+// A Radio paired on the lounge, to see what a closed Account's paired Radios get (#447).
+const shut = await keyedRadio({ ip: `10.44.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}` });
+const shutWaiting = await shut.pair("R1");
+const shutClaimed = await fetch(`${BASE}/admin/radios?${tokenQuery}`, {
+  method: "POST",
+  body: JSON.stringify({ code: shutWaiting.body?.code, name: `Shut ${RUN}`, channels: [lounge.ref] }),
+  headers: { "Content-Type": "application/json" },
+});
+check(shutClaimed.status === 201, `a second Radio is paired on the lounge (${shutClaimed.status})`);
 const onQuiet = radio(quiet, "Suspended");
 await onQuiet.opened;
 await onQuiet.waitFor((m) => m.t === "joined");
+let quietClose = null;
+onQuiet.ws.addEventListener("close", (e) => (quietClose = `${e.code} ${e.reason}`));
 const suspended = await stewardCall("/accounts/first/suspend", "POST");
 check(suspended.status === 200 && (await suspended.json()).suspended === true, `it suspends the Account: 200 (${suspended.status})`);
 for (let i = 0; i < 50 && onQuiet.ws.readyState < 2; i++) await sleep(100);
 check(onQuiet.ws.readyState >= 2, "its Radio's connection is closed");
+// The Account is closed (#447, RFC 0008): 423 `Account closed`, Retry-After: 60, and no reason or date.
 const refusedJoin = await handshake(quiet, "Late", "overline.v1");
-check(refusedJoin.status === 400 && refusedJoin.body.trim() === "The Channel is archived", `and a join is refused as archived (${refusedJoin.status} ${refusedJoin.body?.trim()})`);
+check(refusedJoin.status === 423 && refusedJoin.body.trim() === "Account closed" && refusedJoin.retryAfter === "60", `a join by name is 423 Account closed, Retry-After ${refusedJoin.retryAfter} (${refusedJoin.status} ${refusedJoin.body?.trim()})`);
+const shutList = await fetch(await shut.signUrl("GET", `${BASE}/radio/channels`));
+const shutListBody = await shutList.text();
+check(shutList.status === 423 && shutListBody === '{"error":"Account closed"}' && shutList.headers.get("Retry-After") === "60", `a paired Radio's list is 423 in place of the list (${shutList.status} ${shutListBody})`);
+const shutJoin = await handshakeAt(await shut.signUrl("GET", `${BASE}/ref/${lounge.ref}/ws`, "", { query: tokenQuery }), "overline.v1");
+check(shutJoin.status === 423 && shutJoin.body.trim() === "Account closed" && shutJoin.retryAfter === "60", `and its join by reference too (${shutJoin.status} ${shutJoin.body?.trim()})`);
+const removedWhileClosed = await myList();
+check(removedWhileClosed.status === 410, `a removed key still gets 410 (${removedWhileClosed.status})`);
+// The close frame came at once, but under wrangler dev the handshake ends only after workerd's 10 s wait.
+await Promise.race([onQuiet.closed, sleep(15000)]);
+check(quietClose === "1000 closed", `the connection's close was 1000 closed (${quietClose})`);
 check((await stewardCall("/accounts/first/suspend", "POST")).status === 409, "suspending it again is 409");
 check((await stewardCall("/accounts/first/restore", "POST")).status === 200, "a Steward restores it");
 check((await handshake(quiet, "Back", "overline.v1")).status === 101, "and a join works again");
+const reopened = await fetch(await shut.signUrl("GET", `${BASE}/radio/channels`));
+check(reopened.status === 200 && (await reopened.json()).list?.[0]?.ref === lounge.ref, `and the paired Radio's list is 200 again (${reopened.status})`);
 const accountRecord = await stewardCall("/record?limit=5").then((r) => r.json());
 check(accountRecord.list?.slice(0, 2).map((e) => e.action).join() === "restored,suspended", "the Steward record has one entry each");
 
@@ -783,7 +896,7 @@ check(started.status === 200 && Date.parse(startedBody.erases) - Date.parse(star
 for (let i = 0; i < 50 && onDoomed.ws.readyState < 2; i++) await sleep(100);
 check(onDoomed.ws.readyState >= 2, "its Radio's connection is closed");
 const doomedJoin = await handshake(quiet, "Late", "overline.v1");
-check(doomedJoin.status === 400 && doomedJoin.body.trim() === "The Channel is archived", `and a join is refused as archived (${doomedJoin.status} ${doomedJoin.body?.trim()})`);
+check(doomedJoin.status === 423 && doomedJoin.body.trim() === "Account closed", `and a join is 423 Account closed, as for a suspension (${doomedJoin.status} ${doomedJoin.body?.trim()})`);
 const blocked = await changes();
 check(blocked.status === 403 && /being deleted/.test((await blocked.json()).error), "and the rest of the Account is closed, saying when it goes");
 const deletingUsage = (await stewardCall("/accounts").then((r) => r.json())).list?.[0];

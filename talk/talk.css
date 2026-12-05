@@ -16,10 +16,10 @@ html, body { margin: 0; height: 100%; background: #1c1c1c; color: #fff; }
 main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; padding: 1rem; }
 
 #setup { display: flex; flex-direction: column; gap: 0.9rem; margin-top: 2rem; }
-#setup[hidden], #radio[hidden] { display: none; }
+#setup[hidden], #radio[hidden], #pairing[hidden], #setup label[hidden] { display: none; }
 #setup h1 { margin: 0; color: #e86a1c; }
 #setup label { display: flex; flex-direction: column; gap: 0.3rem; font-weight: 600; }
-#setup input { font: inherit; padding: 0.7rem; border-radius: 0.5rem; border: 1px solid #555; background: #2a2a2a; color: #fff; }
+#setup select, #setup input { font: inherit; padding: 0.7rem; border-radius: 0.5rem; border: 1px solid #555; background: #2a2a2a; color: #fff; }
 #setup button { font: inherit; font-weight: 700; font-size: 1.3rem; padding: 0.9rem; border: 0; border-radius: 0.8rem; background: #e86a1c; color: #fff; cursor: pointer; }
 
 /* Phones: the strip, the face, the Members, the Transcripts, then the talk button,
@@ -47,6 +47,8 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 #face[data-state="TALKING"] { background: var(--talking); }
 #face[data-state="WAIT"] { background: var(--wait); }
 #face[data-state="LISTENING"] { background: var(--listening); }
+/* A closed Account (#449): CONNECTING's grey, reading CLOSED, so nobody waits for a connection that won't come. */
+#face[data-state="CLOSED"] { background: var(--connecting); }
 /* White on the amber is only about 3:1, so these two take dark text (#112). */
 #face[data-state="NOT CONNECTED"], #face[data-state="WAIT"] { color: #1c1c1c; }
 
@@ -90,9 +92,9 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 #transcripts li.you .who { color: #f0a46e; }
 #transcripts .at { opacity: 0.6; white-space: nowrap; }
 #transcripts .said { font-size: 1rem; overflow-wrap: anywhere; }
-#transcripts li:first-child .said, #transcripts li.paused + li .said { font-size: 1.25rem; }
-/* Transcripts paused (#370): a steady, quiet line, no colour of its own. */
-#transcripts li.paused { background: none; padding: 0.25rem 0.75rem; opacity: 0.7; font-size: 0.9rem; }
+#transcripts li:first-child .said, #transcripts li.steady + li .said { font-size: 1.25rem; }
+/* The steady line, Transcripts paused (#370) or the Account closed (#449): quiet, no colour of its own. */
+#transcripts li.steady { background: none; padding: 0.25rem 0.75rem; opacity: 0.7; font-size: 0.9rem; }
 /* The end of the list while older ones may remain: scrolling to it loads them. */
 #transcripts #older { background: none; min-height: 1.5rem; padding: 0; font-size: 0.85rem; opacity: 0.6; text-align: center; }
 
@@ -107,5 +109,37 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
   #transcripts { overflow-y: auto; min-height: 0; }
   #talk { position: static; box-shadow: none; }
 }
+/* The pairing screen (#284): the Pairing code large, in two groups of three, and its QR code. */
+#pairing { display: flex; flex-direction: column; align-items: center; gap: 0.9rem; margin-top: 2rem; text-align: center; }
+#pairing h1 { margin: 0; color: #e86a1c; align-self: stretch; text-align: left; }
+#pairing .ask { font-size: 1.3rem; font-weight: 700; margin: 0; }
+#qr { width: min(16rem, 70vw, 45vh); aspect-ratio: 1; border-radius: 0.6rem; overflow: hidden; background: #fff; }
+#qr svg { display: block; width: 100%; height: 100%; }
+#code { font-size: 2.6rem; font-weight: 800; letter-spacing: 0.12em; margin: 0; font-variant-numeric: tabular-nums; }
+#starting { margin-top: 2rem; }
+#starting[hidden] { display: none; }
+
 .small { font-size: 0.85rem; opacity: 0.75; text-align: center; margin: 0; }
 .small a { color: inherit; }
+
+/* Signing in (#324): beneath the Pairing code, a second way in, quieter than the code. */
+#sign-in-box { align-self: stretch; display: flex; flex-direction: column; gap: 0.6rem; margin-top: 0.5rem; padding-top: 1rem; border-top: 1px solid #333; text-align: left; }
+#sign-in-box .or { margin: 0; font-weight: 700; text-align: center; }
+#sign-in-box label { display: flex; flex-direction: column; gap: 0.3rem; font-weight: 600; font-size: 0.9rem; }
+#sign-in-box .optional { font-weight: 400; opacity: 0.7; }
+#sign-in-box input { font: inherit; padding: 0.6rem; border-radius: 0.5rem; border: 1px solid #555; background: #2a2a2a; color: #fff; }
+#sign-in, #accounts button { font: inherit; font-weight: 700; padding: 0.7rem; border-radius: 0.8rem; border: 2px solid #e86a1c; background: none; color: #fff; cursor: pointer; }
+#sign-in:disabled { opacity: 0.5; cursor: default; }
+#choose[hidden] { display: none; }
+#choose p { margin: 0 0 0.4rem; font-weight: 600; }
+#accounts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+#accounts button { width: 100%; text-align: left; overflow-wrap: anywhere; }
+/* Signed in with no Channels. */
+#empty { display: flex; flex-direction: column; gap: 0.9rem; margin-top: 2rem; }
+#empty[hidden], #signed-in[hidden] { display: none; }
+#empty h1 { margin: 0; color: #e86a1c; }
+#empty .ask { font-size: 1.3rem; font-weight: 700; margin: 0; overflow-wrap: anywhere; }
+/* Sign out: a plain link-like button, in the settings and on the empty screen. */
+#setup button.quiet, #empty button.quiet { font: inherit; font-size: inherit; font-weight: 600; padding: 0.25rem; min-height: 44px; border: 0; background: none; color: inherit; text-decoration: underline; cursor: pointer; }
+#empty button.quiet { align-self: flex-start; opacity: 0.85; }
+#signed-in { overflow-wrap: anywhere; }

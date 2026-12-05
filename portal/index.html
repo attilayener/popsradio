@@ -14,8 +14,8 @@
      /portal/api/channels, at this origin, behind the same sign-in.
      ?v=: bump when portal.css or the scripts change (GitHub Pages caches 10 min). -->
 <link rel="stylesheet" href="/site.css">
-<link rel="stylesheet" href="/portal/portal.css?v=345-delete">
-<script type="module" src="/portal/page.js?v=345-delete"></script>
+<link rel="stylesheet" href="/portal/portal.css?v=415-move">
+<script type="module" src="/portal/page.js?v=415-move"></script>
 </head>
 <body>
 <header class="top">
@@ -125,7 +125,6 @@
     <div role="tablist" aria-label="Portal">
       <button type="button" role="tab" id="tab-channels" aria-controls="panel-channels" aria-selected="true">Channels</button>
       <button type="button" role="tab" id="tab-radios" aria-controls="panel-radios" aria-selected="false" tabindex="-1">Radios</button>
-      <button type="button" role="tab" id="tab-archived" aria-controls="panel-archived" aria-selected="false" tabindex="-1">Archived</button>
       <button type="button" role="tab" id="tab-people" aria-controls="panel-people" aria-selected="false" tabindex="-1">People</button>
       <button type="button" role="tab" id="tab-changes" aria-controls="panel-changes" aria-selected="false" tabindex="-1">Recent changes</button>
     </div>
@@ -142,10 +141,24 @@
       </div>
       <p id="new-name-problem" class="problem" hidden></p>
       <p id="new-name-hint" class="small muted">Lower case a-z, 0-9 and -, up to 32.</p>
+      <!-- Its region (#414): the Account's by default; an Owner or Admin can pick another. Shown once the Account's region is known. -->
+      <div id="new-region-field" hidden>
+        <label for="new-region">Its region</label>
+        <select id="new-region" name="region" aria-describedby="new-region-hint new-region-note"></select>
+        <p id="new-region-hint" class="small muted">Its audio is relayed from here, for good. The Account's region unless you pick another.</p>
+        <p id="new-region-note" class="small" hidden></p>
+      </div>
     </form>
 
     <ol id="live" class="channels" aria-label="Channels"></ol>
     <p id="none" class="muted" hidden>No Channels yet. Add one above.</p>
+
+    <!-- Archived Channels (#417): closed at first, left out when there are none. An old #archived link opens it. -->
+    <details id="archived-section" class="archived-section" hidden>
+      <summary id="archived-title">Archived Channels</summary>
+      <p class="muted">An archived Channel is off every Radio and keeps its Transcripts. Bring it back, or delete it for good.</p>
+      <ol id="archived" class="channels" aria-label="Archived Channels"></ol>
+    </details>
   </section>
 
   <section id="panel-radios" role="tabpanel" aria-labelledby="tab-radios" tabindex="0" hidden>
@@ -179,12 +192,6 @@
 
     <ol id="radios" class="channels radios" aria-label="Radios"></ol>
     <p id="none-radios" class="muted" hidden>No Radios yet. Add one above.</p>
-  </section>
-
-  <section id="panel-archived" role="tabpanel" aria-labelledby="tab-archived" tabindex="0" hidden>
-    <p class="muted">An archived Channel is off every Radio and keeps its Transcripts. Bring it back, or delete it for good.</p>
-    <ol id="archived" class="channels" aria-label="Archived Channels"></ol>
-    <p id="none-archived" class="muted" hidden>No archived Channels.</p>
   </section>
 
   <section id="panel-people" role="tabpanel" aria-labelledby="tab-people" tabindex="0" hidden>

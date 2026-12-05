@@ -1,0 +1,100 @@
+# The Android phone app's release (#431): run by hand, from main. It builds the phone
+# flavour's signed release APK, checks it with apksigner, and makes a GitHub Release,
+# android-phone-v<run number>, with the APK as pops-radio-phone.apk. android.html links to
+# the newest one.
+#
+# The release key is four GitHub secrets: ANDROID_KEYSTORE_B64 (the keystore, base64),
+# ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD. Keep the same key
+# for every release, and for Google Play's upload key later: Android installs a new APK over
+# an old one only if the same key signed both. CI checks these steps on every pull request
+# with a throwaway key (ci.yml, the android job).
+name: Android phone release
+
+on:
+  workflow_dispatch:
+
+# Read-only by default: only the last job, which runs no build code, can write.
+permissions:
+  contents: read
+
+concurrency:
+  group: android-phone-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Signed phone APK
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-37.0 build-tools;37.0.0"
+
+      # Read-only: a release build writes nothing to the shared Gradle cache.
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true
+
+      # No secrets.properties: a release APK is public, so it carries no test token.
+      - name: Local properties
+        working-directory: android
+        run: echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+      - name: Build, sign and verify
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          # The run number goes up with every run of this workflow file, so each APK installs
+          # over the last. Renaming or re-making the file starts it again at 1: then add an offset.
+          VERSION_CODE: ${{ github.run_number }}
+          OUT: build/release
+        run: bash android/ci/phone-release.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phone-release
+          path: build/release
+          retention-days: 7
+
+  release:
+    name: The Release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: phone-release
+          path: build/release
+
+      - name: Make the Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: android-phone-v${{ github.run_number }}
+        run: |
+          cat > build/release/notes.md <<EOF
+          The Pop's Radio app for an Android phone, version ${{ github.run_number }}, built from ${GITHUB_SHA::7}.
+
+          **To install it, follow https://popsradio.chrisbarlow.nz/android.html.** Never install it on a Rabbit R1: it would replace the R1's own app.
+
+          SHA-256: \`$(cut -d' ' -f1 build/release/pops-radio-phone.apk.sha256)\`
+          EOF
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Android phone v${{ github.run_number }}" \
+            --notes-file build/release/notes.md --latest \
+            build/release/pops-radio-phone.apk build/release/pops-radio-phone.apk.sha256
+          echo "Released: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG" | tee -a "$GITHUB_STEP_SUMMARY"

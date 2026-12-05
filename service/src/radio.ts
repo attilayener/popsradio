@@ -16,7 +16,7 @@ import { directory, registerOf } from "./which-account.ts";
 import { allowedOrigin } from "./transcribe.ts";
 import type { PairedRadio } from "./radios.ts";
 
-function cors(request: Request): Record<string, string> {
+export function cors(request: Request): Record<string, string> {
   const origin = allowedOrigin(request.headers.get("Origin"));
   return origin
     ? {
@@ -90,10 +90,8 @@ export async function radioPair(request: Request, env: Env): Promise<Response> {
   }
   const b = parsed as { alg?: unknown; model?: unknown } | null;
   if (!b || typeof b !== "object" || b.alg !== "Ed25519") return json(request, { error: "alg is Ed25519" }, 400);
-  const model = b.model ?? null;
-  if (model !== null && (typeof model !== "string" || [...model].length < 1 || [...model].length > 32 || /[\u0000-\u001f\u007f]/.test(model))) {
-    return json(request, { error: "model is 1 to 32 characters" }, 400);
-  }
+  const model = modelOf(b.model);
+  if (model === undefined) return json(request, { error: "model is 1 to 32 characters" }, 400);
 
   // A key in an Account is that Account's to answer; any other waits in the directory.
   const ip = await ipHash(request);
@@ -103,8 +101,14 @@ export async function radioPair(request: Request, env: Env): Promise<Response> {
   return json(request, answer.body, answer.status, retry);
 }
 
+/** A request's `model` (RFC 0003): null for none, undefined if it isn't 1 to 32 characters with no control characters. */
+export function modelOf(model: unknown): string | null | undefined {
+  if (model === undefined || model === null) return null;
+  return typeof model === "string" && [...model].length >= 1 && [...model].length <= 32 && !/[\u0000-\u001f\u007f]/.test(model) ? model : undefined;
+}
+
 /** The caller's address, hashed: the limit on new keys needs to tell addresses apart, not know them. */
-async function ipHash(request: Request): Promise<string> {
+export async function ipHash(request: Request): Promise<string> {
   const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`overline-pair:${ip}`));
   return [...new Uint8Array(digest).slice(0, 12)].map((x) => x.toString(16).padStart(2, "0")).join("");

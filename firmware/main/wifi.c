@@ -17,7 +17,7 @@
 #include "nvs.h"
 
 #include "form.h"
-#include "ui.h"
+#include "board.h"
 
 static const char *TAG = "wifi";
 
@@ -93,7 +93,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data) {
         const wifi_event_sta_disconnected_t *d = data;
         if (s_up) s_down_since = now_ms();
         s_up = false;
-        ui_set_wifi(false);
+        board_set_wifi(false);
         /* While the access point is offered, stop hopping channels: it would drop the phone. The
          * Wi-Fi task tries again every RETRY_MS instead. */
         if (s_setup) {
@@ -111,7 +111,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data) {
         const ip_event_got_ip_t *e = data;
         ESP_LOGI(TAG, "Wi-Fi up, " IPSTR, IP2STR(&e->ip_info.ip));
         s_up = true;
-        ui_set_wifi(true);
+        board_set_wifi(true);
         xSemaphoreGive(s_got_ip);
     }
 }
@@ -281,7 +281,7 @@ static void scan(void) {
         for (int j = 0; j < s_network_count && !seen; j++) seen = !strcmp(s_networks[j], ssid);
         if (!seen) strlcpy(s_networks[s_network_count++], ssid, sizeof s_networks[0]);
     }
-    ESP_LOGI(TAG, "the puck can see %d networks", s_network_count);
+    ESP_LOGI(TAG, "%d networks in sight", s_network_count);
 }
 
 static void setup_set(bool on) {
@@ -292,7 +292,7 @@ static void setup_set(bool on) {
         esp_wifi_disconnect(); /* stop hopping channels, so the phone keeps the access point */
         scan();
     }
-    ui_set_setup(on ? s_ap_name : NULL);
+    board_set_setup(on ? s_ap_name : NULL);
     ESP_LOGI(TAG, "SET UP WI-FI %s", on ? "shown" : "done");
 }
 

@@ -5,7 +5,7 @@
 // The API is at the same origin, behind the same Cloudflare Access sign-in as the page,
 // so there's no token and no CORS. Every answer is JSON; an error is {"error": "..."}.
 
-import { regionText } from "./region.js?v=345-delete";
+import { regionText } from "./region.js?v=415-move";
 
 const API = "/portal/api/channels";
 const CHANGES = "/portal/api/changes"; // the record of Admins' changes (#252)
@@ -69,9 +69,10 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account
   }
   return {
     list: async () => (await call("GET")).list,
-    create: (name) => call("POST", "", { name }),
+    create: (name, region) => call("POST", "", { name, ...(region && { region }) }), // in the Account's region unless one is chosen (#414)
     rename: (ref, name) => call("PATCH", `/${ref}`, { name }),
     archive: (ref, archived) => call("PATCH", `/${ref}`, { archived }),
+    move: (ref, region) => call("PUT", `/${ref}/region`, { region }), // to another region (#415)
     reorder: async (refs) => (await call("PUT", "/order", { refs })).list,
     remove: (ref) => call("DELETE", `/${ref}`),
     changes: async (limit) => (await call("GET", `?limit=${limit}`, undefined, CHANGES)).list,
@@ -457,12 +458,15 @@ export function changeParts(e) {
       return ["cancelled deleting the Account"];
     case "created Account": // its first entry (#336), by its first Owner
       return ["started the Account ", name, ...(e.region ? [` in ${regionText(e.region)}`] : [])];
-    case "region changed": // by an Owner (#344): for new Channels only
+    case "region changed": // by an Owner (#344): for new Channels only; or a Channel moved (#415)
+      if (e.ref) return ["moved ", name, ` from ${regionText(e.from)} to ${regionText(e.region)}`];
       return e.from
         ? [`changed the Account's region from ${regionText(e.from)} to ${regionText(e.region)}, for new Channels`]
         : [`set the Account's region to ${regionText(e.region)}, for new Channels`];
     case "quota changed": // by a Steward (#342)
       return [`set the daily Transcripts quota from ${e.from} to ${minutesText(e.minutes)}`];
+    case "created": // in its region (#414); older entries name none
+      return ["created ", name, ...(e.region ? [` in ${regionText(e.region)}`] : [])];
     case "renamed":
       return ["renamed ", { name: e.from }, " to ", name];
     case "reordered": {
@@ -489,10 +493,10 @@ export function adminText(admin = "") {
 // The menu (#253): the page's parts, one shown at a time, the chosen one kept in
 // the URL's hash so a reload or a link opens it.
 
-/** The menu's tabs, in order; each is also its hash (#channels, #radios, #archived, #people, #changes). */
-export const TABS = ["channels", "radios", "archived", "people", "changes"];
+/** The menu's tabs, in order; each is also its hash (#channels, #radios, #people, #changes). */
+export const TABS = ["channels", "radios", "people", "changes"];
 
-/** The tab a URL's hash names, or Channels when it names none. */
+/** The tab a URL's hash names, or Channels when it names none (an old #archived link among them). */
 export function tabFromHash(hash = "") {
   const tab = String(hash).replace(/^#/, "");
   return TABS.includes(tab) ? tab : TABS[0];
@@ -511,9 +515,16 @@ export function tabAfterKey(tab, key) {
   }
 }
 
-/** The Archived tab's words: with a count when there are any. */
-export function archivedLabel(count) {
-  return count > 0 ? `Archived (${count})` : "Archived";
+// Archived Channels (#417): a section at the bottom of the Channels tab, closed at first.
+
+/** Whether a URL's hash is an old link to the Archived tab, which opens the section. */
+export function opensArchived(hash = "") {
+  return String(hash).replace(/^#/, "") === "archived";
+}
+
+/** The section's title, with its count; null when none are archived, so it's left out. */
+export function archivedTitle(count) {
+  return count > 0 ? `Archived Channels (${count})` : null;
 }
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];

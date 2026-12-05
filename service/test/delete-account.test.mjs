@@ -1,6 +1,6 @@
 // Deleting an Account (#345, spec #327 "Deleting an Account"): an Owner starts it with a
-// typed confirmation; for 30 days the Account is closed (its Radios see every Channel
-// closed, its Persons are told when it goes) and an Owner can cancel; then its Channels,
+// typed confirmation; for 30 days the Account is closed (its Radios are told `Account
+// closed`, #447; its Persons are told when it goes) and an Owner can cancel; then its Channels,
 // Transcripts, Radios, Persons' links and Invites are erased, and the directory keeps only
 // its id, its dates and who deleted it. Through the real Worker, directory and registers,
 // with real Channel objects (fake-channel.mjs) and a stand-in clock.
@@ -62,10 +62,10 @@ test("an Owner starts deleting the Account by typing its id (it has no name): it
   const r = await start(B);
   assert.equal(r.status, 200);
   assert.deepEqual(r, { status: 200, started: new Date(START).toISOString(), erases: new Date(ERASES).toISOString() });
-  // Its Radios see every Channel closed, as a suspended Account's do (the protocol has no answer of its own).
-  assert.deepEqual(on.closedWith, [1000, "archived"]);
+  // Its Radios see it closed, as a suspended Account's do (#447): 1000 `closed`, and 423 `Account closed`.
+  assert.deepEqual(on.closedWith, [1000, "closed"]);
   const again = await joinGarden();
-  assert.equal(`${again.status} ${again.text}`, "404 The Channel is archived");
+  assert.equal(`${again.status} ${again.text}`, "423 Account closed");
   // One `deletion started` entry, by the Owner.
   const [entry] = w.register(B).changes(1);
   assert.deepEqual({ ...entry, at: undefined }, { at: undefined, admin: "bea@example.com", action: "deletion started", ref: null, name: null });
@@ -141,14 +141,14 @@ test("a Steward's suspension and an Owner's deletion are apart: undoing one leav
   assert.equal((await steward(`${at}/suspend`, { method: "POST" })).status, 200);
   assert.equal((await start(B)).status, 200, "an Owner can still delete a suspended Account");
   assert.equal((await steward(`${at}/restore`, { method: "POST" })).status, 200);
-  assert.equal((await joinGarden()).status, 404, "still closed: it's being deleted");
+  assert.equal((await joinGarden()).status, 423, "still closed: it's being deleted");
   const late = await shedObject.connect("Late", WS);
-  assert.equal(late.status, 400, "and its Channels' objects still refuse joins");
+  assert.equal(late.status, 423, "and its Channels' objects still refuse joins");
   // Deleting, then suspended: cancelling the deletion leaves it suspended.
   assert.equal((await steward(`${at}/suspend`, { method: "POST" })).status, 200);
   assert.equal((await cancel()).status, 200, "an Owner can cancel while suspended");
-  assert.equal((await joinGarden()).status, 404, "still closed: it's suspended");
-  assert.equal((await shedObject.connect("Late", WS)).status, 400);
+  assert.equal((await joinGarden()).status, 423, "still closed: it's suspended");
+  assert.equal((await shedObject.connect("Late", WS)).status, 423);
   // Restored, it opens.
   assert.equal((await steward(`${at}/restore`, { method: "POST" })).status, 200);
   assert.equal((await joinGarden()).status, 101);

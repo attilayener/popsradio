@@ -3,13 +3,19 @@ import SwiftUI
 /// The Channel's Transcripts (#304, docs/client-behaviour.md "Transcripts", "Transcripts
 /// paused"): the newest on top with the Talker's name and its time, older ones below where
 /// there's room, fetched as the list is scrolled to its end. While the Account's Transcripts
-/// are paused, a steady line sits where the newest one does. No show/hide control.
+/// are paused, or the Account is closed (#450), a steady line sits where the newest one does.
+/// No show/hide control.
 struct TranscriptsView: View {
     @ObservedObject var radio: RadioModel
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
+                if let line = radio.closedLine {
+                    Text(line)
+                        .font(.callout)
+                        .accessibilityIdentifier("account-closed")
+                }
                 if let line = radio.pausedLine {
                     Text(line)
                         .font(.callout)

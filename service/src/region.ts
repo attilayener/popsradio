@@ -1,8 +1,8 @@
 // An Account's region (spec #327, "Regions"; #336): one of Cloudflare's Durable Object
 // location hints. A new Channel's object is made in its Account's region, by the hint on
-// the first get() of it; existing Channels never move. The new Account's register is made
-// there too. Hints are a best effort (developers.cloudflare.com/durable-objects/reference/
-// data-location): Cloudflare doesn't run Durable Objects in South America, Africa or the
+// the first get() of it; an existing Channel moves only when an Owner or Admin moves it
+// (#415). The new Account's register is made there too. Hints are a best effort
+// (developers.cloudflare.com/durable-objects/reference/data-location): Cloudflare doesn't run Durable Objects in South America, Africa or the
 // Middle East yet, so those hints are served from somewhere near (South America's from
 // Eastern North America). The Portal says so.
 //

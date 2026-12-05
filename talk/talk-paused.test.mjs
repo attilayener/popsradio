@@ -93,6 +93,17 @@ test("it clears by itself at resumes", (t) => {
   r.stop();
 });
 
+test("given the service's clock, it clears at resumes by that clock, not the browser's", (t) => {
+  const { r, ws } = pausedRadio(t);
+  r.now = () => Date.now() + 60_000; // the service is a minute ahead of this browser
+  ws.from({ t: "paused", on: true, resumes: RESUMES });
+  t.mock.timers.tick(RESUMES - NOW - 60_000 - 1);
+  assert.equal(r.view().paused, RESUMES, "still paused a moment before, by the service's clock");
+  t.mock.timers.tick(1);
+  assert.equal(r.view().paused, null);
+  r.stop();
+});
+
 test("every joined clears it first", (t) => {
   const { r, ws } = pausedRadio(t);
   ws.from({ t: "paused", on: true, resumes: RESUMES });

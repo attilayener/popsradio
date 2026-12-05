@@ -91,8 +91,15 @@ final class LiveChannelTests: XCTestCase {
 
         XCTAssertEqual(heard.map(\.header.seq), (0..<UInt16(heard.count)).map { $0 }, "every Frame, in order from 0")
         XCTAssertEqual(Set(heard.map(\.header.sender)), [a.you!])
-        XCTAssertEqual(Set(heard.map(\.header.codec)), [.pcm16])
-        XCTAssertEqual(Set(heard.map(\.payload.count)), [FrameHeader.pcm16PayloadBytes])
+        // Codec 1 by default (#303): 60-byte packets that B decodes back to the tone.
+        XCTAssertEqual(Set(heard.map(\.header.codec)), [.opus])
+        XCTAssertEqual(Set(heard.map(\.payload.count)), [60])
+        let decoder = HeardFrames()
+        let pcm = heard.flatMap { decoder.decode($0) }.flatMap { a in
+            stride(from: 0, to: a.pcm.count, by: 2).map { Int16(bitPattern: UInt16(a.pcm[$0]) | UInt16(a.pcm[$0 + 1]) << 8) }
+        }
+        XCTAssertEqual(pcm.count, heard.count * Codec1.frameSamples)
+        XCTAssertEqual(Codec1Tests.pitch(pcm[(pcm.count / 2)...]), 440, accuracy: 5)
         // About a second held, less the tone's 0.1 s start-up, plus the wait for granted.
         XCTAssertGreaterThan(heard.count, 40)
         XCTAssertLessThan(heard.count, 60)

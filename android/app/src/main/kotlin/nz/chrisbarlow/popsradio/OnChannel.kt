@@ -21,15 +21,21 @@ class OnChannel(private val graceMs: Long = GRACE_MS) {
         KEEP,
         CONNECTING,
         NOT_CONNECTED,
+        /** The Account is closed (RFC 0008): CLOSED, a press and all, until it's back on its Channel. */
+        CLOSED,
     }
 
     var isOn = false
         private set
     private var pressedWhileOff = false
     private var graceEndsAt: Long? = null
+    private var closed = false
 
     /** The service's `joined`: on the Channel. */
-    fun joined() { isOn = true; graceEndsAt = null; pressedWhileOff = false }
+    fun joined() { isOn = true; graceEndsAt = null; pressedWhileOff = false; closed = false }
+
+    /** Closed with `closed`, or a 423 (RFC 0008): off the Channel, with no grace, since it won't be back by itself. */
+    fun accountClosed() { isOn = false; graceEndsAt = null; closed = true }
 
     fun dropped(now: Long) {
         if (isOn) graceEndsAt = now + graceMs
@@ -37,7 +43,7 @@ class OnChannel(private val graceMs: Long = GRACE_MS) {
     }
 
     /** Off to a (new) Channel: CONNECTING at once, with no grace. */
-    fun restarted() { isOn = false; graceEndsAt = null }
+    fun restarted() { isOn = false; graceEndsAt = null; closed = false }
 
     /** The button went down. True if the R1 is off the Channel: buzz, and show NOT CONNECTED. */
     fun pressed(): Boolean {
@@ -53,6 +59,7 @@ class OnChannel(private val graceMs: Long = GRACE_MS) {
 
     fun shows(now: Long): Shows = when {
         isOn -> Shows.CHANNEL
+        closed -> Shows.CLOSED
         pressedWhileOff -> Shows.NOT_CONNECTED
         graceLeft(now) != null -> Shows.KEEP
         else -> Shows.CONNECTING

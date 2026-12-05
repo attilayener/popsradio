@@ -28,7 +28,7 @@ function socket() {
     readyState: 1,
     sent: [],
     send(m) {
-      this.sent.push(JSON.parse(m));
+      this.sent.push(typeof m === "string" ? JSON.parse(m) : m); // a Frame is kept as its ArrayBuffer
     },
     serializeAttachment(a) {
       this.attachment = a;
@@ -43,9 +43,14 @@ function socket() {
   };
 }
 
-/** A Channel instance over `stored`, with nobody on it yet. */
-export async function channel(stored) {
+/**
+ * A Channel instance over `stored`, with nobody on it yet. `env`: the service's, for a
+ * Channel that reaches its Account (#312's pushes); none by default. `settle()` waits for
+ * what it handed to waitUntil, such as a Turn's pushes.
+ */
+export async function channel(stored, env = {}) {
   const sockets = [];
+  const pending = [];
   const ctx = {
     storage: {
       get: async (k) => stored.get(k),
@@ -63,13 +68,17 @@ export async function channel(stored) {
     setWebSocketAutoResponse() {},
     getWebSocketAutoResponseTimestamp: () => null,
     blockConcurrencyWhile: (fn) => fn(),
+    waitUntil: (p) => void pending.push(p),
     acceptWebSocket: (ws) => sockets.push(ws),
     getWebSockets: () => sockets,
   };
-  const ch = new Channel(ctx, {});
+  const ch = new Channel(ctx, env);
   await new Promise((r) => setImmediate(r)); // the constructor's storage read
   // `connect` gives the Channel's Response; `join` the Member's socket. `more` is any
   // more of the query, such as `&radio=<ref>` for a join by reference.
   const connect = (name, headers = {}, more = "") => ch.fetch({ url: `http://x/?name=${encodeURIComponent(name)}${more}`, headers: new Headers(headers) });
-  return { ch, connect, sockets, join: async (name, more) => (await connect(name, {}, more), sockets.at(-1)) };
+  const settle = async () => {
+    while (pending.length) await Promise.allSettled(pending.splice(0));
+  };
+  return { ch, connect, sockets, settle, join: async (name, more) => (await connect(name, {}, more), sockets.at(-1)) };
 }

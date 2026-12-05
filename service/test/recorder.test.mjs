@@ -3,6 +3,7 @@ import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { wav, assembleTurn, Recorder, fileName, keepAlive } from "./recorder.mjs";
 import { pcmFrame, frame } from "./radio.mjs";
+import { oggOpus, oggPackets } from "./opus-talker.mjs";
 
 const filled = (v, n = 320) => new Int16Array(n).fill(v);
 
@@ -94,6 +95,36 @@ test("the Recorder skips a Frame that isn't codec 0, says so, and keeps the Turn
   assert.ok(turns[0].samples.subarray(320, 640).every((s) => s === 0), "the skipped Frame is silence, not noise");
   assert.equal(skipped.length, 1);
   assert.match(skipped[0], /codec 1/);
+});
+
+test("with a codec 1 decoder, the Recorder decodes a Turn's packets together, in seq order, each to its seq (#303)", () => {
+  const turns = [];
+  const given = [];
+  // A stand-in decoder: each packet's first byte, as 320 samples.
+  const decodeOpus = (packets) => {
+    given.push(packets.map((p) => p[0]));
+    const out = new Int16Array(packets.length * 320);
+    packets.forEach((p, i) => out.fill(p[0], i * 320, (i + 1) * 320));
+    return out;
+  };
+  const rec = new Recorder((turn) => turns.push(turn), () => assert.fail("nothing is skipped"), decodeOpus);
+  for (const seq of [0, 1, 3]) rec.frame(frame(1, 0, seq, Uint8Array.of(seq + 10, 0, 0), 1));
+  rec.frame(frame(1, 0, 1, Uint8Array.of(99), 1)); // a repeat: ignored
+  rec.control({ t: "end", who: 1, reason: "end" });
+  assert.deepEqual(given, [[10, 11, 13]]);
+  assert.equal(turns[0].frames, 3);
+  assert.equal(turns[0].opus, 3);
+  assert.deepEqual(turns[0].gaps, [{ from: 2, to: 2 }]);
+  assert.deepEqual([0, 1, 2, 3].map((seq) => turns[0].samples[seq * 320]), [10, 11, 0, 13]);
+});
+
+test("oggOpus wraps codec 1 packets so oggPackets reads them back after the two headers", () => {
+  const packets = [Buffer.alloc(60, 1), Buffer.alloc(300, 2), Buffer.alloc(255, 3)];
+  const read = oggPackets(oggOpus(packets));
+  assert.equal(read.length, 5);
+  assert.equal(read[0].toString("latin1", 0, 8), "OpusHead");
+  assert.equal(read[1].toString("latin1", 0, 8), "OpusTags");
+  assert.deepEqual(read.slice(2), packets);
 });
 
 test("keepAlive pings every 30 s, and calls the link down if no pong comes within 10 s", () => {
