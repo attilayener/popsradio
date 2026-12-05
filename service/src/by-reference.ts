@@ -17,6 +17,9 @@
 //   404 No such Channel                no Channel in the Radio's Account has this reference
 //   404 The Channel is archived        it is archived
 //   409 Channel full                   from the Channel's object, as today
+//   400                                `replay` other than 1 (RFC 0005)
+//
+// With `replay=1` (RFC 0005, #314) the Channel's object sends the kept Turn after `joined`.
 //
 // TEMPORARY(hack day): the seam takes a good signature on its own, so the test token
 // beside it isn't checked, as on /transcribe.
@@ -37,6 +40,9 @@ export async function joinByReference(request: Request, env: Env, url: URL): Pro
   if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return text("Expected a WebSocket", 426);
   const agreed = agree(request.headers.get("Sec-WebSocket-Protocol"));
   if (!agreed) return text(NO_VERSION, 400);
+  // RFC 0005: `replay=1` asks for the Channel's kept Turn from its start; any other value is 400.
+  const replay = url.searchParams.get("replay");
+  if (replay !== null && replay !== "1") return new Response(null, { status: 400 });
 
   const signed = byKey(await identify(request, env));
   if ("error" in signed) return text(signed.error, signed.status);
@@ -55,6 +61,7 @@ export async function joinByReference(request: Request, env: Env, url: URL): Pro
   const inner = new URL("https://channel/ws");
   inner.searchParams.set("name", radio.name);
   inner.searchParams.set("radio", radio.ref);
+  if (replay) inner.searchParams.set("replay", "1");
   await addPaused(inner, reg, env);
   return env.CHANNEL.get(env.CHANNEL.idFromName(found.object)).fetch(new Request(inner, request));
 }

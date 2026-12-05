@@ -20,6 +20,9 @@
 // so the same alarm also checks when each Member was last heard from: the
 // automatic pong's timestamp, or a message, or when it joined. A Member silent
 // for STALE_MS is closed and let go as if it had left (#87).
+//
+// It keeps one Turn's Frames, in memory only, so a Radio that joins with `replay=1`
+// hears that Turn from its start (#314, protocol "Hearing a Turn from Its Start").
 
 import { DurableObject } from "cloudflare:workers";
 import { readHeader } from "./frame";
@@ -27,6 +30,10 @@ import { agree, NO_VERSION } from "./subprotocol";
 import { pausedMessage } from "./quota";
 
 const MAX_MEMBERS = 10;
+/** The most Frames of a Turn kept for a late Radio: 60 s of them, the Turn limit. */
+export const KEPT_FRAMES = 3_000;
+/** How long an ended Turn is kept for a late Radio after its `end`. */
+export const KEEP_AFTER_END_MS = 10_000;
 export const SILENCE_MS = 1500;
 export const LIMIT_MS = 60_000;
 // Radios ping every 30 s, so this is two missed pings and a margin. wrangler.jsonc
@@ -79,6 +86,18 @@ const transcriptKey = (at: number) => TRANSCRIPT_PREFIX + String(at).padStart(16
 
 type EndReason = "end" | "silence" | "limit" | "left";
 
+/**
+ * The Turn kept for a Radio that asks to hear it from its start: from `granted`, a copy
+ * of each Frame forwarded, until KEEP_AFTER_END_MS after its `end` (#314). Memory only.
+ */
+interface KeptTurn {
+  who: number;
+  name: string;
+  spurt?: number; // from its Frames
+  frames: ArrayBuffer[];
+  ended?: { reason: EndReason; at: number };
+}
+
 /** What became of a Turn's words: sent to the Channel, or why not. */
 export type TranscriptOutcome = "sent" | "absent" | "private";
 
@@ -88,6 +107,7 @@ export class Channel extends DurableObject<Env> {
   private left = new WeakSet<WebSocket>();
   private heard = new WeakMap<WebSocket, number>(); // last Frame, while awake
   private staleMs: number;
+  private kept: KeptTurn | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -116,6 +136,7 @@ export class Channel extends DurableObject<Env> {
     const name = params.get("name") ?? "";
     const radio = params.get("radio") ?? undefined;
     const paused = params.has("paused") ? Number(params.get("paused")) : null;
+    const replay = params.get("replay") === "1"; // the Worker passes it only by reference
     const agreed = agree(request.headers.get("Sec-WebSocket-Protocol"));
     if (!agreed) return new Response(`${NO_VERSION}\n`, { status: 400 });
     const closed = (await this.ctx.storage.get<"archived" | "deleted">(CLOSED_KEY)) ?? ((await this.ctx.storage.get(SUSPENDED_KEY)) ? "archived" : undefined);
@@ -145,6 +166,8 @@ export class Channel extends DurableObject<Env> {
     });
     send(server, { t: "transcripts", list: kept });
     if (paused !== null) send(server, pausedMessage(paused));
+    // No await from joined to the last kept Frame, so no Frame lands between them.
+    if (replay) this.replayTo(server);
     this.broadcast({ t: "member", id, name, present: true }, server);
     await this.schedule();
     // RFC 0001: the runtime doesn't add the selected subprotocol for us, so the 101 carries it.
@@ -302,6 +325,7 @@ export class Channel extends DurableObject<Env> {
   async erase(): Promise<void> {
     await this.closeAll("deleted");
     this.floor = null;
+    this.kept = null;
     this.clearSilence();
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
@@ -349,6 +373,7 @@ export class Channel extends DurableObject<Env> {
   async alarm(): Promise<void> {
     if (this.floor && Date.now() - this.floor.grantedAt >= LIMIT_MS - 100) await this.endTurn("limit");
     await this.dropSilent();
+    this.dropKeptIfOld();
     await this.schedule();
   }
 
@@ -356,6 +381,7 @@ export class Channel extends DurableObject<Env> {
     if (this.floor === null) {
       this.floor = { who: me.id, grantedAt: Date.now() };
       // granted goes out before any of the turn's frames are accepted
+      this.kept = { who: me.id, name: me.name, frames: [] }; // the last Turn's are dropped at once
       send(ws, { t: "granted" });
       this.broadcast({ t: "talking", who: me.id }, ws);
       this.armSilence(); // silence is counted from the grant
@@ -382,6 +408,7 @@ export class Channel extends DurableObject<Env> {
     if (!header || header.sender !== me.id || this.floor?.who !== me.id) return;
     this.floor.spurt = header.spurt;
     this.broadcast(frame, ws); // the exact bytes, never back to the talker
+    this.keep(me, header.spurt, frame);
     this.armSilence();
   }
 
@@ -433,9 +460,40 @@ export class Channel extends DurableObject<Env> {
       talker.serializeAttachment({ ...attachmentOf(talker)!, ended: { spurt, at: Date.now() } } satisfies Attachment);
     }
     this.clearSilence();
+    if (this.kept?.who === who && !this.kept.ended) this.kept.ended = { reason, at: Date.now() };
     this.broadcast({ t: "end", who, reason }); // everyone, the talker included
     await this.ctx.storage.delete("floor");
     await this.schedule();
+  }
+
+  /** Keeps a copy of a forwarded Frame of the Turn, up to KEPT_FRAMES. */
+  private keep(me: Member, spurt: number, frame: ArrayBuffer): void {
+    // Not this Turn's copy (woken from hibernation mid-Turn, it was lost): keep none of
+    // it, rather than a Turn that doesn't start at seq 0.
+    if (this.kept?.who !== me.id || this.kept.ended) return;
+    this.kept.spurt ??= spurt;
+    if (this.kept.frames.length < KEPT_FRAMES) this.kept.frames.push(frame);
+  }
+
+  /** Sends `replay` and the kept Turn's Frames from seq 0, all at once. */
+  private replayTo(ws: WebSocket): void {
+    this.dropKeptIfOld();
+    const kept = this.kept;
+    if (!kept || kept.frames.length === 0) return send(ws, { t: "replay", frames: 0 });
+    send(ws, {
+      t: "replay",
+      who: kept.who,
+      name: kept.name,
+      spurt: kept.spurt,
+      frames: kept.frames.length,
+      ...(kept.ended && { ended: kept.ended.reason }),
+    });
+    for (const frame of kept.frames) send(ws, frame);
+  }
+
+  /** Drops the kept Turn once KEEP_AFTER_END_MS have passed since its end. */
+  private dropKeptIfOld(): void {
+    if (this.kept?.ended && Date.now() - this.kept.ended.at >= KEEP_AFTER_END_MS) this.kept = null;
   }
 
   private armSilence(): void {

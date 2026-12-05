@@ -28,7 +28,7 @@ function socket() {
     readyState: 1,
     sent: [],
     send(m) {
-      this.sent.push(JSON.parse(m));
+      this.sent.push(typeof m === "string" ? JSON.parse(m) : m); // a Frame is kept as its ArrayBuffer
     },
     serializeAttachment(a) {
       this.attachment = a;
