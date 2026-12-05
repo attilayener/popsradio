@@ -183,10 +183,27 @@ test("admit, for #207's signed routes: unknown and waiting keys 403, removed 410
   const { code } = poll("key-a").body;
   assert.deepEqual(radios.admit("key-a", "n1"), { status: 403, error: "not paired" }, "waiting");
   const { ref } = radios.claim(code, "Kitchen R1", ["c2", "c1"], "a");
-  assert.deepEqual(radios.admit("key-a", "n1"), { radio: { ref, key: "key-a", name: "Kitchen R1", channels: ["c2", "c1"] } });
+  assert.deepEqual(radios.admit("key-a", "n1"), { radio: { ref, key: "key-a", name: "Kitchen R1", channels: ["c2", "c1"] }, person: null });
   assert.deepEqual(radios.admit("key-a", "n1"), { status: 401, error: "replayed" });
   radios.remove(ref, "a");
   assert.deepEqual(radios.admit("key-a", "n2"), { status: 410, error: "removed" });
+});
+
+test("a waiting key taken by its key, to sign in instead (#320): it stops waiting; put back, it waits with its code; a key that never waited goes nowhere", () => {
+  const { radios, poll, sql } = setUp();
+  const { code } = poll("key-a").body;
+  assert.equal(radios.takeKey("key-x"), null, "unknown");
+  const w = radios.takeKey("key-a");
+  assert.equal(w.key, "key-a");
+  assert.equal(w.code, code);
+  assert.equal(w.model, "R1");
+  assert.equal(w.nonces.length, 1);
+  assert.equal(radios.peek(code), "no code", "taken: no longer waiting");
+  assert.equal(radios.takeKey("key-a"), null);
+  radios.restore(w);
+  assert.equal(radios.peek(code).model, "R1", "put back, it waits with the same code");
+  radios.restore({ ref: "r-new", key: "key-new", model: null, code: null, expires: null, registered: 0, lastPair: 0, nonces: [] });
+  assert.equal(sql.exec("SELECT COUNT(*) AS n FROM radios WHERE key = 'key-new'").one().n, 0);
 });
 
 test("the RadioStore seam (#280): whole records, and saving one as removed refuses its key", () => {

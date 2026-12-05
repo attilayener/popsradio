@@ -215,7 +215,7 @@ An Owner or Admin brings a Person into the Account, either directly by email or 
 
 ### Removing a Person, and My Channels (#339)
 
-A paired Radio can be **linked to a Person**: its `person` (the Person's email, lower case, or null) is kept with the Radio in the Account's own register, and shown on each Radio in `GET /radios` and `GET /me`. An Admin links one from the Portal (#340); a Radio signed in for a Person (#320) is the same link. The directory keeps only which Account a Radio's key is in, as before.
+A paired Radio can be **linked to a Person**: its `person` (the Person's email, lower case, or null) is kept with the Radio in the Account's own register, and shown on each Radio in `GET /radios` and `GET /me`. An Admin links one from the Portal (#340); a Radio signed in for a Person (#320) is the same link. The directory indexes it beside the Radio's key (see A Radio signed in for a Person).
 
 | Request (under `/portal/api`) | Does |
 |---|---|
@@ -236,6 +236,25 @@ A Radio linked to a Person **follows their Channels, live**: a Person with no ro
 | `PUT /people/<who>/channels` `{"channels": [ref, …]}` | Owner, Admin | A Person with no role's Channels, live ones each once: 200 `{"who", "role", "channels"}`. One `changed Person Channels` entry (`name` the Person, `order` their Channels' names now), or none if they're the same. Every Radio linked to them follows and hears `channels`. 409 for an Owner or Admin, who has every Channel; 404 not in the Account |
 
 A Channel's Members (`GET /channels/<ref>/members`) carry `person` too. `test/link-radio.test.mjs` runs these through the Worker with Radios paired for real and real Channel objects.
+
+### A Radio signed in for a Person (#320)
+
+A Person can sign in on a Radio instead of an Admin typing its Pairing code (spec #313). The exchange on the wire, in which the Radio proves the Person's sign-in together with its own key, is #321 (RFC 0005 / 0006). This is the service's side of it, which that exchange calls. It adds no route.
+
+A signed-in Radio is a paired Radio with its own key, as RFC 0003 has it, linked to its Person as #340 links one, so it follows their Channels live. Its list, ETag and `{"t":"channels"}` follow theirs.
+
+| Call (`src/sign-in.ts`) | Does |
+|---|---|
+| `signIn(env, {key, who, account, name, model})` | Signs the key in for `who` in `account`: the Radio as `GET /radios` lists it, with `person`. The key can be waiting with a Pairing code, which goes, or never seen. One `signed in Radio` entry by the Person, naming them in `person`. The same key for the same Person again is that Radio, and writes nothing. Refused, writing nothing: `"no person"` (`who` isn't in the Account, or there's no such Account), `"in an Account"` (the key is paired, signed in for someone else, in another Account, or removed), `"bad name"` or `"taken"` (a Member name, free in the Account) |
+| `signOut(env, key)` | The Radio signs itself out: removed and closed as `DELETE /me/radios/<ref>` does, with one `signed out Radio` entry by its Person. `"unknown"`, writing nothing, for a key in no Account or a Radio that follows no one |
+
+**The directory** keeps each Radio key's Person beside its Account (`radio_keys.person`), as an index of the register's link. The register changes first, then the index, as for roles. Signing in writes both, the directory first: if the Account then refuses, the directory takes the key back, and a key that was waiting waits again with its code. Linking, unlinking, adding a Radio again by its code, removing it, signing it out and removing its Person all update the index.
+
+**The identity seam** resolves a signed-in Radio's signed requests to its Account (the directory's) and its Person (the register's, which is the truth). The same goes for a Radio an Admin linked. A key in no Account is refused as before, 403 `not paired` (RFC 0003), and resolves to no Account.
+
+**Removal reaches it.** Removing the Person (#339) removes their signed-in Radios in that Account with them. Signing out does the same: in the Portal (`DELETE /me/radios/<ref>`) or from the Radio (`signOut`). Either way the Radio gets 410 `removed` on its next signed request, and is closed on every Channel in use. A removed key stays refused, so a Radio signing in again makes a new key.
+
+`test/signed-in-radio.test.mjs` runs these through the Worker with real Channel objects, the Radios' requests signed with their own keys. `test/isolation.test.mjs` has a signed-in Radio among B's Radios that every route aims at, and checks that signing in never reaches another Account or moves a key between Accounts.
 
 ## The Account's Channels (#203)
 
@@ -273,7 +292,7 @@ Every route asks one function, `identify` in `src/identity.ts`, who sent the req
 
 - a **Person**: Access's token checked out; their email, or `service:<client id>` for a service token
 - a **Steward**: a Person on the `STEWARDS` list, a plain var in `wrangler.jsonc` of emails or `service:<client id>`s, separated by commas or spaces. Chris and Richard, the first Stewards (#334)
-- a **Radio**: by its key, from a request signed as RFC 0003 says, checked by the pairing: the directory says which Account has the key, and that Account knows the Radio (#206, #334). A refused signature is nobody, with the refusal. `TEMPORARY(hack day):` the shared test token is a Radio with no key of its own; beside a refused signature it carries the refusal, which a route that needs a Radio's own key answers with (#207)
+- a **Radio**: by its key, from a request signed as RFC 0003 says, checked by the pairing: the directory says which Account has the key, and that Account knows the Radio (#206, #334). It comes with that Account and the Person it belongs to (signed in for them, #320, or linked to them, #340), or null. A refused signature is nobody, with the refusal. `TEMPORARY(hack day):` the shared test token is a Radio with no key of its own; beside a refused signature it carries the refusal, which a route that needs a Radio's own key answers with (#207)
 - **nobody**
 
 The first credential that checks out decides, in this order: the `Cf-Access-Jwt-Assertion` header, then a `sig` parameter, then `token`. So the test token still works beside a refused signature or a junk Access header, as it did before the seam; a route that needs a Radio's own key will ask for one (`key !== null`). The Portal API lets in a Person or a Steward; the Channel route, `/transcribe` and `/transcripts` a Radio; `/admin/*` only the test token. Replacing Access with the service's own sign-in changes only this seam. `test/identity.test.mjs` checks it with tokens signed in the test, and fails if any other file in `src/` reads a token or signature.
@@ -295,7 +314,7 @@ A Change is `{"at", "admin", "action", "ref", "name"}`, and sometimes `from`, `o
 
 - `at`: when, as an ISO time (`2026-12-05T01:02:03.456Z`)
 - `admin`: who. The email from Access's token; `service:<client id>` for an Access service token, which has no email; `local` for `/admin/channels`; or `system` for what the service does itself (#334)
-- `action`: `created`, `renamed`, `reordered`, `archived`, `brought back` or `deleted`; for a Radio, `added Radio` or `removed Radio`; `role changed` or `left` (#337, see Roles); `removed`, and `signed out Radio` (#339, see Removing a Person: a Radio's entry names its Person in `person`); `linked Radio`, `unlinked Radio` and `changed Person Channels` (#340, see Linking a paired Radio); `added`, `invite made`, `invite sent`, `invite revoked` or `invite used` (#338, see Bringing people in: `name` is the Person or the Invite's email, `role` the role given); and, by `system`, `moved in` (once, when today's Account moved into its own register; `ref` and `name` null) or `added` (an Owner added from `FIRST_ACCOUNT_OWNERS` or `FIRST_ACCOUNT_SCRIPTS`; `name` is who)
+- `action`: `created`, `renamed`, `reordered`, `archived`, `brought back` or `deleted`; for a Radio, `added Radio` or `removed Radio`; `role changed` or `left` (#337, see Roles); `removed`, and `signed out Radio` (#339, see Removing a Person: a Radio's entry names its Person in `person`); `linked Radio`, `unlinked Radio` and `changed Person Channels` (#340, see Linking a paired Radio); `signed in Radio`, by the Person, naming them in `person` (#320, see A Radio signed in for a Person); `added`, `invite made`, `invite sent`, `invite revoked` or `invite used` (#338, see Bringing people in: `name` is the Person or the Invite's email, `role` the role given); and, by `system`, `moved in` (once, when today's Account moved into its own register; `ref` and `name` null) or `added` (an Owner added from `FIRST_ACCOUNT_OWNERS` or `FIRST_ACCOUNT_SCRIPTS`; `name` is who)
 - `ref` and `name`: the Channel (or the Radio), by its reference and its name after the change (on `deleted`, its name when it was deleted). On `role changed` and `left`, `ref` is null and `name` is the Person
 - `from`: on `renamed`, its name before; on `role changed`, the Person's role before
 - `role`: on `role changed`, the Person's role after; on `added` by a Person and on an Invite's entries, the role given

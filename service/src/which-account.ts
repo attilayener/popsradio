@@ -71,7 +71,9 @@ export async function accountOf(who: Identity, env: Env): Promise<string | null>
       return mine.length === 1 ? mine[0].account : null;
     }
     case "radio":
-      return who.key === null ? directory(env).firstAccount() : directory(env).accountOfKey(who.key);
+      if (who.key === null) return directory(env).firstAccount();
+      // The seam's own pairing found its Account already (#320).
+      return who.account ?? directory(env).accountOfKey(who.key);
     case "nobody":
       return null;
   }

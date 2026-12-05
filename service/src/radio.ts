@@ -41,14 +41,18 @@ const json = (request: Request, body: object, status = 200, more: Record<string,
  * 403 `not paired` or 410 `removed`), the nonce. For every route, through the identity
  * seam. A paired Radio comes back as #207's PairedRadio.
  */
-export function pairing(env: Env): RadioCheck & { verify(request: Request, url: URL, body: Uint8Array | null): Promise<{ radio: PairedRadio } | { status: number; error: string }> } {
+export function pairing(env: Env): RadioCheck & {
+  verify(request: Request, url: URL, body: Uint8Array | null): Promise<{ radio: PairedRadio; account: string; person: string | null } | { status: number; error: string }>;
+} {
   return {
     async verify(request, _url, body) {
       const signed = await checkSigned(request, body);
       if ("status" in signed) return signed;
-      const account = await directory(env).accountOfKey(signed.key);
-      if (account === null) return { status: 403, error: "not paired" };
-      return registerOf(env, account).admit(signed.key, signed.nonce);
+      const found = await directory(env).radioOfKey(signed.key);
+      if (found === null) return { status: 403, error: "not paired" };
+      const admitted = await registerOf(env, found.account).admit(signed.key, signed.nonce);
+      // The Person is the register's, which the directory only indexes (#320).
+      return "radio" in admitted ? { radio: admitted.radio, account: found.account, person: admitted.person } : admitted;
     },
   };
 }

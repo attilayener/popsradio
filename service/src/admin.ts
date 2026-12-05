@@ -338,7 +338,12 @@ async function addRadio(c: Ctx): Promise<Response> {
     return json({ error: "Give code, name and channels: a list of Channel refs" }, 400);
   }
   const own = await c.reg.addRadio(b.code, b.name, chosen, c.by);
-  if (own !== "no code") return typeof own === "string" ? refusedRadio(own) : json(own, 201);
+  if (typeof own !== "string") {
+    // Added again with Channels of its own, it follows no Person now (#340).
+    await reindex(c, [own.ref], null);
+    return json(own, 201);
+  }
+  if (own !== "no code") return refusedRadio(own);
   const dir = directory(c.env);
   const peeked = await dir.peekCode(b.code);
   if (typeof peeked === "string") return refusedRadio(peeked);
@@ -377,15 +382,30 @@ async function removeRadio(c: Ctx, [, ref]: RegExpExecArray): Promise<Response> 
   return json(null, 204);
 }
 
-/** Closes removed Radios' connections on every Channel in use in the Account (#280, RFC 0003 "Removal"). */
+/**
+ * Closes removed Radios' connections on every Channel in use in the Account (#280, RFC 0003
+ * "Removal"), and clears their Person in the directory's index (#320).
+ */
 async function closeRadios(c: Ctx, refs: string[]): Promise<void> {
+  await reindex(c, refs, null);
+  await closeIn(c.env, c.reg, refs);
+}
+
+/** The directory's index of the Person these Radios belong to, after the register changed it (#320). */
+async function reindex(c: Ctx, refs: string[], person: string | null): Promise<void> {
   if (refs.length === 0) return;
-  const objects = await c.reg.objectsInUse();
+  await directory(c.env).indexRadios(c.account, await c.reg.radioKeysOf(refs), person);
+}
+
+/** Closes removed Radios' connections on every Channel in use in the Account `reg` (#280, RFC 0003 "Removal"). */
+export async function closeIn(env: Env, reg: Register, refs: string[]): Promise<void> {
+  if (refs.length === 0) return;
+  const objects = await reg.objectsInUse();
   await Promise.all(
     objects.flatMap((object) =>
       refs.map(async (ref) => {
         try {
-          await c.env.CHANNEL.get(c.env.CHANNEL.idFromName(object)).closeRadio(ref);
+          await env.CHANNEL.get(env.CHANNEL.idFromName(object)).closeRadio(ref);
         } catch (e) {
           // The removal stands: its key is refused, so its next join meets the 410.
           console.error("removed Radio not closed", ref, object, e);
@@ -433,6 +453,7 @@ async function linkRadio(c: Ctx, [, ref]: RegExpExecArray): Promise<Response> {
   if ("extra" in done) {
     return json({ error: "Linking gives them Channels they don't have: confirm to give them these too", extra: done.extra }, 409);
   }
+  await reindex(c, [ref], done.person);
   return json(done);
 }
 
@@ -441,6 +462,7 @@ async function unlinkRadio(c: Ctx, [, ref]: RegExpExecArray): Promise<Response> 
   const done = await c.reg.unlinkRadio(ref, c.by);
   if (done === "unknown") return refusedRadio("unknown");
   if (done === "not linked") return json({ error: "This Radio follows no one's Channels" }, 409);
+  await reindex(c, [ref], null);
   return json(done);
 }
 

@@ -4,7 +4,10 @@
 //
 //   accounts    every Account's id
 //   persons     a Person (email, lower case; or `service:<client id>`) → each Account they're in, and their role
-//   radio_keys  a paired Radio's key → its Account. An Admin adding a Radio writes it (#206)
+//   radio_keys  a paired Radio's key → its Account, and the Person it belongs to, if any.
+//               An Admin adding a Radio writes it (#206), as does a Person signing in on
+//               one (#320). Its Person is an index of the register's link (#339, #340):
+//               linking, unlinking, removing and signing out update it after the register
 //   radios, nonces, registrations
 //               keys waiting for an Admin (RFC 0003), which are in no Account yet: each
 //               one's Pairing code, and the limits on registering (src/radios.ts)
@@ -40,7 +43,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import type { Role } from "./account.ts";
-import { Radios, type CodeEntry, type PairAnswer, type Waiting } from "./radios.ts";
+import { Radios, newRef, type CodeEntry, type PairAnswer, type Waiting } from "./radios.ts";
 import { INVITE_MS } from "./clock.ts";
 
 /** Where an Invite is: waiting to be used, or used, revoked or expired. */
@@ -127,6 +130,10 @@ export class Directory extends DurableObject<Env> {
       role TEXT NOT NULL,
       PRIMARY KEY (who, account))`);
     this.sql.exec("CREATE TABLE IF NOT EXISTS radio_keys (key TEXT PRIMARY KEY, account TEXT NOT NULL)");
+    // The Person a key's Radio belongs to (#320): added to a directory made before it.
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(radio_keys)").toArray().some((c) => c.name === "person")) {
+      this.sql.exec("ALTER TABLE radio_keys ADD COLUMN person TEXT");
+    }
     this.sql.exec(`CREATE TABLE IF NOT EXISTS invites (
       id TEXT PRIMARY KEY,
       hash TEXT NOT NULL UNIQUE,
@@ -163,6 +170,42 @@ export class Directory extends DurableObject<Env> {
   async accountOfKey(key: string): Promise<string | null> {
     await this.settle();
     return this.sql.exec<{ account: string }>("SELECT account FROM radio_keys WHERE key = ?", key).toArray()[0]?.account ?? null;
+  }
+
+  /** The Account a Radio key is in, and the Person its Radio belongs to (#320), or null for a key in no Account. */
+  async radioOfKey(key: string): Promise<{ account: string; person: string | null } | null> {
+    await this.settle();
+    const row = this.sql.exec<{ account: string; person: string | null }>("SELECT account, person FROM radio_keys WHERE key = ?", key).toArray()[0];
+    return row ? { account: row.account, person: row.person } : null;
+  }
+
+  /**
+   * A Person signs in on a Radio (#320; #321's exchange calls this, through src/sign-in.ts):
+   * the key, waiting for an Admin or never seen, now reaches `account` only, as `who`'s.
+   * The Account adds it next (Account.signIn); if that refuses, unclaim() puts it back. The
+   * key as handed over (with `model` for one that never registered); or, refused, writing
+   * nothing: "no person" if `who` isn't in `account`; "in an Account" for a key that is in
+   * one already (paired, removed, or signed in), except "signed in" when it is `who`'s in
+   * `account`, which changes nothing.
+   */
+  async signIn(key: string, who: string, account: string, model: string | null): Promise<Waiting | "no person" | "in an Account" | "signed in"> {
+    await this.settle();
+    who = who.toLowerCase();
+    if (this.sql.exec("SELECT 1 FROM persons WHERE who = ? AND account = ?", who, account).toArray().length === 0) return "no person";
+    const known = await this.radioOfKey(key);
+    if (known !== null) return known.account === account && known.person === who ? "signed in" : "in an Account";
+    const now = Date.now();
+    const w = this.waiting.takeKey(key) ?? { ref: newRef(), key, model, code: null, expires: null, registered: now, lastPair: 0, nonces: [] };
+    this.sql.exec("INSERT INTO radio_keys (key, account, person) VALUES (?, ?, ?)", key, account, who);
+    return w;
+  }
+
+  /**
+   * Indexes the Person the Radios with these keys in `account` belong to, or none, as the
+   * Account's register has it (#320): the register changes first, then this, as for roles.
+   */
+  async indexRadios(account: string, keys: string[], person: string | null): Promise<void> {
+    for (const key of keys) this.sql.exec("UPDATE radio_keys SET person = ? WHERE key = ? AND account = ?", person?.toLowerCase() ?? null, key, account);
   }
 
   /**
@@ -214,9 +257,10 @@ export class Directory extends DurableObject<Env> {
     }
   }
 
-  /** Forgets that `who` is in `account`, once the register has them gone (#337). */
+  /** Forgets that `who` is in `account`, once the register has them gone (#337), and that any Radio there is theirs (#320). */
   async forget(who: string, account: string): Promise<void> {
     this.sql.exec("DELETE FROM persons WHERE who = ? AND account = ?", who.toLowerCase(), account);
+    this.sql.exec("UPDATE radio_keys SET person = NULL WHERE person = ? AND account = ?", who.toLowerCase(), account);
   }
 
   /**
