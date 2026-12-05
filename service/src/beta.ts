@@ -483,7 +483,7 @@ async function suspend(c: StewardCtx, [, encoded]: RegExpExecArray, on: boolean)
     }),
   );
   if (!done.changed) return json({ error: on ? "It's suspended already" : "It isn't suspended" }, 409);
-  const created = (await dir.accounts()).find((a) => a.id === account)!.created;
+  const created = (await dir.accounts()).find((a) => a.id === account)?.created ?? 0;
   return json(await usageOf(c.env, account, created));
 }
 

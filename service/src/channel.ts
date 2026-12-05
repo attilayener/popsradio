@@ -264,10 +264,15 @@ export class Channel extends DurableObject<Env> {
   async suspend(on: boolean): Promise<void> {
     if (!on) return void (await this.ctx.storage.delete(SUSPENDED_KEY));
     await this.ctx.storage.put(SUSPENDED_KEY, true);
+    await this.closeSockets("archived");
+  }
+
+  /** Closes every Member's connection with status 1000 and `reason`, and lets each go. */
+  private async closeSockets(reason: string): Promise<void> {
     for (const ws of this.openSockets()) {
       await this.onLeave(ws);
       try {
-        ws.close(1000, "archived");
+        ws.close(1000, reason);
       } catch {
         // already closed
       }
@@ -277,14 +282,7 @@ export class Channel extends DurableObject<Env> {
   /** Closes every Member and refuses joins and Transcripts, archived or deleted. */
   private async closeAll(reason: "archived" | "deleted"): Promise<void> {
     await this.ctx.storage.put(CLOSED_KEY, reason);
-    for (const ws of this.openSockets()) {
-      await this.onLeave(ws);
-      try {
-        ws.close(1000, reason);
-      } catch {
-        // already closed
-      }
-    }
+    await this.closeSockets(reason);
   }
 
   /**

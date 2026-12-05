@@ -249,7 +249,7 @@ const minutesOf = (seconds) => (seconds > 0 && seconds < 30 ? "under 1" : String
 /** An Account's counts, as label and value. Today's minutes are out of its quota. */
 export function usageRows(a) {
   const today = a.today.turns === 0 ? "No Turns" : `${turnsText(a.today.turns)}, ${minutesOf(a.today.seconds)} of ${minutesText(a.quota.minutes)}`;
-  const week = a.week.turns === 0 ? "No Turns" : `${turnsText(a.week.turns)}, ${minutesText(Math.round(a.week.seconds / 60))}`;
+  const week = a.week.turns === 0 ? "No Turns" : `${turnsText(a.week.turns)}, ${minutesOf(a.week.seconds)} minute${minutesOf(a.week.seconds) === "1" ? "" : "s"}`;
   return [
     ["Radios", String(a.radios)],
     ["Channels", a.archived ? `${a.channels}, and ${a.archived} archived` : String(a.channels)],

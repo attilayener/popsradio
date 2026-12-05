@@ -5,7 +5,7 @@
 import { betaApi, statusText, placeText, groupText, emptyText, recordText } from "./beta.js?v=343-accounts";
 import { filtered, statusChoices, countryChoices, answerRows, decisions, decisionText, decidedText, noteProblem, idFromHash } from "./beta.js?v=343-accounts";
 import { inviteActions, inviteActionText, inviteStateText, invitedText, revokedText, revokeInviteWarning, INVITED_NOTE } from "./beta.js?v=343-accounts";
-import { accountTitle, usageRows, accountStatus, quotaProblem, quotaMinutes, accountActions, suspendWarning, suspendedText, restoredText, quotaSetText } from "./beta.js?v=343-accounts";
+import { accountTitle, usageRows, accountStatus, quotaProblem, quotaMinutes, accountActions, suspendWarning, suspendedText, restoredText, quotaSetText, MAX_QUOTA } from "./beta.js?v=343-accounts";
 import { whenText } from "./portal.js?v=333-invite";
 
 const api = betaApi();
@@ -96,7 +96,7 @@ function accountItem(a) {
   const badgeEl = el("span", { className: "role", textContent: status.text });
   badgeEl.dataset.status = status.key;
   const id = `quota-${a.account.replace(/[^\w-]/g, "_")}`;
-  const input = el("input", { id, type: "number", min: "0", max: "1440", step: "1", inputMode: "numeric", value: String(a.quota.minutes), disabled: busy });
+  const input = el("input", { id, type: "number", min: "0", max: String(MAX_QUOTA), step: "1", inputMode: "numeric", value: String(a.quota.minutes), disabled: busy });
   input.setAttribute("aria-describedby", `${id}-problem`);
   const problem = el("p", { id: `${id}-problem`, className: "problem", hidden: true });
   const form = el("form", { className: "quota-form row", noValidate: true },

@@ -175,8 +175,11 @@ test("suspending an Account closes its Radios' connections and refuses their joi
   const again = await joinGarden();
   assert.equal(`${again.status} ${again.text}`, "404 The Channel is archived");
   assert.equal(await joinByName(), 400);
-  // So are Transcripts, both ways.
+  // So are Transcripts, both ways, and a Turn with no Channel, as from a Radio in no Account.
   assert.equal((await say(5)).status, 400);
+  const bare = await w.call("/transcribe", { method: "POST", rawBody: wav(5), headers: AUDIO, token: TOKEN });
+  assert.equal(bare.status, 404);
+  assert.equal(row((await steward("/accounts")).list, FIRST).today.turns, 0, "and nothing is counted");
   assert.equal((await w.call(`/transcripts?channel=kitchen&before=${MAX}`, { token: TOKEN })).status, 400);
   assert.equal((await gardenRadio.call(`/transcripts?ref=${garden}&before=${MAX}`)).status, 404);
   // A join that the Worker let through just before is refused by the Channel's object itself.

@@ -35,6 +35,9 @@
 // takes the Account to its quota is transcribed in full, and then every Channel of the
 // Account hears {"t":"paused"}.
 //
+// While a Steward has the Account suspended (#343): its Channels answer as archived (400
+// by name, 404 by reference), and a Turn with no Channel 404 `No such Account`.
+//
 // GET /transcripts?token=<token>&channel=<channel>&before=<at> (protocol,
 // "Transcripts", #119): {"list": […]}, up to 20 of the Channel's kept Transcripts
 // that ended before `before`, oldest first. Answers: 200, 401 wrong token, 400 a
@@ -131,6 +134,9 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
 
   // The quota (#342, RFC 0007), decided by the Account's use as the POST arrives.
   const reg = registerOf(env, account);
+  // A suspended Account's Channels already answer as archived (#343); a Turn with no Channel
+  // answers as if the Radio were in no Account, the nearest answer the protocol has.
+  if (!channel && (await reg.suspended())) return json({ error: "No such Account" }, 404, request);
   const arrived = now(env);
   const resumes = await reg.pausedUntil(arrived);
   if (resumes !== null) {
