@@ -25,6 +25,7 @@ import { DurableObject } from "cloudflare:workers";
 import { readHeader } from "./frame";
 import { agree, NO_VERSION } from "./subprotocol";
 import { pausedMessage } from "./quota";
+import { wake } from "./push";
 
 const MAX_MEMBERS = 10;
 export const SILENCE_MS = 1500;
@@ -73,6 +74,12 @@ const CHANGE_KEY = "archive-change";
 const SUSPENDED_KEY = "suspended";
 // What a join hears while it is set: the same answers the Worker gives.
 const CLOSED_ANSWER = { archived: "The Channel is archived\n", deleted: "No such Channel\n" };
+// The Channel's Account and reference (#312), from the Worker on each join, for waking Radios.
+const HOME_KEY = "home";
+interface Home {
+  account: string;
+  ref: string;
+}
 const TRANSCRIPT_PREFIX = "transcript:";
 // Zero-padded to the digits of Number.MAX_SAFE_INTEGER, so the keys sort by time.
 const transcriptKey = (at: number) => TRANSCRIPT_PREFIX + String(at).padStart(16, "0");
@@ -87,6 +94,7 @@ export class Channel extends DurableObject<Env> {
   private silenceTimer: number | null = null;
   private left = new WeakSet<WebSocket>();
   private heard = new WeakMap<WebSocket, number>(); // last Frame, while awake
+  private home: Home | undefined; // the Account and reference, once a join has said (#312)
   private staleMs: number;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -116,10 +124,13 @@ export class Channel extends DurableObject<Env> {
     const name = params.get("name") ?? "";
     const radio = params.get("radio") ?? undefined;
     const paused = params.has("paused") ? Number(params.get("paused")) : null;
+    const account = params.get("account");
+    const ref = params.get("ref");
     const agreed = agree(request.headers.get("Sec-WebSocket-Protocol"));
     if (!agreed) return new Response(`${NO_VERSION}\n`, { status: 400 });
     const closed = (await this.ctx.storage.get<"archived" | "deleted">(CLOSED_KEY)) ?? ((await this.ctx.storage.get(SUSPENDED_KEY)) ? "archived" : undefined);
     if (closed) return new Response(CLOSED_ANSWER[closed], { status: radio ? 404 : 400 });
+    if (account && ref) await this.setHome({ account, ref });
     await this.dropSilent(); // so joined never lists a Member that's gone
     const isPrivate = await this.isPrivate();
     const kept = await this.transcripts();
@@ -358,6 +369,8 @@ export class Channel extends DurableObject<Env> {
       // granted goes out before any of the turn's frames are accepted
       send(ws, { t: "granted" });
       this.broadcast({ t: "talking", who: me.id }, ws);
+      // Only now the pushes (#312): they never hold up granted or talking.
+      this.ctx.waitUntil(this.wake());
       this.armSilence(); // silence is counted from the grant
       await this.ctx.storage.put("floor", this.floor);
       await this.schedule();
@@ -365,6 +378,30 @@ export class Channel extends DurableObject<Env> {
       send(ws, { t: "granted" });
     } else {
       send(ws, { t: "denied", who: this.floor.who });
+    }
+  }
+
+  /** Keeps which Account the Channel is in and its reference, as the Worker says on each join (#312). */
+  private async setHome(home: Home): Promise<void> {
+    if (this.home?.account === home.account && this.home.ref === home.ref) return;
+    this.home = home;
+    await this.ctx.storage.put(HOME_KEY, home);
+  }
+
+  /**
+   * Wakes the Radios registered for this Channel that aren't on it now (#312, RFC 0005):
+   * one push each, for the Turn just granted. A failure is logged and the Turn goes on.
+   */
+  private async wake(): Promise<void> {
+    try {
+      const home = this.home ?? (await this.ctx.storage.get<Home>(HOME_KEY));
+      if (!home) return;
+      const on = this.openSockets()
+        .map((ws) => attachmentOf(ws)?.radio)
+        .filter((r): r is string => r !== undefined);
+      await wake(this.env, home.account, home.ref, on);
+    } catch (e) {
+      console.error("push: not sent", e);
     }
   }
 

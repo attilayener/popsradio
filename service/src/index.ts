@@ -5,6 +5,7 @@
 import { admin, portalApi } from "./admin";
 import { joinByReference } from "./by-reference";
 import { radioChannels } from "./channel-list";
+import { radioPush } from "./push";
 import { CHANNEL_RE, validName } from "./params";
 import { agree, NO_VERSION } from "./subprotocol";
 import { identify } from "./identity";
@@ -50,6 +51,8 @@ export const ROUTES: Route[] = [
   { path: "/transcripts", methods: ["GET", "OPTIONS"], handle: transcripts },
   { path: "/radio/pair", methods: ["POST", "OPTIONS"], handle: radioPair },
   { path: "/radio/channels", methods: ["GET", "OPTIONS"], handle: radioChannels },
+  // A paired Radio's Push token, for waking it when a Turn starts (#312, RFC 0005).
+  { path: "/radio/push", methods: ["POST", "OPTIONS"], handle: radioPush },
   { path: "/ref/:reference/ws", methods: ["GET"], handle: joinByReference },
   { path: "/admin/channels", methods: ["GET", "POST"], handle: admin },
   { path: "/admin/channels/order", methods: ["PUT"], handle: admin },
@@ -160,6 +163,9 @@ async function join(request: Request, env: Env, url: URL): Promise<Response> {
   // and, while the Account's Transcripts are paused, when they resume (RFC 0007).
   const inner = new URL("https://channel/ws");
   inner.searchParams.set("name", name);
+  // Where the Channel is, so a Turn on it can wake its Radios (#312).
+  inner.searchParams.set("account", account);
+  inner.searchParams.set("ref", found.ref);
   await addPaused(inner, reg, env);
   const stub = env.CHANNEL.get(env.CHANNEL.idFromName(found.object));
   return stub.fetch(new Request(inner, request));

@@ -16,6 +16,8 @@ The shared test token isn't in the repo. Ask Chris for it.
 | `src/params.ts` | The rules for a Channel's name and a Member's name, `/transcribe`'s `channel`, `who` and `spurt`, `/transcripts`' `channel` and `before`, and `ref` in place of `channel` (RFC 0004) |
 | `src/account.ts` | The Account's register of Channels: each one's reference, Channel name, order and archived flag, and the Durable Object that holds it. See [The Account's Channels](#the-accounts-channels-203) |
 | `src/channel-list.ts` | A paired Radio's Channel list, `GET /radio/channels`, from its own Account, and telling a Radio its list changed with `{"t":"channels"}`, within the Account. See [A paired Radio's Channel list](#a-paired-radios-channel-list-and-joining-by-reference-207) |
+| `src/push.ts` | `POST /radio/push`, a paired Radio's Push token (#312, RFC 0005), and `wake()`, which pushes to each registered Radio off the Channel when a Turn is granted. See [Waking a Radio](#waking-a-radio-312-rfc-0005) |
+| `src/apns.ts` | The APNs sender: one Push to Talk push, with an ES256 JWT from the `.p8` key, behind the `ApnsSender` seam |
 | `src/by-reference.ts` | Joining by reference, `/ref/<ref>/ws` (RFC 0004), looked up in the Radio's own Account |
 | `src/admin.ts` | The admin API for an Account: its Channels (list, create, rename, reorder, archive and delete), its record of changes, its Persons' roles, adding Persons and Invites (#338), its Radios, each route with its role rule, and the Accounts a Person is in. Deployed only behind Cloudflare Access, under `/portal/api` |
 | `src/outbox.ts` | The outbox seam (#338): send an email. TEMPORARY(#329): sends nothing until email sending is set up. See [Bringing people in](#bringing-people-in-338) |
@@ -33,7 +35,7 @@ The shared test token isn't in the repo. Ask Chris for it.
 | `test/smoke.mjs` | The smoke checks: 175 checks of protocol v0.1, the Account's Channels, a paired Radio's Channel list and joining by reference, the `overline.v1` subprotocol, Transcripts, kept Transcripts and Private included, including the spec's test vectors. One waits for a silent Member to be dropped, so a run takes about 75 s |
 | `test/radio.mjs` | The shared test Radio, used by the smoke checks and the laptop tools. It joins a Channel, keeps the control messages and Frames it hears, and builds and reads Frames. How to use it is at the top of the file |
 | `test/pair-radio.mjs` | The scripted Radio for pairing: its own Ed25519 key, signed requests, and `POST /radio/pair`. Run on its own, it shows a Pairing code and polls until an Admin adds it in the Portal (`node test/pair-radio.mjs`) |
-| `test/pairing.mjs` | The pairing smoke checks: 31 checks of a scripted Radio paired end to end, run by `npm test` after `smoke.mjs` |
+| `test/pairing.mjs` | The pairing smoke checks: 39 checks of a scripted Radio paired end to end, its Push token included (#312), run by `npm test` after `smoke.mjs` |
 | `test/fake-sql.mjs` | A Durable Object's SQL over Node's own SQLite, for `radios.test.mjs` |
 | `test/tone-talker.mjs` | The laptop tone talker: takes the Floor and sends a real-time tone as Frames, to test any Radio's playback. See [Laptop test tools](#laptop-test-tools) |
 | `test/tone-talker-check.mjs` | Checks the tone talker from a second Member (`npm run check:tone`) |
@@ -69,7 +71,7 @@ npx wrangler whoami  # shows the account
 echo "TEST_TOKEN=<any long random string>" > .dev.vars   # gitignored
 echo "ADMIN_PLACEHOLDER=on" >> .dev.vars                  # the admin API, which the smoke checks need
 npm run dev          # wrangler dev on http://localhost:8787
-npm test             # the smoke checks, then the 31 pairing checks, against localhost (about 80 s)
+npm test             # the smoke checks, then the 39 pairing checks, against localhost (about 80 s)
 # the `no subprotocol` log check reads wrangler dev's output from wrangler-dev.log, or $WRANGLER_LOG; it is skipped without one
 # or quicker: shorten the silent-Member timeout on both sides
 npx wrangler dev --var STALE_MS:3000
@@ -407,6 +409,28 @@ As [RFC 0004](../docs/rfcs/0004-channel-list-and-join-by-reference.md) sets out.
 **The name URL** stays as it was for unpaired Radios and talk.html, and the Worker logs `joined by name: name="Pop" channel=family` for each join by name, so we can see who still uses it (RFC 0004, "Until when").
 
 **The token beside a signature.** The identity seam takes the first credential that checks out, so a good signature is enough and the test token beside it isn't checked. `TEMPORARY(hack day):` as on every route since #330. A refused signature is answered as such, even with the right token beside it.
+
+## Waking a Radio (#312, RFC 0005)
+
+As the protocol's "Waking a Radio" sets out ([RFC 0005](../docs/rfcs/0005-waking-a-radio.md)). A phone suspends an app soon after it leaves the screen, and its WebSocket goes with it; Apple's Push to Talk framework lets the service wake it when a Turn starts.
+
+**Registering.** `POST /radio/push?key=…&ts=…&nonce=…&sig=…`, signed, no test token, with `{"kind":"apns-ptt","token":"<lowercase hex>","env":"production"|"sandbox","ref":"<Channel ref>"}`, or `{"kind":"apns-ptt","token":null}` to clear. 200 `{"state":"registered"}` or `{"state":"cleared"}` (clearing none is fine); 400 `Bad push`; the signature's 400, 401, 403 `Not paired`, 410 `Removed`; 404 `No such Channel` for a `ref` not on the Radio's list; 429 `Too many` past 10 a minute from a key, with `Retry-After`. Same CORS as `/radio/pair`. `src/push.ts`.
+
+**Kept with the Radio.** One token per Radio, in its Account's `push_tokens` table beside its record (`src/radios.ts`); a new one replaces the old, whatever its `env` or `ref`. Forgotten when the Radio is removed, signed out or removed with its Person; when its Channel leaves its list (taken off, unlinked, archived or deleted: `changed()` prunes them after every Admin change, so a Channel brought back doesn't bring the token back); when the Account is erased; and when APNs answers 410, or 400 `BadDeviceToken` or `DeviceTokenNotForTopic` (only if the Radio hasn't registered a new token since).
+
+**Pushing.** The Worker tells the Channel's object its Account and reference on each join. When the Channel sends `granted` for a new Turn, it then hands `wake()` to `waitUntil`, so the push never delays `granted` or `talking`: one push to each Radio with a token for the Channel that has no connection to it by reference (the Talker's own Radio included), at most 20 a minute to a Radio (more are dropped), never retried. `src/apns.ts` sends it: `POST https://api.push.apple.com/3/device/<token>` (or `api.sandbox.push.apple.com` for `sandbox`) with `apns-push-type: pushtotalk`, `apns-topic: nz.chrisbarlow.popsradio.voip-ptt` (the `APNS_TOPIC` var overrides it), `apns-priority: 10`, `apns-expiration: 0`, and the body `{"ref":"<ref>"}` alone. Logs name the Radio's reference, never the token.
+
+**The key.** Token-based auth: an ES256 JWT signed with the `.p8` key from the Apple Developer account, made once and reused for 50 minutes in the isolate (Apple asks for under an hour, and no more often than every 20 minutes), and made again at once if APNs refuses it. Never logged. The three secrets, once #295 has made the key:
+
+```
+npx wrangler secret put APNS_KEY_P8 < AuthKey_<key id>.p8   # the whole file, PEM lines included
+npx wrangler secret put APNS_KEY_ID                         # the key's 10-character id
+npx wrangler secret put APPLE_TEAM_ID                       # the team's 10-character id
+```
+
+Until all three are set, a Turn that would push logs `push: skipped <n>, no APNs key (APNS_KEY_P8, APNS_KEY_ID, APPLE_TEAM_ID unset)` once and pushes nothing. Tests give the Worker a fake APNs as the `APNS` binding (`test/push.test.mjs`), and test the sender against a stand-in for `fetch` (`test/apns.test.mjs`).
+
+**HTTP/2.** APNs speaks HTTP/2 only. Under `wrangler dev`, local workerd's `fetch` speaks HTTP/1.1, and a push fails with `Server returned invalid HTTP response: ... invalid HTTP version parsed` (checked 5 December 2026 with wrangler 4.169.0; `curl --http2` from the same laptop gets APNs' own `403 {"reason":"MissingProviderToken"}`). Whether Cloudflare's edge reaches APNs over HTTP/2 is the first thing to check once deployed with the key: a Turn to a registered Radio logs `push: APNs 0 <error>` if it can't. If it can't, the fallback is a small HTTP/2 relay elsewhere that takes the same request; only the URL in `src/apns.ts` changes, behind the `ApnsSender` seam.
 
 ## Pairing a Radio (#206)
 

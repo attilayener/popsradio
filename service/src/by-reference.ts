@@ -55,6 +55,9 @@ export async function joinByReference(request: Request, env: Env, url: URL): Pro
   const inner = new URL("https://channel/ws");
   inner.searchParams.set("name", radio.name);
   inner.searchParams.set("radio", radio.ref);
+  // Where the Channel is, so a Turn on it can wake its Radios (#312).
+  inner.searchParams.set("account", account);
+  inner.searchParams.set("ref", found.ref);
   await addPaused(inner, reg, env);
   return env.CHANNEL.get(env.CHANNEL.idFromName(found.object)).fetch(new Request(inner, request));
 }

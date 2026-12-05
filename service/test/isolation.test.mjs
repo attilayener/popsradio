@@ -150,7 +150,7 @@ async function twoAccounts() {
 function state(w) {
   const account = (id) => {
     const r = w.register(id);
-    return { list: r.list(), changes: r.changes(500), people: r.people(), region: r.region(), radios: r.listRadios(), quota: r.quota(Date.now()), suspended: r.suspended(), deleting: r.deletion() };
+    return { list: r.list(), changes: r.changes(500), people: r.people(), region: r.region(), radios: r.listRadios(), push: r.pushTokens(), quota: r.quota(Date.now()), suspended: r.suspended(), deleting: r.deletion() };
   };
   const dir = w.directorySql();
   const table = (t) => dir.exec(`SELECT * FROM ${t} ORDER BY rowid`).toArray();
@@ -320,6 +320,9 @@ export const CASES = {
   "GET /radio/channels": { implicit: () => [{ path: "/radio/channels" }] },
   // talk.html lists from the site (#284): the preflight names nothing.
   "OPTIONS /radio/channels": { implicit: () => [{ path: "/radio/channels", method: "OPTIONS" }] },
+  // A Push token for B's Channel (#312): the ref is checked against A's Radio's own list, so it is as one in no Account.
+  "POST /radio/push": { aimed: (t) => [{ path: "/radio/push", method: "POST", body: { kind: "apns-ptt", token: "ab".repeat(32), env: "production", ref: t.ref } }], refused: byReference },
+  "OPTIONS /radio/push": { implicit: () => [{ path: "/radio/push", method: "OPTIONS" }] },
   // Joining by reference (#207): B's reference is looked up in A only, so it is as one in no Account.
   "GET /ref/:reference/ws": { aimed: (t) => [{ path: `/ref/${t.ref}/ws`, headers: UPGRADE }], refused: byReference },
   ...channelRoutes("/admin", localOnly),
