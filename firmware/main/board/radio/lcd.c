@@ -12,7 +12,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#if CONFIG_PR_LCD_ILI9341
+#ifdef CONFIG_PR_LCD_ILI9341
 #include "esp_lcd_ili9341.h"
 #define CONTROLLER "ILI9341"
 #else
@@ -77,7 +77,8 @@ static void lvgl_task(void *arg) {
         uint32_t wait = lv_timer_handler();
         lcd_unlock();
         if (wait > LVGL_MAX_WAIT_MS) wait = LVGL_MAX_WAIT_MS;
-        vTaskDelay(pdMS_TO_TICKS(wait < 5 ? 5 : wait));
+        TickType_t ticks = pdMS_TO_TICKS(wait);
+        vTaskDelay(ticks ? ticks : 1); /* at least one tick, so lower-priority tasks get to run */
     }
 }
 
@@ -147,7 +148,7 @@ static esp_err_t panel_start(esp_lcd_panel_io_handle_t *io) {
     }
     TRY(spi_bus_initialize(LCD_HOST, &bus, SPI_DMA_CH_AUTO));
     TRY(esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)LCD_HOST, &io_config, io));
-#if CONFIG_PR_LCD_ILI9341
+#ifdef CONFIG_PR_LCD_ILI9341
     TRY(esp_lcd_new_panel_ili9341(*io, &panel_config, &s_panel));
 #else
     TRY(esp_lcd_new_panel_st7789(*io, &panel_config, &s_panel));

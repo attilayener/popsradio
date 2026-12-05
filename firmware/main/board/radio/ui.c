@@ -25,7 +25,7 @@ static const struct {
     const char *word;
     const lv_font_t *font; /* the biggest that fits each line of the word across 320 pixels */
     detail_kind detail;
-    bool lit; /* black on white */
+    bool white_band; /* black on white */
 } SCREENS[] = {
     [PR_NO_LINK] = {"NOT\nCONNECTED", &lv_font_montserrat_40, DETAIL_PRESS_AGAIN, true},
     [PR_READY] = {"READY", &lv_font_montserrat_48, DETAIL_NONE},
@@ -63,11 +63,11 @@ static lv_obj_t *s_band, *s_word, *s_detail, *s_private, *s_version;
 static lv_obj_t *s_list_row[LIST_ROWS];
 
 static void light(bool busy) {
-    static int lit = -1;
+    static int shown = -1;
     if (busy) lv_display_trigger_activity(NULL);
     int percent = lv_display_get_inactive_time(NULL) >= DIM_AFTER_MS ? DIM_PERCENT : LIT_PERCENT;
-    if (percent == lit) return;
-    lit = percent;
+    if (percent == shown) return;
+    shown = percent;
     lcd_backlight(percent);
     ESP_LOGI(TAG, "backlight %d%%", percent);
 }
@@ -160,9 +160,9 @@ static void render(lv_timer_t *timer) {
         break;
     }
 
-    bool lit = SCREENS[screen].lit;
-    lv_obj_set_style_bg_opa(s_band, lit ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-    lv_obj_set_style_text_color(s_band, lit ? lv_color_black() : lv_color_white(), 0);
+    bool white_band = SCREENS[screen].white_band;
+    lv_obj_set_style_bg_opa(s_band, white_band ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    lv_obj_set_style_text_color(s_band, white_band ? lv_color_black() : lv_color_white(), 0);
     lv_obj_set_style_text_font(s_word, SCREENS[screen].font, 0);
     lv_label_set_text(s_word, SCREENS[screen].word);
     lv_label_set_text(s_detail, detail);
@@ -287,10 +287,8 @@ void ui_start(void) {
     lv_obj_set_style_text_font(s_version, &lv_font_montserrat_14, 0);
     lv_label_set_text_static(s_version, PR_VERSION);
     s_private = lv_label_create(s_band);
-    lv_obj_set_floating(s_private, true);
-    lv_obj_set_style_text_font(s_private, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_private, &lv_font_montserrat_20, 0);
     lv_label_set_text_static(s_private, "Private"); /* plain words: nothing here is a button */
-    lv_obj_align(s_private, LV_ALIGN_TOP_RIGHT, -INSET, -6);
 
     /* The list takes what's left, and clips the rows above and below the current one if it's
      * short of room. */
@@ -307,7 +305,6 @@ void ui_start(void) {
         lv_obj_set_style_pad_left(s_list_row[row], 12, 0);
         lv_obj_set_style_pad_top(s_list_row[row], (LIST_ROW_HEIGHT - lv_font_get_line_height(&lv_font_montserrat_28)) / 2, 0);
     }
-
 
     render(NULL);
     lv_timer_create(render, 20, NULL);

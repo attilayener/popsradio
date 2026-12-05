@@ -20,8 +20,8 @@ static const char *const CHANNELS[] = {CONFIG_PR_CHANNEL};
 void board_start(board_talk_cb on_talk) {
     ESP_LOGI(TAG, "radio board: a screen, but no audio or inputs yet");
     ui_start();
-    ui_set_modes(MODES, 1, 0);
-    ui_set_channels(CHANNELS, 1, 0);
+    ui_set_modes(MODES, sizeof MODES / sizeof *MODES, 0);
+    ui_set_channels(CHANNELS, sizeof CHANNELS / sizeof *CHANNELS, 0);
 }
 
 void board_show(const session_view *view) {
