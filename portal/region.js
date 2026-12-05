@@ -54,7 +54,29 @@ export function newChannelChoices(accountRegion) {
 /** What picking `chosen` when making a Channel says (#414); null when there's nothing to add. */
 export function newChannelRegionNote(accountRegion, chosen) {
   if (chosen === accountRegion) return regionNote(chosen);
-  return withNote(`This Channel will be made in ${regionText(chosen)}, not the Account's region, ${regionText(accountRegion)}. It stays there.`, chosen);
+  return withNote(`This Channel will be made in ${regionText(chosen)}, not the Account's region, ${regionText(accountRegion)}. It stays there until an Owner or Admin moves it.`, chosen);
+}
+
+/**
+ * Moving a Channel (#415): every region but the one it's in, the Account's marked. The
+ * Account's is chosen first when it's another; otherwise the first in the list.
+ */
+export function moveChoices(channelRegion, accountRegion) {
+  const others = REGIONS.filter((r) => r.value !== channelRegion);
+  const chosen = others.some((r) => r.value === accountRegion) ? accountRegion : others[0].value;
+  return others.map((r) => ({
+    value: r.value,
+    text: r.value === accountRegion ? `${r.text} (the Account's region)` : r.text,
+    selected: r.value === chosen,
+  }));
+}
+
+/** The words of the move confirm (#415): it goes off the air for a moment, and what it keeps. */
+export function moveWarning(name, from, to) {
+  return withNote(
+    `Move ${name} from ${regionText(from)} to ${regionText(to)}? It goes off the air for a moment: every Radio on it is dropped and joins again at once. It keeps its name, Radios, Transcripts and Private setting.`,
+    to,
+  );
 }
 
 /** What changing the region from `from` to `to` does (#344): new Channels only. */

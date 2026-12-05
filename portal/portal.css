@@ -73,6 +73,7 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 .channels .pos { font: 600 0.85rem "IBM Plex Mono", monospace; color: var(--muted); min-width: 1.6em; }
 .channels .link { font: 500 0.85rem "IBM Plex Mono", monospace; overflow-wrap: anywhere; }
 .channels .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.channels .move { gap: 8px; } /* a Channel's Move control (#415), in place of its actions */
 .channels .rename { display: flex; gap: 8px; flex-wrap: wrap; flex: 1; }
 #archived li { border-style: dashed; }
 #archived .name { color: var(--muted); }
