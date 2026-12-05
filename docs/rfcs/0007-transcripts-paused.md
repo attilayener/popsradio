@@ -1,6 +1,6 @@
 # RFC 0007: Telling a Radio its Account's Transcripts are paused
 
-Status: draft
+Status: accepted; folded into the spec by #PRNUM
 Issue: #341
 Authors: Chris Barlow (drafted by Chris's agent)
 
@@ -192,7 +192,20 @@ The second sentence states what every Radio already does, so it costs nothing, a
 
 ## Decision
 
-Empty while in draft.
+Accepted on 5 December 2026 by Chris Barlow and Richard Fortune.
+
+The open questions, each settled as recommended:
+
+1. Past the quota, `/transcribe` answers 429 `Transcripts paused` with `resumes`, not 200 with empty words.
+2. The 429 carries `Retry-After`, in seconds to `resumes`, with the rule that a Radio MUST NOT resend a refused Turn.
+3. `resumes` is milliseconds since 1970, as every other time on the wire.
+4. The `paused` control message, sent on crossing the line, after `joined` and `transcripts` while paused, and `on: false` only when Transcripts resume early.
+5. A Radio SHOULD NOT POST while paused; the service's 429 is the rule.
+6. `overline.v1`, with the third Versioning exception reworded to cover a new refusal, and the rule that a Radio treats an answer from `/transcribe` it doesn't know as a failure for that Turn.
+7. The Turn that crosses the line is transcribed in full, and the quota counts it.
+8. The quota's day is the UTC day. An Account's own day could be an RFC of its own later, without changing this message's shape.
+
+The wire is in `docs/protocol.md` (the `paused` message, Transcripts Paused, the `/transcribe` answers and Versioning), and what a Radio shows is in `docs/client-behaviour.md`.
 
 [RFC 6585]: https://www.rfc-editor.org/rfc/rfc6585
 [RFC 9110]: https://www.rfc-editor.org/rfc/rfc9110
