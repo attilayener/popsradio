@@ -6,6 +6,7 @@
 #   android-emulator: the phone flavour on an emulator, paired against `wrangler dev`, hearing
 #     and sending Turns, with screenshots (#429), and with the screen off (#430)
 #   core: the shared C core's host tests, under the sanitizers (#461)
+#   firmware: the ESP32-S3 firmware with ESP-IDF 5.5, for the puck and for the radio (#455)
 # No real token is used or stored: the service and emulator jobs make a throwaway one per run.
 name: CI
 
@@ -33,6 +34,38 @@ jobs:
 
       - name: make -C core test
         run: make -C core test
+
+  # The ESP32-S3 firmware, once for each board (#455): the puck with sdkconfig.defaults as it is,
+  # and the radio with sdkconfig.radio on top, as firmware/README.md builds them.
+  firmware:
+    name: Firmware (${{ matrix.board }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: espressif/idf:v5.5.6
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [puck, radio]
+    defaults:
+      run:
+        shell: bash
+        working-directory: firmware
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: idf.py build
+        run: |
+          . "$IDF_PATH/export.sh" >/dev/null
+          # version.cmake asks git for the commit; the checkout belongs to another user here.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if [ "${{ matrix.board }}" = radio ]; then
+            idf.py -B build-radio -D SDKCONFIG=build-radio/sdkconfig \
+              -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.radio" build
+            grep -q '^CONFIG_PR_BOARD_RADIO=y' build-radio/sdkconfig
+          else
+            idf.py build
+            grep -q '^CONFIG_PR_BOARD_PUCK=y' sdkconfig
+          fi
 
   service:
     name: Channel service

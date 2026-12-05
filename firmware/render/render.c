@@ -1,5 +1,5 @@
-/* Draws the puck's screens on this computer, with no puck: the real main/ui.c and the real LVGL,
- * drawing into memory in place of the AMOLED. Writes one picture of every screen, each cut to the
+/* Draws the puck's screens on this computer, with no puck: the real main/board/puck/ui.c and the
+ * real LVGL, drawing into memory in place of the AMOLED. Writes one picture of every screen, each cut to the
  * round glass. It also presses the glass and checks which touches reach the talk button, and checks when the
  * screen sleeps and dims. `make`
  * here gives puck-screens.png. */

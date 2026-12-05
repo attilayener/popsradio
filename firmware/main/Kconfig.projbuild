@@ -1,5 +1,22 @@
 menu "Pop's Radio"
 
+    choice PR_BOARD
+        prompt "Board"
+        default PR_BOARD_PUCK
+        help
+            Which board this firmware is for. Each has its own folder in main/board/: its pins,
+            screen, audio parts and buttons. Everything else is the same on both.
+
+        config PR_BOARD_PUCK
+            bool "puck: Waveshare ESP32-S3-Touch-AMOLED-1.75C"
+
+        config PR_BOARD_RADIO
+            bool "radio: the modules of spec #452 (a stub for now)"
+            help
+                No screen, audio or inputs yet. Build it with sdkconfig.radio, as README.md says,
+                so the flash size matches the radio's 16 MB.
+    endchoice
+
     config PR_WIFI_SSID
         string "Wi-Fi name"
         default ""
@@ -21,6 +38,7 @@ menu "Pop's Radio"
 
     config PR_NAME
         string "This Radio's name"
+        default "Radio" if PR_BOARD_RADIO
         default "Puck"
 
     config PR_TOKEN
