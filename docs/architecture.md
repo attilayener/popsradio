@@ -14,7 +14,7 @@ When a change alters the architecture, this page and its diagrams change in the 
 
 There are two hosts. `popsradio.chrisbarlow.nz` is the site: plain HTML, CSS and JavaScript on GitHub Pages ([`CNAME`](../CNAME)), with no build step, published when a change is merged to `main`. Cloudflare proxies that name, so two Cloudflare Access apps can stand in front of parts of it, and Worker routes can send two paths to the Channel service. `pops-api.chrisbarlow.nz` is the Channel service's own custom domain, where Radios join Channels and make their signed requests.
 
-The Channel service is one Cloudflare Worker, `popsradio-channel` ([`service/wrangler.jsonc`](../service/wrangler.jsonc)), with three kinds of Durable Object, all stored in SQLite. It calls Workers AI for Transcripts, Apple's push service (APNs) to wake a phone when a Turn starts ([RFC 0005](rfcs/0005-waking-a-radio.md)), and Cloudflare Turnstile to check a beta Application. There is no D1, KV or R2, and audio is never stored: a Channel keeps the last Turn's Frames in memory only, for a Radio that comes on late.
+The Channel service is one Cloudflare Worker, `popsradio-channel` ([`service/wrangler.jsonc`](../service/wrangler.jsonc)), with three kinds of Durable Object, all stored in SQLite. It calls Workers AI for Transcripts, Apple's push service (APNs) to wake a phone when a Turn starts ([RFC 0005](rfcs/0005-waking-a-radio.md)), Cloudflare Turnstile to check a beta Application, and Mailjet's Send API v3.1 to send its emails: Invites and "You've been added" ([`service/src/outbox.ts`](../service/src/outbox.ts), #496). There is no D1, KV or R2, and audio is never stored: a Channel keeps the last Turn's Frames in memory only, for a Radio that comes on late.
 
 ```mermaid
 flowchart LR
@@ -36,6 +36,7 @@ flowchart LR
   end
   Pages["GitHub Pages<br/>(the static site)"]
   APNs["Apple push service<br/>(APNs)"]
+  Mailjet["Mailjet<br/>(Send API v3.1)"]
 
   Person -->|"popsradio.chrisbarlow.nz"| Access
   Person -->|"pages"| Pages
@@ -46,6 +47,7 @@ flowchart LR
   Worker --> AI
   Worker --> Turnstile
   Worker -->|"wake a Radio"| APNs
+  Worker -->|"emails"| Mailjet
   APNs -.-> IOS
 ```
 
@@ -87,7 +89,7 @@ All storage is Durable Objects with SQLite (migrations `v1` Channel, `v2` Accoun
 - **One Account object for each Account,** its register: its Channels (reference, name, order, archived, and which Channel object holds each), its Persons and their roles (the truth; the Directory only indexes them), its Radios and their push tokens, its region, its daily quota and usage, whether it is suspended or being deleted, and its record of changes.
 - **One Channel object for each Channel:** the Members on it now, the Floor, the kept Transcripts, whether it is Private, and, in memory only, the last Turn's Frames.
 
-The Stewards are the `STEWARDS` var, not stored. Secrets (the test token, the APNs key, Turnstile's secret, the scripts' service-token ids) are Worker secrets, never in the repo.
+The Stewards are the `STEWARDS` var, not stored. Secrets (the test token, the APNs key, Turnstile's secret, Mailjet's key pair, the scripts' service-token ids) are Worker secrets, never in the repo. Each Account's register also counts the emails it sent in the last 24 hours, for the outbox's limit of 20.
 
 ```mermaid
 flowchart LR
@@ -154,7 +156,7 @@ A Turn also ends after 1.5 seconds with no Frames, after 60 seconds, or when the
 
 ## Signing in and Invites
 
-A Person signs in to the Portal with a one-time PIN from Cloudflare Access, and the service then decides what they may do: Access only says who they are. An Owner or Admin brings someone in by email or with an Invite, a one-use link that lasts 7 days, kept in the Directory. On a browser Radio, a Person signs in at `/radio/sign-in` behind the second Access app, and the Radio then acts for them ([RFC 0006](rfcs/0006-signed-in-radio.md)); the iOS app does the same through Access's Managed OAuth.
+A Person signs in to the Portal with a one-time PIN from Cloudflare Access, and the service then decides what they may do: Access only says who they are. An Owner or Admin brings someone in by email, and Mailjet sends them a "You've been added" email, or with an Invite, a one-use link that lasts 7 days, kept in the Directory and emailed the same way. An Account sends at most 20 emails in 24 hours; an email that doesn't go never stops the action, and the Portal shows the link to copy. On a browser Radio, a Person signs in at `/radio/sign-in` behind the second Access app, and the Radio then acts for them ([RFC 0006](rfcs/0006-signed-in-radio.md)); the iOS app does the same through Access's Managed OAuth.
 
 Today the Access policies name their emails by hand: Chris's and Richard's. Planned, in [#490](https://github.com/cgbarlow/popsradio/issues/490): the Directory keeps an Access group, "Pop's Radio people", in step with every Person in an Account and every pending Invite, through Cloudflare's API, so bringing someone in from the Portal is enough for them to get past Access. The dashed steps below are that plan.
 
@@ -167,14 +169,16 @@ sequenceDiagram
   participant D as Directory
   participant R as Account register
   participant G as Access group (planned, #490)
+  participant M as Mailjet
 
   O->>A: open /portal/ (one-time PIN)
   A->>W: /portal/api/invites with the Access token
   W->>R: check the role (Owner or Admin)
   W->>D: make the Invite (only its SHA-256 is kept)
-  W-->>O: the link /portal/?invite=... (email not sent yet, #329)
+  W->>M: email the link (#496)
+  W-->>O: the link /portal/?invite=..., and whether it was emailed
   D--)G: sync: add the email (planned)
-  O->>N: the link
+  M->>N: the Invite email (or the Owner passes the link on)
   N->>A: open the link (one-time PIN)
   A->>W: /portal/api/invites/accept with the Access token
   W->>D: use the Invite, once only
@@ -244,7 +248,7 @@ The site publishes itself from `main`. The Worker is deployed by hand, with `npm
 
 ## Temporary, and planned
 
-`TEMPORARY(hack day):` in the code marks the shortcuts the protocol's [Hack Day Shortcuts](protocol.md#hack-day-shortcuts) lists: TLS only, so the service can hear the audio and makes the Transcripts from it; a shared test token beside each Radio's own key; joining by Channel name; and raw 16 kHz audio unless a Radio is switched to Opus. `TEMPORARY(#329)` marks the beta's test Turnstile key and the outbox, which sends no email yet.
+`TEMPORARY(hack day):` in the code marks the shortcuts the protocol's [Hack Day Shortcuts](protocol.md#hack-day-shortcuts) lists: TLS only, so the service can hear the audio and makes the Transcripts from it; a shared test token beside each Radio's own key; joining by Channel name; and raw 16 kHz audio unless a Radio is switched to Opus. `TEMPORARY(#329)` marks the beta's test Turnstile key. The outbox sends through Mailjet once the `MAILJET_API_KEY` and `MAILJET_SECRET_KEY` secrets and the `EMAIL_FROM` var are set, and sends nothing without them, as under `wrangler dev`.
 
 Planned, not built:
 
