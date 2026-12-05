@@ -11,6 +11,7 @@ import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvi
 import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=345-delete";
 import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=345-delete";
 import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=345-delete";
+import { defaultRegion, regionChoices, regionNote, accountNameProblem, startedText } from "./start.js?v=345-delete";
 
 let accounts = []; // the Person's Accounts, with their role in each (#337)
 let current = null; // the chosen Account's id, which every call names
@@ -870,8 +871,8 @@ async function offerInvite(token) {
     $("new-invite-lead").textContent = v.lead;
     $("new-invite-steps").replaceChildren(...v.steps.map((s) => el("li", { textContent: s })));
     $("new-invite-until").textContent = v.until;
-    $("new-invite-not-yet").textContent = v.notYet; // TEMPORARY(#336)
     $("new-invite").hidden = false;
+    offerStart(token, inv);
     return;
   }
   $("invited").hidden = false;
@@ -890,6 +891,50 @@ async function offerInvite(token) {
     } catch (e) {
       done();
       say(e.message, true);
+    }
+  };
+}
+
+/**
+ * An Invite to start a new Account (#336): accepting it shows a short step, to name the
+ * Account and confirm its region (the service's guess, or the browser's time zone's).
+ * Starting it makes the Account, which then opens in the switcher.
+ */
+function offerStart(token, inv) {
+  const region = $("start-region");
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  region.replaceChildren(...regionChoices(defaultRegion(inv.region, timeZone)).map((r) => el("option", { value: r.value, textContent: r.text, selected: r.selected })));
+  const noteRegion = () => {
+    const note = regionNote(region.value);
+    $("start-region-note").textContent = note ?? "";
+    $("start-region-note").hidden = !note;
+  };
+  region.onchange = noteRegion;
+  noteRegion();
+  $("start-name").oninput = () => fieldProblem($("start-name"), $("start-name-problem"), null);
+  $("start-accept").onclick = () => {
+    $("start-offer").hidden = true;
+    $("start-form").hidden = false;
+    $("start-name").focus();
+  };
+  $("start-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const problem = accountNameProblem($("start-name").value);
+    fieldProblem($("start-name"), $("start-name-problem"), problem);
+    if (problem) return $("start-name").focus();
+    $("start-problem").hidden = true;
+    $("start-go").disabled = true;
+    try {
+      const got = await api.accept(token, { name: $("start-name").value.trim(), region: region.value });
+      invitedToStart = false;
+      $("new-invite").hidden = true;
+      await start(got.account);
+      say(startedText(got.name, got.region));
+    } catch (err) {
+      $("start-problem").textContent = err.message;
+      $("start-problem").hidden = false;
+    } finally {
+      $("start-go").disabled = false;
     }
   };
 }

@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Install the Pop's Radio app on a flashed R1, name it, make its two-button home
+# Install the Pop's Radio app on a flashed R1, make its two-button home
 # screen (Pop's Radio, Zello) the R1's home app, grant it root (for the side button),
 # and turn off the lock screen and LineageOS's "Discover Trust" hint, and stop it waking itself after screen-off.
 # It also sets the display and text size to small, and turns on adb over Wi-Fi (port 5555).
 # Restart the R1 afterwards to clear any Trust alert already showing.
 #
-# Usage: install-app.sh <adb serial> "<name>" [channel]     e.g. install-app.sh 9191... "R1 B" family
+# Usage: install-app.sh <adb serial>     e.g. install-app.sh 9191...
+# The R1's name and Channels are an Admin's, in the Portal (#208): the radio screen shows
+# the pairing screen until an Admin adds it.
 # Build the APK first: cd android && ./gradlew assembleDebug
 # Undo the lock screen: adb shell locksettings set-disabled false
 # Undo the home screen: adb shell cmd role add-role-holder android.app.role.HOME app.olauncher 0
 #   (or remove the app: adb shell pm uninstall nz.chrisbarlow.popsradio)
 set -euo pipefail
-serial=${1:?Usage: $0 <adb serial> "<name>" [channel]}
-name=${2:?Usage: $0 <adb serial> "<name>" [channel]}
-channel=${3:-family}
+serial=${1:?Usage: $0 <adb serial>}
 adb=(adb -s "$serial")
 apk="$(cd "$(dirname "$0")/../../android" && pwd)/app/build/outputs/apk/debug/app-debug.apk"
 pkg=nz.chrisbarlow.popsradio
@@ -52,8 +52,8 @@ done
 "${adb[@]}" shell su -c "'setprop persist.adb.tcp.port 5555'"
 "${adb[@]}" shell input keyevent KEYCODE_WAKEUP
 "${adb[@]}" shell wm dismiss-keyguard
-# The name and channel are remembered by the app. Spaces must be escaped for adb's shell.
-"${adb[@]}" shell am start -n "$pkg/.MainActivity" --es name "'${name//\'/}'" --es channel "$channel" >/dev/null
+# Open the radio screen: it shows the pairing screen, or joins its first Channel.
+"${adb[@]}" shell am start -n "$pkg/.MainActivity" >/dev/null
 sleep 5
 echo "Home app: $("${adb[@]}" shell cmd role get-role-holders android.app.role.HOME)"
 "${adb[@]}" shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1

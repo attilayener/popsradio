@@ -476,6 +476,11 @@ check((await changes("", "wrong")).status === 404, "/admin/changes with a wrong 
 check((await fetch(`${BASE}/portal/api/changes`)).status === 401, "GET /portal/api/changes without an Access token is 401");
 const loggedChange = await logHas(`portal change: local renamed ${k.ref} ${kitchen} -> ${pantry}`);
 if (loggedChange !== null) check(loggedChange, "the Worker logs each change");
+// #336: each new Channel's object is made at once in its Account's region (oc for the first).
+const placeFailed = await logHas("placing Channel", 500);
+if (placeFailed !== null) check(!placeFailed, "each new Channel's object is made in the Account's region: no placing failure logged");
+const startNoAccess = await fetch(`${BASE}/portal/api/invites/accept`, { method: "POST", body: JSON.stringify({ token: "x", name: "Mine", region: "oc" }) });
+check(startNoAccess.status === 401, "POST /portal/api/invites/accept (starting an Account) without an Access token is 401");
 
 console.log("\nThe Radio that joined as the Account moved in, later (#334)");
 const moverJoined = mover.got.find((m) => m.t === "joined");

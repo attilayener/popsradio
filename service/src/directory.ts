@@ -26,7 +26,8 @@
 //               when. By an Application's id only, so it keeps nothing of an applicant's
 //               once their Application is erased. Separate from every Account's record.
 //               Also a Steward setting an Account's quota (#342), and suspending or
-//               restoring one (#343), by the Account's id
+//               restoring one (#343), by the Account's id; and an applicant joining
+//               (#336), naming the Account they started
 //   beta_notes  each Steward's private notes on an Application (#332), erased with it
 //   beta_tries, beta_salt
 //               when each sender tried to apply, for the rate limit, by their IP address's
@@ -45,13 +46,14 @@
 //
 // Invites are here, not in the Account's register, because a link is opened with no
 // Account in hand, and because an Invite to start a new Account (#333) has no Account
-// yet: such an Invite's `account` is null, and it names its Application (#333); #336 adds
-// what accepting one does. A Steward makes one from an approved Application, which is
-// then invited; resending gives it a new link, so the old one dies; revoking it, or the
-// applicant withdrawing, puts an end to it, and a revoked one's Application is approved
-// again. The
-// link's token is kept only as its SHA-256, so the directory can find an Invite from its
-// link but nothing here can rebuild one. An Invite's entries in the record of changes
+// yet: such an Invite's `account` is null, and it names its Application (#333). Accepting
+// one (#336) uses it here first, once only; then the Worker makes the new Account's
+// register; then joined() names the Account here, with its Owner, and the Application is
+// joined. If making the Account fails, the Invite is handed back unused. A Steward makes
+// one from an approved Application, which is then invited; resending gives it a new link,
+// so the old one dies; revoking it, or the applicant withdrawing, puts an end to it, and a
+// revoked one's Application is approved again. The link's token is kept only as its
+// SHA-256, so the directory can find an Invite from its link but nothing here can rebuild one. An Invite's entries in the record of changes
 // are its Account's (src/account.ts).
 //
 // An Account's id is its register's Durable Object id, so `idFromString(id)` reaches
@@ -148,6 +150,14 @@ const applicationOf = (r: ApplicationRow): Application => ({
   changed: new Date(r.status_at).toISOString(),
   ...(JSON.parse(r.answers) as Answers),
 });
+
+/**
+ * What an Application keeps once its applicant has joined (#336, spec #327: "on joining,
+ * only what the new Account needs is kept"): the Account needs none of it (its Owner's
+ * email is in `persons`), so only what the Beta list shows a Steward. The rest, such as
+ * their hopes, ages and languages, is erased.
+ */
+const KEPT = ["name", "email", "country", "city", "group", "size"] as const satisfies readonly (keyof Summary)[];
 
 const summaryOf = ({ id, made, status, changed, name, email, country, city, group, size }: Application): Summary => ({ id, made, status, changed, name, email, country, city, group, size });
 
@@ -543,8 +553,9 @@ export class Directory extends DurableObject<Env> {
         const at = new Date(r.at).toISOString();
         if (r.action === "set quota") return { at, by: r.by, action: "set quota", account: r.account!, minutes: r.minutes!, from: r.from_minutes! };
         if (r.action === "suspended" || r.action === "restored") return { at, by: r.by, action: r.action, account: r.account! };
-        if (r.action === "erased" && r.account) return { at, by: "service", action: "erased", account: r.account };
-        return { at, by: r.by, action: r.action as ApplicationAction, application: r.application };
+        // An Account erased (#345) names no Application; an erased Application names no Account.
+        if (r.action === "erased" && r.application === "" && r.account) return { at, by: "service", action: "erased", account: r.account };
+        return { at, by: r.by, action: r.action as ApplicationAction, application: r.application, ...(r.account !== null && { account: r.account }) };
       });
   }
 
@@ -753,7 +764,9 @@ export class Directory extends DurableObject<Env> {
    * at once only one gets it. The Invite; or, refused, why.
    */
   async useInvite(hash: string, who: string, now: number): Promise<Invite | "unknown" | Exclude<InviteState, "pending">> {
-    const found = await this.inviteByHash(hash, now);
+    // No await between the look-up and the write: of two at once, the second sees it used.
+    const row = this.sql.exec<InviteRow>("SELECT * FROM invites WHERE hash = ?", hash).toArray()[0];
+    const found = row ? inviteOf(row, now) : null;
     if (!found) return "unknown";
     if (found.state !== "pending") return found.state;
     this.sql.exec("UPDATE invites SET used = ?, used_by = ? WHERE id = ?", now, who.toLowerCase(), found.id);
@@ -763,6 +776,26 @@ export class Directory extends DurableObject<Env> {
   /** Hands back an Invite that useInvite() used up, when the register then refused the Person. */
   async releaseInvite(hash: string): Promise<void> {
     this.sql.exec("UPDATE invites SET used = NULL, used_by = NULL WHERE hash = ?", hash);
+  }
+
+  /**
+   * A new Account started from Invite `invite` (#336), whose register has `who` as its
+   * Owner already: the directory now names the Account and indexes `who` there. The
+   * Invite's Application becomes joined, keeping only what KEPT names, with one `joined`
+   * entry in the Steward record, by `applicant`, naming the Account. In one transaction,
+   * so it happens whole or not at all; once only, so a retry changes nothing.
+   */
+  async joined(account: string, who: string, invite: Pick<Invite, "application">, now: number): Promise<void> {
+    this.ctx.storage.transactionSync(() => {
+      if (this.sql.exec("SELECT 1 FROM accounts WHERE id = ?", account).toArray().length > 0) return;
+      this.sql.exec("INSERT INTO accounts (id, created) VALUES (?, ?)", account, now);
+      this.sql.exec("INSERT INTO persons (who, account, role) VALUES (?, ?, 'owner')", who.toLowerCase(), account);
+      const application = invite.application === null ? null : this.application(invite.application);
+      if (application === null) return;
+      const kept = Object.fromEntries(KEPT.map((k) => [k, application[k]]));
+      this.sql.exec("UPDATE applications SET status = 'joined', status_at = ?, answers = ? WHERE id = ?", now, JSON.stringify(kept), application.id);
+      this.sql.exec("INSERT INTO steward_record (at, by, action, application, account) VALUES (?, 'applicant', 'joined', ?, ?)", now, application.id, account);
+    });
   }
 
   /** Revokes the Account's pending Invites for `email`, once they're in it by another way; the ones it revoked. */

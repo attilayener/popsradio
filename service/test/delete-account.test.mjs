@@ -159,8 +159,9 @@ test("while it's being deleted, its Invites can't be used; cancelled, they can",
   const token = new URL(inviteLink).searchParams.get("invite");
   await start(B);
   const r = await w.call("/portal/api/invites/accept", { method: "POST", as: "bex@example.com", body: { token } }).then(json);
-  assert.equal(r.status, 409);
-  assert.match(r.error, /isn't open/);
+  assert.equal(r.status, 403, "refused as the Account's routes are");
+  assert.match(r.error, /being deleted/);
+  assert.ok(r.deleting);
   assert.equal(w.register(B).roleOf("bex@example.com"), null);
   await cancel();
   assert.equal((await w.call("/portal/api/invites/accept", { method: "POST", as: "bex@example.com", body: { token } })).status, 200);

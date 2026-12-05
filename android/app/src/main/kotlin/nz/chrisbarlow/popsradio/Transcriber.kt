@@ -5,9 +5,9 @@ import java.net.URL
 
 /**
  * Sends this R1's own Turn as a WAV to the Channel service's /transcribe (Workers AI
- * Whisper, #52), naming the Channel by its reference, `who` and `spurt`, signed (#208), so the service sends its words to
- * every Member as a `transcript` (#99, docs/protocol.md "Transcripts"). [post] blocks:
- * call it off the main thread.
+ * Whisper, #52), naming the Channel by its reference, `who` and `spurt`, signed (#208),
+ * so the service sends its words to every Member as a `transcript` (#99,
+ * docs/protocol.md "Transcripts"). [post] blocks: call it off the main thread.
  */
 object Transcriber {
     /** The words in an answer like {"text": " Hello. "}, trimmed; "" if there are none. */
@@ -17,9 +17,12 @@ object Transcriber {
     }
 
     /** A non-200 answer, with its [status], its error's [words] and its `Date`. */
-    class Refused(val status: Int, val words: String, val date: String?) : RuntimeException("HTTP $status $words".trim()) {
+    class Refused(val status: Int, val words: String, val date: String?, body: String? = null) : RuntimeException("HTTP $status $words".trim()) {
         /** 401 Clock: the R1's clock is more than 5 minutes out by the service's (the spec writes `Clock`, the service `clock`). */
         val clock get() = status == 401 && words.lowercase().contains("clock")
+
+        /** A 429 `Transcripts paused` (#371): when they resume, by the service's clock. Null for any other refusal. */
+        val resumes: Long? = TranscriptsPaused.refused(status, body)
     }
 
     /** POSTs [wav] to [url], signed by reference (#208), and returns the words. Throws [Refused] on a non-200 answer, or on a network error. */
@@ -33,7 +36,10 @@ object Transcriber {
             c.setRequestProperty("Content-Type", "audio/wav")
             c.setFixedLengthStreamingMode(wav.size)
             c.outputStream.use { it.write(wav) }
-            if (c.responseCode != 200) throw Refused(c.responseCode, runCatching { c.errorStream?.bufferedReader()?.readText()?.trim()?.take(80) }.getOrNull() ?: "", c.getHeaderField("Date"))
+            if (c.responseCode != 200) {
+                val body = runCatching { c.errorStream?.bufferedReader()?.readText()?.trim() }.getOrNull()
+                throw Refused(c.responseCode, body?.take(80) ?: "", c.getHeaderField("Date"), body)
+            }
             return text(c.inputStream.bufferedReader().readText())
         } finally {
             c.disconnect()

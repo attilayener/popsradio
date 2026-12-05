@@ -82,6 +82,7 @@ export type Action =
   | "removed"
   | "changed Person Channels"
   | "quota changed"
+  | "created Account"
   | "suspended"
   | "restored"
   | "deletion started"
@@ -137,6 +138,9 @@ export interface PersonEntry {
  * `quota changed` (#342), by the Steward who set it, has `ref` and `name` null, the daily
  * quota before in `from` (its minutes, as text, as `from` always is) and after in `minutes`.
  *
+ * `created Account` (#336) is an Account's first entry, by the Person who started it from
+ * their Invite, its first Owner: `ref` null, `name` the Account's name, and `region` its region.
+ *
  * `suspended` and `restored` (#343), by the Steward who did it, have `ref` and `name` null.
  *
  * `deletion started` and `deletion cancelled` (#345), by the Owner who did it, have `ref` and
@@ -153,6 +157,7 @@ export interface ChangeEntry {
   role?: Role;
   person?: string;
   minutes?: number;
+  region?: string;
 }
 
 /** Why an Admin's change was refused, or the Channel it made or changed. */
@@ -210,6 +215,7 @@ interface ChangeRow {
   role: string | null;
   person: string | null;
   minutes: number | null;
+  region: string | null;
   [key: string]: SqlStorageValue;
 }
 
@@ -224,6 +230,7 @@ const changeEntry = (r: ChangeRow): ChangeEntry => ({
   ...(r.role !== null && { role: r.role as Role }),
   ...(r.person !== null && { person: r.person }),
   ...(r.minutes !== null && { minutes: r.minutes }),
+  ...(r.region !== null && { region: r.region }),
 });
 
 interface Row {
@@ -277,6 +284,10 @@ export class Account extends DurableObject<Env> {
     // A quota's minutes after a `quota changed` entry (#342).
     if (!this.sql.exec<{ name: string }>("PRAGMA table_info(audit)").toArray().some((c) => c.name === "minutes")) {
       this.sql.exec("ALTER TABLE audit ADD COLUMN minutes INTEGER");
+    }
+    // The region a `created Account` entry names (#336).
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(audit)").toArray().some((c) => c.name === "region")) {
+      this.sql.exec("ALTER TABLE audit ADD COLUMN region TEXT");
     }
     // Today's use of the quota (#342): the UTC day, by its first ms, and the ms of audio transcribed on it.
     this.sql.exec("CREATE TABLE IF NOT EXISTS usage (day INTEGER PRIMARY KEY, ms INTEGER NOT NULL)");
@@ -607,7 +618,23 @@ export class Account extends DurableObject<Env> {
     return { who, role, channels, radios: this.radios.of(who) };
   }
 
-  /** The Account's name, or null until it has one (naming an Account comes with its Invite). */
+  /**
+   * Starts a new Account from an Invite (#336): its name, its region and `who` as its first
+   * Owner, with its first entry, `created Account`. Only the Worker's accept calls it, on
+   * a register it has just made with a new id. Once only: false, changing nothing, for a
+   * register that has started or moved in already.
+   */
+  start(who: string, name: string, region: string): boolean {
+    const started = this.sql.exec("SELECT 1 FROM settings WHERE key IN ('name', 'region')").toArray().length > 0;
+    if (started || this.sql.exec("SELECT 1 FROM people").toArray().length > 0) return false;
+    who = who.toLowerCase();
+    this.sql.exec("INSERT INTO settings (key, value) VALUES ('name', ?), ('region', ?)", name, region);
+    this.sql.exec("INSERT INTO people (who, role) VALUES (?, 'owner')", who);
+    this.record(who, "created Account", { name, region });
+    return true;
+  }
+
+  /** The Account's name, or null until it has one: the first Account has none; a new one is named as it starts (#336). */
   name(): string | null {
     return this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'name'").toArray()[0]?.value ?? null;
   }
@@ -913,9 +940,9 @@ export class Account extends DurableObject<Env> {
   }
 
   /** Writes one entry in the record of changes, and a line in the Worker's logs. */
-  private record(admin: string, action: Action, c: { ref?: string; name?: string; from?: string; order?: string[]; role?: Role; person?: string; minutes?: number }): void {
+  private record(admin: string, action: Action, c: { ref?: string; name?: string; from?: string; order?: string[]; role?: Role; person?: string; minutes?: number; region?: string }): void {
     this.sql.exec(
-      "INSERT INTO audit (at, admin, action, ref, name, from_name, order_names, role, person, minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO audit (at, admin, action, ref, name, from_name, order_names, role, person, minutes, region) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       Date.now(),
       admin,
       action,
@@ -926,8 +953,11 @@ export class Account extends DurableObject<Env> {
       c.role ?? null,
       c.person ?? null,
       c.minutes ?? null,
+      c.region ?? null,
     );
-    const what = c.minutes !== undefined
+    const what = c.region !== undefined
+      ? `${c.name} in ${c.region}`
+      : c.minutes !== undefined
       ? `${c.from} -> ${c.minutes} minutes`
       : c.order
       ? `${c.ref ? `${c.ref} ${c.name}: ` : ""}${c.order.join(", ")}`

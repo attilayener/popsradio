@@ -389,17 +389,16 @@ test("opening an Invite's link asks the service what it is, naming no Account", 
   assert.deepEqual(f.calls, [{ url: "/portal/api/invites/open", method: "POST", body: { token: "the-token" } }]);
 });
 
-test("an Invite to start a new Account says it's for them, until when, what comes next, and that accepting isn't ready yet", () => {
+test("an Invite to start a new Account says it's for them, until when, and what comes next", () => {
   const v = newAccountInvite({ newAccount: true, email: "pat@x.nz", role: "owner", expires: "2026-12-12T01:00:00.000Z" }, "en-NZ", "UTC");
   assert.equal(v.title, "You're invited to the Pop's Radio beta");
   assert.equal(v.lead, "This Invite is for pat@x.nz: to start your own Account on Pop's Radio, as its Owner.");
   assert.deepEqual(v.steps, [
-    "Accept the Invite here, signed in as pat@x.nz. That makes your Account.",
+    "Accept the Invite, then name your Account and confirm its region. That makes your Account.",
     "Add a Channel or two: one for each group who talk together.",
     "Add your Radios, and invite your people.",
   ]);
   assert.equal(v.until, "The link works once, until 12 December.");
-  assert.equal(v.notYet, "Accepting isn't ready yet: we're finishing it now. Keep the link and open it again soon. If it runs out first, we'll send you a new one.");
 });
 
 test("bringing people in is worded in Recent changes, with the Person marked out", () => {

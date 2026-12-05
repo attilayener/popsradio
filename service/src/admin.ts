@@ -72,13 +72,19 @@
 //   POST   /invites/accept          {"token"} → {"account", "role", "channels"}: the Account is
 //                                   now among theirs. 403 if the Invite is for another email;
 //                                   404 for no such Invite; 410 if it has expired, been used or
-//                                   been revoked, saying which; 409 if they're in the Account,
-//                                   or it is suspended or being deleted (#345), which uses nothing.
-//                                   TEMPORARY(#336): 501 for an Invite to start a new Account
-//                                   (#333), which changes nothing, until accepting one is built
+//                                   been revoked, saying which; 409 if they're in the Account;
+//                                   403, as its routes answer, while the Account is suspended
+//                                   (#343) or being deleted (#345), the Invite left unused. An Invite to start a new Account (#333, #336) takes
+//                                   {"token", "name", "region"} → 201 {"account", "name", "region",
+//                                   "role": "owner", "channels": []}: a new Account, its own
+//                                   register, with them its Owner. 400 for a name not 1 to 60
+//                                   characters or a region not one of src/region.ts's; 503,
+//                                   the Invite handed back unused, if making it failed
 //   POST   /invites/open            {"token"} → {"newAccount", "email", "role", "expires"}: what an
 //                                   Invite's link is, for the Portal to say (#333); `newAccount`
-//                                   for one to start a new Account. Refused as accept is; changes nothing
+//                                   for one to start a new Account, which also has "region": the
+//                                   one to suggest, from where the request came from, or null
+//                                   (#336). Refused as accept is; changes nothing
 //   PATCH  /people/<who>            {"role": "owner"|"admin"|"none"} → {"who", "role"}           Owner
 //   DELETE /people/<who>            204: the Person leaves the Account, or is removed (#339).      Anyone
 //                                   Themselves: anyone. Someone else: an Owner, or an Admin for
@@ -182,6 +188,7 @@ import type { Invite, InviteState } from "./directory.ts";
 import { INVITE_DAYS, now } from "./clock.ts";
 import { outboxOf } from "./outbox.ts";
 import { hashOf, newId, newToken } from "./random.ts";
+import { isRegion, regionFrom, REGIONS, type Whereabouts } from "./region.ts";
 
 type Register = DurableObjectStub<Account>;
 
@@ -586,7 +593,27 @@ async function create(c: Ctx): Promise<Response> {
   const b = await body(c.request);
   if (!goodName(b?.name)) return json({ error: "Give a name: 1 to 32 of a-z, 0-9 and -" }, 400);
   const made = await c.reg.create(b.name, c.by);
-  return typeof made === "string" ? answer(made) : json(made, 201);
+  if (typeof made === "string") return answer(made);
+  await place(c, made.ref);
+  return json(made, 201);
+}
+
+/**
+ * Makes a new Channel's object in its Account's region (#336, spec #327 "Regions"): the
+ * location hint counts only on an object's first get(), so it is got here, at once, and
+ * keeps the region, so it exists where the hint put it. Existing Channels never move. If
+ * this fails, the Channel is made anyway, and its object where its first join is.
+ */
+async function place(c: Ctx, ref: string): Promise<void> {
+  try {
+    const region = await c.reg.region();
+    if (!isRegion(region)) return;
+    const found = await c.reg.resolveRef(ref);
+    if (typeof found === "string") return;
+    await c.env.CHANNEL.get(c.env.CHANNEL.idFromName(found.object), { locationHint: region }).place(region);
+  } catch (e) {
+    console.log(`placing Channel ${ref} failed: ${e}`);
+  }
 }
 
 async function reorder(c: Ctx): Promise<Response> {
@@ -727,8 +754,8 @@ async function revokeInvite(c: Ctx, [, id]: RegExpExecArray): Promise<Response> 
 }
 
 const ASK = ". Ask whoever sent it for a new one.";
-/** TEMPORARY(#336): what accepting an Invite to start a new Account answers until it's built. */
-const NOT_YET = "Accepting an Invite to start a new Account isn't ready yet. Keep the link: it works once it is, until it runs out";
+/** The longest an Account's name may be (#336). */
+export const ACCOUNT_NAME_MAX = 60;
 
 /**
  * Invite `found`, if `who` may use it; or why not: none (404); someone else's (403); used,
@@ -753,7 +780,52 @@ async function openInvite(request: Request, env: Env, who: string): Promise<Resp
   const inv = usable(await directory(env).inviteByHash(await hashOf(b.token), now(env)), who);
   if (inv instanceof Response) return inv;
   const { account, email, role, expires } = inv;
-  return json({ newAccount: account === null, email, role, expires });
+  if (account !== null) return json({ newAccount: false, email, role, expires });
+  // The region to suggest (#336): from where Cloudflare says the request came from, or null.
+  return json({ newAccount: true, email, role, expires, region: regionFrom(request.cf as Whereabouts | undefined) });
+}
+
+/** An Account's name as given, trimmed; or null if it isn't 1 to 60 characters with no control characters. */
+function accountName(n: unknown): string | null {
+  if (typeof n !== "string") return null;
+  const name = n.trim();
+  return name.length >= 1 && name.length <= ACCOUNT_NAME_MAX && !/\p{Cc}/u.test(name) ? name : null;
+}
+
+/**
+ * `who` accepts an Invite to start a new Account (#336): it becomes the Account's first
+ * Owner, with the name and region they gave. Atomic in three steps:
+ *
+ * 1. The directory uses the Invite up, once only: of two accepts at once, one gets it.
+ * 2. A register with a new id is made in the region (the hint on its first get()), and
+ *    starts: name, region, Owner, and its first entry, `created Account`.
+ * 3. The directory names the Account, indexes the Owner, and the Application is joined,
+ *    with its one `joined` entry, all in one call.
+ *
+ * If 2 or 3 fails, the Invite is handed back unused, so the link works again: a register
+ * made in 2 is then left with no way in, as the directory never names it.
+ */
+async function startAccount(env: Env, who: string, hash: string, b: Record<string, unknown> | null, t: number): Promise<Response> {
+  const name = accountName(b?.name);
+  if (name === null) return json({ error: `Give the Account a name: 1 to ${ACCOUNT_NAME_MAX} characters` }, 400);
+  if (!isRegion(b?.region)) return json({ error: `Give a region: one of ${REGIONS.join(", ")}` }, 400);
+  const region = b.region;
+  const dir = directory(env);
+  const used = await dir.useInvite(hash, who, t);
+  if (typeof used === "string") return used === "unknown" ? json({ error: "No such Invite" }, 404) : json({ error: SPENT[used] + ASK }, 410);
+  const account = env.ACCOUNT.newUniqueId().toString();
+  try {
+    const reg = env.ACCOUNT.get(env.ACCOUNT.idFromString(account), { locationHint: region });
+    if (!(await reg.start(who, name, region))) throw new Error(`a new register ${account} had started already`);
+    await dir.joined(account, who, used, t);
+  } catch (e) {
+    console.log(`starting an Account failed: ${e}`);
+    // If joined() did its work and only its answer was lost, the Account is made: keep the Invite used.
+    if (await dir.hasAccount(account).catch(() => false)) return json({ account, name, region, role: "owner", channels: [] }, 201);
+    await dir.releaseInvite(hash);
+    return json({ error: "Your Account couldn't be made just now. Try again: the Invite still works" }, 503);
+  }
+  return json({ account, name, region, role: "owner", channels: [] }, 201);
 }
 
 /**
@@ -770,13 +842,14 @@ async function accept(request: Request, env: Env, who: string): Promise<Response
   const dir = directory(env);
   const found = usable(await dir.inviteByHash(hash, t), who);
   if (found instanceof Response) return found;
-  // TEMPORARY(#336): accepting an Invite to start a new Account (#333) isn't built yet. A
-  // clear "not yet", which changes nothing, so the link still works once it is.
-  if (found.account === null) return json({ error: NOT_YET }, 501);
+  if (found.account === null) return startAccount(env, who, hash, b, t);
   const reg = registerOf(env, found.account);
   if ((await reg.roleOf(who)) !== null) return refused("in already");
-  // Not into an Account a Steward has suspended or an Owner is deleting (#345): the Invite stays unused.
-  if (await reg.closed()) return json({ error: `${NOT_OPEN}. Your Invite is still good until it runs out` }, 409);
+  // Into a suspended Account (#343): refused as its routes are, by the role the Invite gives, and the Invite stays unused.
+  if (await reg.suspended()) return json(found.role === "owner" ? { error: SUSPENDED, suspended: true } : { error: NOT_OPEN }, 403);
+  // Into an Account an Owner is deleting (#345): refused as its routes are, saying when it goes, and the Invite stays unused.
+  const deleting = await reg.deleting();
+  if (deleting) return json({ error: deletingText(deleting), deleting }, 403);
   const used = await dir.useInvite(hash, who, t);
   if (typeof used === "string") return used === "unknown" ? json({ error: "No such Invite" }, 404) : json({ error: SPENT[used] + ASK }, 410);
   const done = await reg.add(who, used.role, await reg.stillHere(used.channels), who.toLowerCase(), "invite used");

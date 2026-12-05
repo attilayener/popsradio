@@ -236,6 +236,14 @@ export class Channel extends DurableObject<Env> {
     return [...found.values()].reverse();
   }
 
+  /**
+   * A new Channel's object, got first with its Account's region as the location hint
+   * (#336): it keeps the region, so it exists there from now on, before anyone joins.
+   */
+  async place(region: string): Promise<void> {
+    await this.ctx.storage.put("region", region);
+  }
+
   /** The Channel's mode: true for Private, false for Transcribe, which it starts as. */
   async isPrivate(): Promise<boolean> {
     return (await this.ctx.storage.get<boolean>("private")) ?? false;

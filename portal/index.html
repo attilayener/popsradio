@@ -39,15 +39,31 @@
   </div>
 
   <!-- An Invite to start a new Account, from the beta (#333): what it is and what comes next.
-       Accepting it, which makes the Account, is #336. -->
+       Accepting it (#336): name the Account and confirm its region, which makes it. -->
   <section id="new-invite" class="note invited new-invite" hidden aria-labelledby="new-invite-title">
     <h2 id="new-invite-title"></h2>
     <p id="new-invite-lead"></p>
     <h3>What happens next</h3>
     <ol id="new-invite-steps"></ol>
     <p id="new-invite-until" class="small muted"></p>
-    <!-- TEMPORARY(#336): until accepting is built. -->
-    <p id="new-invite-not-yet" class="small"></p>
+    <div id="start-offer" class="row">
+      <button id="start-accept" class="btn primary" type="button">Accept the Invite</button>
+    </div>
+    <form id="start-form" class="add start" novalidate hidden aria-labelledby="start-title">
+      <h3 id="start-title">Name your Account, and confirm its region</h3>
+      <label for="start-name">The Account's name</label>
+      <input id="start-name" name="name" maxlength="60" autocomplete="off" placeholder="Such as The Barlows" aria-describedby="start-name-problem start-name-hint" required>
+      <p id="start-name-hint" class="small muted">Everyone you bring in sees it. You can't change it yet.</p>
+      <p id="start-name-problem" class="problem" hidden></p>
+      <label for="start-region">Its region</label>
+      <select id="start-region" name="region" aria-describedby="start-region-hint start-region-note"></select>
+      <p id="start-region-hint" class="small muted">Your Channels' audio is relayed from here. Pick the one nearest your people: we guessed from where you are.</p>
+      <p id="start-region-note" class="small" hidden></p>
+      <div class="row">
+        <button id="start-go" class="btn primary" type="submit">Start our Account</button>
+      </div>
+      <p id="start-problem" class="problem" role="alert" hidden></p>
+    </form>
   </section>
   <p id="invite-problem" class="status error" role="alert" hidden></p>
 

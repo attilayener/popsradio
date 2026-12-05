@@ -213,6 +213,14 @@ dialog .row { justify-content: flex-end; }
 .new-invite h2 { margin: 0 0 8px; }
 .new-invite h3 { margin: 12px 0 6px; font-size: 1rem; }
 .new-invite ol { margin: 0 0 12px; padding-left: 1.4em; display: grid; gap: 4px; }
+/* Starting an Account from an Invite (#336): its name and region. */
+.start h3 { margin: 16px 0 4px; }
+.start label { margin-top: 14px; }
+.start p.small { margin: 6px 0 0; }
+#start-name { width: 100%; max-width: 28rem; }
+#start-region { display: block; font: 700 1rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel); border: 1.5px solid var(--line); border-radius: 12px; padding: 8px 12px; min-height: 48px; }
+#start-region:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+.start .row { margin-top: 16px; }
 .invite-box { margin: 20px 0 8px; }
 .invite-box h3 { margin: 0 0 6px; }
 .invite-box .note { margin-top: 12px; }
