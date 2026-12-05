@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { betaApi, BetaError, NOT_STEWARD, SIGNED_OUT, statusText, placeText, groupText, emptyText, recordText, shortId } from "./beta.js";
 import { filtered, statusChoices, countryChoices, answerRows, decisions, decisionText, decidedText, noteProblem, idFromHash, STATUSES } from "./beta.js";
+import { inviteActions, inviteActionText, inviteStateText, invitedText, revokedText, revokeInviteWarning, INVITED_NOTE } from "./beta.js";
 
 const A = { id: "0123456789abcdef0123456789abcdef", made: "2026-12-05T01:00:00.000Z", changed: "2026-12-05T01:00:00.000Z", status: "new", name: "Pat", email: "pat@example.com", country: "NZ", city: "Dunedin", group: "family", size: 6 };
 
@@ -137,4 +138,56 @@ test("the Steward record words each action", () => {
   assert.equal(e("steve@example.com", "approved"), "steve@example.com approved: Pat's Application");
   assert.equal(e("applicant", "withdrawn"), "The applicant withdrew: Pat's Application");
   assert.equal(e("service", "erased"), "The service erased: Pat's Application");
+});
+
+// Inviting an applicant (#333).
+
+const INVITE = { id: "9".repeat(32), email: "pat@example.com", role: "owner", by: "steve@example.com", made: "2026-12-05T01:00:00.000Z", expires: "2026-12-12T01:00:00.000Z", state: "pending" };
+
+test("the Invite calls: invite, resend and revoke, each by the Application's id", async () => {
+  const { f, calls } = fake(() => ({ status: 200, body: { ...INVITE, link: "https://x/portal/?invite=t", emailed: false } }));
+  const api = betaApi(f);
+  assert.equal((await api.invite(A.id)).link, "https://x/portal/?invite=t");
+  await api.resend(A.id);
+  await api.revokeInvite(A.id);
+  assert.deepEqual(calls, [
+    [`/portal/api/beta/applications/${A.id}/invite`, "POST", undefined],
+    [`/portal/api/beta/applications/${A.id}/invite/resend`, "POST", undefined],
+    [`/portal/api/beta/applications/${A.id}/invite`, "DELETE", undefined],
+  ]);
+  const refused = betaApi(fake(() => ({ status: 409, body: { error: "Only an approved Application can be invited" } })).f);
+  await assert.rejects(refused.invite(A.id), { message: "Only an approved Application can be invited", status: 409 });
+});
+
+test("the Invite controls: invite an approved one; resend or revoke an invited one's Invite; nothing otherwise", () => {
+  assert.deepEqual(inviteActions({ status: "approved", invite: null }), ["invite"]);
+  assert.deepEqual(inviteActions({ status: "invited", invite: INVITE }), ["resend", "revoke"]);
+  assert.deepEqual(inviteActions({ status: "invited", invite: { ...INVITE, state: "expired" } }), ["resend", "revoke"]);
+  assert.deepEqual(inviteActions({ status: "invited", invite: { ...INVITE, state: "used" } }), []);
+  for (const s of ["new", "declined", "joined", "withdrawn"]) assert.deepEqual(inviteActions({ status: s, invite: null }), [], s);
+  assert.deepEqual(["invite", "resend", "revoke"].map(inviteActionText), ["Send an Invite", "Resend", "Revoke…"]);
+});
+
+test("what the Invite controls say: where the Invite is, and what's next", () => {
+  const now = new Date("2026-12-06T01:00:00.000Z");
+  assert.equal(inviteStateText(INVITE, now), "Invited pat@example.com to start an Account. Expires in 6 days.");
+  assert.equal(inviteStateText({ ...INVITE, state: "expired" }, now), "The Invite to pat@example.com has expired. Resend it for a new link that lasts 7 days, or revoke it.");
+  assert.equal(inviteStateText({ ...INVITE, state: "used" }, now), "pat@example.com has used the Invite.");
+  assert.equal(INVITED_NOTE, "To decline it, revoke the Invite first.");
+  assert.equal(revokeInviteWarning({ name: "Pat" }), "Revoke Pat's Invite? Its link stops working, and the Application goes back to Approved.");
+});
+
+test("once it's sent: emailed, or the link to copy; a resend says the old link is dead", () => {
+  assert.equal(invitedText({ email: "pat@example.com", emailed: true }), "Emailed an Invite to pat@example.com. It works once, within 7 days. You can copy its link too:");
+  assert.equal(invitedText({ email: "pat@example.com", emailed: false }), "Email isn't set up yet, so copy this link and send it to pat@example.com yourself. It works once, within 7 days, and only for them:");
+  assert.equal(invitedText({ email: "pat@example.com", emailed: true }, true), "Emailed a new link to pat@example.com. The old one no longer works. You can copy it too:");
+  assert.equal(invitedText({ email: "pat@example.com", emailed: false }, true), "Email isn't set up yet, so copy this new link and send it to pat@example.com yourself. The old one no longer works:");
+  assert.equal(revokedText({ name: "Pat" }), "Revoked Pat's Invite. The Application is approved again.");
+});
+
+test("the Steward record words the Invite's actions", () => {
+  const e = (action) => recordText({ at: A.made, by: "steve@example.com", action, application: A.id }, new Map([[A.id, "Pat's Application"]]));
+  assert.equal(e("invited"), "steve@example.com sent an Invite: Pat's Application");
+  assert.equal(e("resent"), "steve@example.com resent the Invite: Pat's Application");
+  assert.equal(e("revoked"), "steve@example.com revoked the Invite: Pat's Application");
 });

@@ -186,3 +186,10 @@ dialog .row { justify-content: flex-end; }
 #note-text { width: 100%; font: 1rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel); border: 1.5px solid var(--line); border-radius: 12px; padding: 10px 14px; }
 #note .row { margin-top: 10px; }
 .note-text { white-space: pre-wrap; }
+/* An Invite to start a new Account (#333), and the Beta area's Invite controls. */
+.new-invite h2 { margin: 0 0 8px; }
+.new-invite h3 { margin: 12px 0 6px; font-size: 1rem; }
+.new-invite ol { margin: 0 0 12px; padding-left: 1.4em; display: grid; gap: 4px; }
+.invite-box { margin: 20px 0 8px; }
+.invite-box h3 { margin: 0 0 6px; }
+.invite-box .note { margin-top: 12px; }
