@@ -2,7 +2,6 @@ package nz.chrisbarlow.popsradio
 
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 
 /**
  * Sends this R1's own Turn as a WAV to the Channel service's /transcribe (Workers AI
@@ -11,20 +10,16 @@ import java.net.URLEncoder
  * call it off the main thread.
  */
 object Transcriber {
-    /** The /transcribe address next to the Channel's (wss becomes https, ws becomes http), for Turn [spurt] of [who] on [channel]. */
-    fun url(serviceUrl: String, token: String, channel: String, who: Int, spurt: Int): String =
-        serviceUrl.trimEnd('/').replaceFirst(Regex("^ws"), "http") +
-            // TEMPORARY(hack day): the shared test token, as on the Channel route.
-            "/transcribe?token=" + URLEncoder.encode(token, "UTF-8") +
-            "&channel=" + URLEncoder.encode(channel, "UTF-8") + "&who=$who&spurt=$spurt"
-
     /** The words in an answer like {"text": " Hello. "}, trimmed; "" if there are none. */
     fun text(json: String): String {
         val m = Regex("\"text\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"").find(json) ?: return ""
         return m.groupValues[1].replace("\\\"", "\"").replace("\\n", " ").replace("\\\\", "\\").trim()
     }
 
-    /** POSTs [wav] and returns the words. Throws on a network error or a non-200 answer. */
+    /** A non-200 answer, with its [status] and its error's words. */
+    class Refused(val status: Int, words: String) : RuntimeException("HTTP $status $words".trim())
+
+    /** POSTs [wav] to [url], signed by reference (#208), and returns the words. Throws [Refused] on a non-200 answer, or on a network error. */
     fun post(url: String, wav: ByteArray): String {
         val c = URL(url).openConnection() as HttpURLConnection
         try {
@@ -35,7 +30,7 @@ object Transcriber {
             c.setRequestProperty("Content-Type", "audio/wav")
             c.setFixedLengthStreamingMode(wav.size)
             c.outputStream.use { it.write(wav) }
-            if (c.responseCode != 200) throw RuntimeException("HTTP ${c.responseCode}")
+            if (c.responseCode != 200) throw Refused(c.responseCode, runCatching { c.errorStream?.bufferedReader()?.readText()?.trim()?.take(80) }.getOrNull() ?: "")
             return text(c.inputStream.bufferedReader().readText())
         } finally {
             c.disconnect()

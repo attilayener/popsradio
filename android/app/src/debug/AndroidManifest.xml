@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A debug build may talk to a Channel service on the laptop: `wrangler dev`, over plain ws://
+     and http:// on the home network (#208, the service extra). The built-in service is TLS only. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:usesCleartextTraffic="true" />
+</manifest>
