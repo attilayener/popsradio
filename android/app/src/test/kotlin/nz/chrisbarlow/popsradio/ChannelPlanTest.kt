@@ -56,9 +56,25 @@ class ChannelPlanTest {
         assertEquals(ChannelPlan.Refused.RECONNECT, ChannelPlan.refused(null))
     }
 
-    @Test fun anArchivedOrDeletedChannelSendsTheRadioToItsList() {
-        assertEquals(true, ChannelPlan.closedForGood("archived"))
-        assertEquals(true, ChannelPlan.closedForGood("deleted"))
-        assertEquals(false, ChannelPlan.closedForGood("bye"))
+    // RFC 0008: a 423 is a wait of Retry-After, not a retry with backoff or a fetch of the list.
+    @Test fun aJoinRefusedWith423IsAClosedAccount() =
+        assertEquals(ChannelPlan.Refused.ACCOUNT_CLOSED, ChannelPlan.refused(423))
+
+    @Test fun aClosedConnectionIsReadByItsReason() {
+        assertEquals(ChannelPlan.Closed.FETCH_LIST, ChannelPlan.closed("archived"))
+        assertEquals(ChannelPlan.Closed.FETCH_LIST, ChannelPlan.closed("deleted"))
+        assertEquals(ChannelPlan.Closed.ACCOUNT_CLOSED, ChannelPlan.closed("closed"))
+        assertEquals(ChannelPlan.Closed.RECONNECT, ChannelPlan.closed("bye"))
+        assertEquals(ChannelPlan.Closed.RECONNECT, ChannelPlan.closed(""))
+    }
+
+    @Test fun aClosedAccountWaitsRetryAfterAndNeverLessThanAMinute() {
+        assertEquals(60_000L, ChannelPlan.closedWait("60"))
+        assertEquals(300_000L, ChannelPlan.closedWait(" 300 "))
+        assertEquals("a close carries none", 60_000L, ChannelPlan.closedWait(null))
+        assertEquals(60_000L, ChannelPlan.closedWait("Fri, 04 Dec 2026 10:00:00 GMT"))
+        assertEquals("never a once-a-second loop", 60_000L, ChannelPlan.closedWait("1"))
+        assertEquals(60_000L, ChannelPlan.closedWait("0"))
+        assertEquals(60_000L, ChannelPlan.closedWait("-5"))
     }
 }

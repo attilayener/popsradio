@@ -49,6 +49,8 @@ object ChannelPlan {
         PAIRING,
         /** 410 Removed: a new key, then the pairing screen. */
         NEW_KEY,
+        /** 423 Account closed (RFC 0008): CLOSED, and its list again after Retry-After, never sooner. */
+        ACCOUNT_CLOSED,
         /** Anything else (a wrong clock, a full Channel, no answer): reconnect with backoff, signed afresh. */
         RECONNECT,
     }
@@ -57,9 +59,33 @@ object ChannelPlan {
         404 -> Refused.FETCH_LIST
         403 -> Refused.PAIRING
         410 -> Refused.NEW_KEY
+        423 -> Refused.ACCOUNT_CLOSED
         else -> Refused.RECONNECT
     }
 
-    /** The service closed the connection because an Admin archived or deleted the Channel. */
-    fun closedForGood(reason: String) = reason == "archived" || reason == "deleted"
+    /** What the service closing the connection means, by its reason (docs/protocol.md "Connecting"). */
+    enum class Closed {
+        /** `archived` or `deleted`: an Admin took the Channel away, so fetch the list again. */
+        FETCH_LIST,
+        /** `closed` (RFC 0008): the Account is closed. CLOSED, and its list again after a minute. */
+        ACCOUNT_CLOSED,
+        /** Any other reason, known or not, is a drop: reconnect with backoff. */
+        RECONNECT,
+    }
+
+    fun closed(reason: String): Closed = when (reason) {
+        "archived", "deleted" -> Closed.FETCH_LIST
+        "closed" -> Closed.ACCOUNT_CLOSED
+        else -> Closed.RECONNECT
+    }
+
+    /**
+     * How long a closed Account's Radio waits before it checks again (RFC 0008): the answer's
+     * `Retry-After`, in whole seconds, or a minute after a close, which carries none. Never less
+     * than a minute, so a service that sent 0 can't start a loop.
+     */
+    fun closedWait(retryAfter: String?): Long =
+        (retryAfter?.trim()?.toLongOrNull()?.let { it * 1_000 } ?: CLOSED_WAIT_MS).coerceAtLeast(CLOSED_WAIT_MS)
+
+    const val CLOSED_WAIT_MS = 60_000L
 }

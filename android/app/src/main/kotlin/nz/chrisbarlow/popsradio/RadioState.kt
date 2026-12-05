@@ -18,7 +18,9 @@ enum class RadioState(val word: String, val colour: Int, val dark: Boolean = fal
     TALKING("TALKING", 0xFFC62828.toInt()),
     /** Denied, until the button comes up or the Turn ends. */
     WAIT("WAIT", AMBER_ARGB, dark = true),
-    LISTENING("LISTENING", 0xFF2E7D32.toInt());
+    LISTENING("LISTENING", 0xFF2E7D32.toInt()),
+    /** The Account is closed (RFC 0008): CONNECTING's grey, so nobody waits for a connection that won't come. */
+    CLOSED("CLOSED", 0xFF555555.toInt());
 
     /** The text colour on this state's background. */
     val ink get() = if (dark) DARK_TEXT else WHITE
@@ -45,6 +47,7 @@ enum class RadioState(val word: String, val colour: Int, val dark: Boolean = fal
             OnChannel.Shows.KEEP -> null
             OnChannel.Shows.CONNECTING -> CONNECTING
             OnChannel.Shows.NOT_CONNECTED -> NOT_CONNECTED
+            OnChannel.Shows.CLOSED -> CLOSED
             OnChannel.Shows.CHANNEL -> when {
                 waiting -> WAIT
                 talker != null && talker == you -> TALKING
