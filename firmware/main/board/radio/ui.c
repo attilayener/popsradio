@@ -9,10 +9,9 @@
 
 #include "lcd.h"
 #include "pr_version.h"
+#include "screen.h"
 
 static const char *TAG = "ui";
-
-typedef enum { DETAIL_NONE, DETAIL_LINK, DETAIL_PRESS_AGAIN, DETAIL_CLOSED, DETAIL_TALKER, DETAIL_TALKER_IS_TALKING } detail_kind;
 
 /* The words and rules of docs/client-behaviour.md, as the puck has them, in black and white. Where
  * another Radio has a colour, this one has the word. The four that ask to be noticed, where the
@@ -20,21 +19,20 @@ typedef enum { DETAIL_NONE, DETAIL_LINK, DETAIL_PRESS_AGAIN, DETAIL_CLOSED, DETA
  * are white on black. The built-in Montserrat has no ellipsis, so three full stops stand in. */
 #define SCREEN_CONNECTING (PR_LISTENING + 1)
 #define SCREEN_CLOSED (PR_LISTENING + 2)
-#define DROP_GRACE_MS 2000 /* a drop keeps the screen this long while the Radio rejoins */
 static const struct {
     const char *word;
     const lv_font_t *font; /* the biggest that fits each line of the word across 320 pixels */
-    detail_kind detail;
+    pr_detail detail;
     bool white_band; /* black on white */
 } SCREENS[] = {
-    [PR_NO_LINK] = {"NOT\nCONNECTED", &lv_font_montserrat_40, DETAIL_PRESS_AGAIN, true},
-    [PR_READY] = {"READY", &lv_font_montserrat_48, DETAIL_NONE},
-    [PR_REQUESTING] = {"...", &lv_font_montserrat_48, DETAIL_NONE},
-    [PR_TALKING] = {"TALKING", &lv_font_montserrat_48, DETAIL_NONE, true},
-    [PR_WAIT] = {"WAIT", &lv_font_montserrat_48, DETAIL_TALKER_IS_TALKING, true},
-    [PR_LISTENING] = {"LISTENING", &lv_font_montserrat_48, DETAIL_TALKER, true},
-    [SCREEN_CONNECTING] = {"CONNECTING", &lv_font_montserrat_40, DETAIL_LINK},
-    [SCREEN_CLOSED] = {"CLOSED", &lv_font_montserrat_48, DETAIL_CLOSED},
+    [PR_NO_LINK] = {"NOT\nCONNECTED", &lv_font_montserrat_40, PR_DETAIL_PRESS_AGAIN, true},
+    [PR_READY] = {"READY", &lv_font_montserrat_48, PR_DETAIL_NONE},
+    [PR_REQUESTING] = {"...", &lv_font_montserrat_48, PR_DETAIL_NONE},
+    [PR_TALKING] = {"TALKING", &lv_font_montserrat_48, PR_DETAIL_NONE, true},
+    [PR_WAIT] = {"WAIT", &lv_font_montserrat_48, PR_DETAIL_TALKER_IS_TALKING, true},
+    [PR_LISTENING] = {"LISTENING", &lv_font_montserrat_48, PR_DETAIL_TALKER, true},
+    [SCREEN_CONNECTING] = {"CONNECTING", &lv_font_montserrat_40, PR_DETAIL_LINK},
+    [SCREEN_CLOSED] = {"CLOSED", &lv_font_montserrat_48, PR_DETAIL_CLOSED},
 };
 
 /* The backlight. It dims, and never goes dark: the radio has no glass to touch awake, and it has
@@ -54,7 +52,7 @@ static const struct {
  * must not wait that long in the middle of a Turn. */
 static SemaphoreHandle_t s_lock;
 static session_view s_view = {.state = PR_NO_LINK};
-static bool s_wifi_up, s_closed, s_changed = true;
+static bool s_wifi_up, s_changed = true;
 static char s_modes[UI_MAX_MODES][UI_NAME_LEN], s_channels[UI_MAX_CHANNELS][UI_NAME_LEN];
 static int s_mode_count, s_mode, s_channel_count, s_channel;
 
@@ -101,10 +99,9 @@ static void draw_channels(void) {
 }
 
 static void render(lv_timer_t *timer) {
-    static bool was_on, was_held, pressed_off, in_grace;
-    static uint32_t dropped_at;
+    static pr_screen s_off; /* zero is pr_screen_init's start */
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    bool changed = s_changed, wifi_up = s_wifi_up, closed = s_closed;
+    bool changed = s_changed, wifi_up = s_wifi_up;
     const session_view view = s_view;
     s_changed = false;
     if (changed) {
@@ -114,51 +111,30 @@ static void render(lv_timer_t *timer) {
     xSemaphoreGive(s_lock);
     light(view.held || view.state > PR_READY);
 
-    /* Off the Channel, as on the puck: CONNECTING; NOT CONNECTED only while a press made off the
-     * Channel is held; and a drop from being on keeps the screen for DROP_GRACE_MS first. A closed
-     * Account reads CLOSED in place of CONNECTING, so nobody waits for a connection that won't
-     * come. */
-    bool on = view.state != PR_NO_LINK;
-    if (on) {
-        in_grace = false;
-    } else if (was_on) {
-        in_grace = true;
-        dropped_at = lv_tick_get();
-    }
-    if (on || !view.held) pressed_off = false;
-    else if (!was_held) pressed_off = true;
-    was_on = on;
-    was_held = view.held;
-
+    /* Off the Channel, as core/screen.h has it for every Radio: CONNECTING; NOT CONNECTED only
+     * while a press made off the Channel is held; a drop from being on keeps the screen for a
+     * moment first; and CLOSED while the Account is closed, so nobody waits for a connection
+     * that won't come. */
+    bool on = view.state != PR_NO_LINK, grace_over;
     int screen = (int)view.state;
-    if (!on && !pressed_off) {
-        if (in_grace && lv_tick_elaps(dropped_at) < DROP_GRACE_MS) return;
-        changed = changed || in_grace; /* the grace just ran out: draw CONNECTING now */
-        in_grace = false;
-        screen = closed ? SCREEN_CLOSED : SCREEN_CONNECTING;
+    switch (pr_screen_show(&s_off, view.state, view.held, view.closed, lv_tick_get(), &grace_over)) {
+    case PR_SHOW_KEEP:
+        return;
+    case PR_SHOW_CONNECTING:
+        screen = SCREEN_CONNECTING;
+        break;
+    case PR_SHOW_CLOSED:
+        screen = SCREEN_CLOSED;
+        break;
+    case PR_SHOW_STATE:
+    case PR_SHOW_NOT_CONNECTED:
+        break;
     }
-    if (!changed) return;
+    if (!changed && !grace_over) return;
 
-    char detail[80] = "";
-    switch (SCREENS[screen].detail) {
-    case DETAIL_NONE:
-        break;
-    case DETAIL_LINK:
-        strlcpy(detail, wifi_up ? view.detail : "Wi-Fi...", sizeof detail);
-        break;
-    case DETAIL_PRESS_AGAIN:
-        strlcpy(detail, "Press again once connected", sizeof detail);
-        break;
-    case DETAIL_CLOSED:
-        strlcpy(detail, "This Account isn't open just now. Ask its Owner.", sizeof detail);
-        break;
-    case DETAIL_TALKER:
-        strlcpy(detail, view.talker, sizeof detail);
-        break;
-    case DETAIL_TALKER_IS_TALKING:
-        if (view.talker[0]) snprintf(detail, sizeof detail, "%s is talking", view.talker);
-        break;
-    }
+    char detail[80];
+    const pr_detail_facts facts = {wifi_up, view.detail, view.talker, "", ""};
+    pr_detail_line(SCREENS[screen].detail, &facts, detail, sizeof detail);
 
     bool white_band = SCREENS[screen].white_band;
     lv_obj_set_style_bg_opa(s_band, white_band ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
@@ -188,13 +164,6 @@ void ui_set_wifi(bool up) {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_changed = s_changed || s_wifi_up != up;
     s_wifi_up = up;
-    xSemaphoreGive(s_lock);
-}
-
-void ui_set_closed(bool closed) {
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_changed = s_changed || s_closed != closed;
-    s_closed = closed;
     xSemaphoreGive(s_lock);
 }
 

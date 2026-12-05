@@ -26,6 +26,7 @@ typedef struct {
     pr_state state;
     bool held;
     bool private_on; /* the Channel is Private */
+    bool closed;     /* the Account is closed (docs/client-behaviour.md, "Account closed") */
     char talker[48]; /* the Talker's name while someone else has the Floor, else empty */
     char detail[48]; /* while PR_NO_LINK: why */
 } session_view;

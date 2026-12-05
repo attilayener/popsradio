@@ -4,7 +4,7 @@ The firmware for the puck: a Waveshare ESP32-S3-Touch-AMOLED-1.75C, a round 466 
 
 It speaks [Overline](../docs/protocol.md) through the plain C in [`core/`](../core), the same files any other C build of a Radio would use.
 
-![The puck's screens: CONNECTING, READY, the wait for the Floor, TALKING, LISTENING, WAIT, Private, and NOT CONNECTED](render/puck-screens.png)
+![The puck's screens: CONNECTING, READY, the wait for the Floor, TALKING, LISTENING, WAIT, Private, NOT CONNECTED, and CLOSED](render/puck-screens.png)
 
 *Drawn on a computer by [`render/`](render), from the same code the puck runs. Not a photo.*
 
@@ -13,6 +13,7 @@ It speaks [Overline](../docs/protocol.md) through the plain C in [`core/`](../co
 - **Hold the screen to talk,** anywhere between the two rows of buttons, or hold the BOOT button on the edge. Let go to listen.
 - **The buttons at the top** set the speaker's volume, and the ones at the bottom the microphone's gain. Neither goes low enough to leave the puck silent or deaf. The puck keeps both across restarts. Touching a row never starts a Turn.
 - **The screen** shows one word in one colour, as [client behaviour](../docs/client-behaviour.md) sets out for every Radio. While you talk, a row of bars moves with your voice, so you can see the microphone hears you.
+- **CLOSED, in grey,** means the Account is closed: "This Account isn't open just now. Ask its Owner." The puck checks again every minute, or when you press after a minute has passed, and goes back to its Channel quietly once the Account opens.
 - **The screen sleeps** after 30 seconds with no touch and no Turn. The puck stays on the Channel, and a Turn coming in lights the screen again.
 - **Touching a dark screen only wakes it,** because you can't see what you're pressing. Touch again to talk. BOOT wakes it and talks in one press.
 - **On battery the screen is dimmer** than on USB power.
@@ -76,14 +77,14 @@ The radio's screen is black and white: the word says what the puck's colours say
 ## Checking a change without a puck
 
 ```sh
-make -C core test          # the protocol, turn-taking, playout and sounds
+make -C core test          # the protocol, turn-taking, playout, sounds, what the screen shows off the Channel, and a closed Account
 make -C firmware/render    # writes render/puck-screens.png and render/radio-screens.png, and checks touches and the backlight
 make -C firmware/render live   # the screen in a window to press and play with
 ```
 
 `render/` builds the real `main/board/puck/ui.c` and `main/board/radio/ui.c` against LVGL, so each picture is what the board would draw. It needs `idf.py build` to have run once, to fetch LVGL (or `make LVGL=<a checkout of LVGL 9.6>`). It turns the pictures into PNGs with `sips` on macOS and ImageMagick's `magick` elsewhere. When a change alters a screen, run it and put the new picture in the pull request.
 
-`make live` opens the same `ui.c` in a window, cut to the round glass. It needs SDL2 (`brew install sdl2`). The mouse is the finger, and the window plays the Channel with keys, which it lists when it starts: space is BOOT (hold it), `c` joins or drops the Channel, `t` starts or ends another Member's Turn, `p` is Private, `w` is Wi-Fi, `u` is USB power, and `s` saves the glass to `render/build/live-N.bmp`. `render/build/live "c s"` plays keys a second apart and quits after the last, for a picture without touching anything. The Channel here is a stand-in for `session.c`, enough to reach every screen, and there's no sound.
+`make live` opens the same `ui.c` in a window, cut to the round glass. It needs SDL2 (`brew install sdl2`). The mouse is the finger, and the window plays the Channel with keys, which it lists when it starts: space is BOOT (hold it), `c` joins or drops the Channel, `t` starts or ends another Member's Turn, `p` is Private, `a` closes the Account or opens it again, `w` is Wi-Fi, `u` is USB power, and `s` saves the glass to `render/build/live-N.bmp`. `render/build/live "c s"` plays keys a second apart and quits after the last, for a picture without touching anything. The Channel here is a stand-in for `session.c`, enough to reach every screen, and there's no sound.
 
 ## Not done yet
 
