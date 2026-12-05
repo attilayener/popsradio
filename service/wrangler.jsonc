@@ -73,4 +73,9 @@
   // is an optional secret too (see FIRST_ACCOUNT_OWNERS above). TURNSTILE_SECRET is the
   // beta form's Turnstile secret (#331): `wrangler secret put TURNSTILE_SECRET` once #329
   // has the live widget. Until then the test site key above uses Cloudflare's test secret.
+  //
+  // The Access group's sync (#490, src/access-group.ts) is off until all three of these are
+  // set: the secret CF_ACCESS_API_TOKEN (`wrangler secret put CF_ACCESS_API_TOKEN`), and the
+  // vars CF_ACCOUNT_ID and ACCESS_GROUP_ID, added to "vars" above once #489 has written them
+  // on its issue. Neither id is a secret.
 }
