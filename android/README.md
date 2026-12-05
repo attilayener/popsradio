@@ -144,6 +144,24 @@ adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es service ws://1
 
 Install the phone APK only on a phone: it has the same application id as the R1 app, so on an R1 it would replace it.
 
+### The phone's release APK (#431)
+
+Family install the phone app from [android.html](https://popsradio.chrisbarlow.nz/android.html), which links to the newest GitHub Release tagged `android-phone-v<n>`. To make one, run the **Android phone release** workflow by hand, from `main` (Actions → Android phone release → Run workflow, or `gh workflow run android-phone-release.yml --ref main`). It runs [`ci/phone-release.sh`](ci/phone-release.sh): `assemblePhoneRelease` with the run number as `versionCode`, `apksigner verify`, then a Release with `pops-radio-phone.apk` and its SHA-256.
+
+- **The release key** is four GitHub secrets: `ANDROID_KEYSTORE_B64` (the keystore, base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Gradle reads them from the environment only. Without all four there's no release signing config, and a release build comes out unsigned; debug builds never use it.
+- **Keep the same key for good.** Android installs a new APK over an old one only if the same key signed both, and Play's upload key will be this one too. Chris keeps the keystore and its passwords outside the repo, in `~/.popsradio-keys/`, with a backup.
+- **A release APK carries no test token** (`TEST_TOKEN` is set in debug builds only): it's public, and the phone signs every request with its Radio key. `phone-release.sh` fails if the token from `secrets.properties` is in it.
+- **Over a debug build:** the debug key isn't the release key, so Android refuses to install a release over a debug build (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). Uninstall the debug build first; the phone then needs adding again.
+- **CI checks the same steps** on every pull request, with a throwaway key made on the runner (`ci.yml`, the android job).
+
+To build one here with the real key, without printing it. The brackets are a subshell, so the key leaves your shell with it, and no later `./gradlew` (with its daemon and configuration cache) sees it:
+
+```
+( set -a; . ~/.popsradio-keys/android-release.txt
+  ANDROID_KEYSTORE_B64=$(base64 -w0 ~/.popsradio-keys/android-release.jks)
+  VERSION_CODE=2 OUT=build/release bash android/ci/phone-release.sh )   # from the repo root, with ANDROID_HOME set
+```
+
 ## Install on an R1
 
 ```
