@@ -11,20 +11,30 @@ The decisions behind this shape are on #294: foreground first, structured so App
 
 ## There's no Mac in the usual setup
 
-Chris and Richard work on Linux. **CI is the iOS build**: [`.github/workflows/ios.yml`](../.github/workflows/ios.yml) runs on every pull request that touches `ios/` or the workflow, and on pushes to `main`:
+This project is worked on from Linux. **CI is the iOS build**: [`.github/workflows/ios.yml`](../.github/workflows/ios.yml) runs on every pull request that touches `ios/` or the workflow, and on pushes to `main`:
 
-- **PopsRadioKit on Linux**: `swift test` in the `swift:6.2-noble` container.
+- **PopsRadioKit on Linux**: `swift test` in the `swift:6.4-noble` container.
 - **App on the iOS simulator** (`macos-15`): `swift test` for the package again, then XcodeGen, `xcodebuild test` on an iPhone simulator, and a screenshot of the app. The screenshot and the test log are the run's `ios-simulator` artifact.
 
 So an agent changes `App/` blind and reads the result off CI. Keep logic in PopsRadioKit, where it can be tested locally.
 
 ## PopsRadioKit on Linux
 
-Install Swift 6 from [swift.org](https://www.swift.org/install/linux/) (for example with `swiftly`, or by unpacking the Ubuntu 24.04 tarball and putting its `usr/bin` on `PATH`; that tarball also runs on Arch), then:
+Install Swift 6 from [swift.org](https://www.swift.org/install/linux/) (for example with `swiftly`, or by unpacking the Ubuntu 24.04 tarball and putting its `usr/bin` on `PATH`), then:
 
 ```sh
 cd ios/PopsRadioKit
 swift test
+```
+
+On Arch (Omarchy), the Ubuntu 24.04 tarball looks for `libncurses.so.6` and `libxml2.so.2`, which Arch names differently. Link them into the toolchain's own lib folders and it works (`LD_LIBRARY_PATH` is not enough, because the build drops it):
+
+```sh
+T=/path/to/swift-6.x-RELEASE-ubuntu24.04/usr
+for d in lib lib/swift/linux; do
+  ln -sf /usr/lib/libncursesw.so.6 "$T/$d/libncurses.so.6"
+  ln -sf /usr/lib/libxml2.so.16 "$T/$d/libxml2.so.2"
+done
 ```
 
 Use `swift-crypto` (`import Crypto`) when signing arrives: it is CryptoKit's API on Linux and CryptoKit itself on Apple platforms.
