@@ -14,8 +14,8 @@
      /portal/api/channels, at this origin, behind the same sign-in.
      ?v=: bump when portal.css or the scripts change (GitHub Pages caches 10 min). -->
 <link rel="stylesheet" href="/site.css">
-<link rel="stylesheet" href="/portal/portal.css?v=331-apply">
-<script type="module" src="/portal/page.js?v=331-apply"></script>
+<link rel="stylesheet" href="/portal/portal.css?v=333-invite">
+<script type="module" src="/portal/page.js?v=333-invite"></script>
 </head>
 <body>
 <header class="top">
@@ -37,6 +37,19 @@
       <button id="decline" class="btn" type="button">Not now</button>
     </div>
   </div>
+
+  <!-- An Invite to start a new Account, from the beta (#333): what it is and what comes next.
+       Accepting it, which makes the Account, is #336. -->
+  <section id="new-invite" class="note invited new-invite" hidden aria-labelledby="new-invite-title">
+    <h2 id="new-invite-title"></h2>
+    <p id="new-invite-lead"></p>
+    <h3>What happens next</h3>
+    <ol id="new-invite-steps"></ol>
+    <p id="new-invite-until" class="small muted"></p>
+    <!-- TEMPORARY(#336): until accepting is built. -->
+    <p id="new-invite-not-yet" class="small"></p>
+  </section>
+  <p id="invite-problem" class="status error" role="alert" hidden></p>
 
   <!-- The Account switcher (#337): the Person's Accounts and their role in each. With
        one Account, its name; with several, a choice. -->

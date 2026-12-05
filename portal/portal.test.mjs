@@ -7,7 +7,7 @@ import { portalApi, nameProblem, asName, talkLink, inOrder, moved, deleteWarning
 import { changeText, changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js";
 import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js";
 import { chooseAccount, switcherOptions, roleText, canManage, noRoleNote } from "./portal.js";
-import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning, inviteFromUrl, withoutInvite, acceptedText, roleSetText } from "./portal.js";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning, inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js";
 import { asCode, codeProblem, radioNameProblem, agoText, foundText, tickedInOrder, radioChannelsText, removeWarning, CODE_ALPHABET } from "./portal.js";
 import { hasChannel, notMembers, membersText, channelsEditorNote } from "./portal.js";
 import { mayRemove, removePersonWarning, signOutWarning, myAccounts, myChannelsNote, myRadiosNote } from "./portal.js";
@@ -377,6 +377,28 @@ test("an Invite's link: the token comes from the address, and comes off it once 
   assert.equal(acceptedText("Account 2", "owner"), "You're in Account 2 now, as an Owner.");
   assert.equal(roleSetText("pat@x.nz", "admin"), "pat@x.nz is now an Admin.");
   assert.equal(roleSetText("pat@x.nz", "none"), "pat@x.nz has no role now: just their Channels.");
+});
+
+// Opening an Invite's link (#333): what it is, and for one to start a new Account, what's next.
+
+test("opening an Invite's link asks the service what it is, naming no Account", async () => {
+  const f = fakeFetch({ body: { newAccount: true, email: "pat@x.nz", role: "owner", expires: "2026-12-12T01:00:00.000Z" } });
+  const api = portalApi(f, () => "acct-1");
+  assert.equal((await api.openInvite("the-token")).newAccount, true);
+  assert.deepEqual(f.calls, [{ url: "/portal/api/invites/open", method: "POST", body: { token: "the-token" } }]);
+});
+
+test("an Invite to start a new Account says it's for them, until when, what comes next, and that accepting isn't ready yet", () => {
+  const v = newAccountInvite({ newAccount: true, email: "pat@x.nz", role: "owner", expires: "2026-12-12T01:00:00.000Z" }, "en-NZ", "UTC");
+  assert.equal(v.title, "You're invited to the Pop's Radio beta");
+  assert.equal(v.lead, "This Invite is for pat@x.nz: to start your own Account on Pop's Radio, as its Owner.");
+  assert.deepEqual(v.steps, [
+    "Accept the Invite here, signed in as pat@x.nz. That makes your Account.",
+    "Add a Channel or two: one for each group who talk together.",
+    "Add your Radios, and invite your people.",
+  ]);
+  assert.equal(v.until, "The link works once, until 12 December.");
+  assert.equal(v.notYet, "Accepting isn't ready yet: we're finishing it now. Keep the link and open it again soon. If it runs out first, we'll send you a new one.");
 });
 
 test("bringing people in is worded in Recent changes, with the Person marked out", () => {
