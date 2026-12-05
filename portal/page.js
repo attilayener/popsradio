@@ -1,19 +1,20 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=415-move";
-import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=415-move";
-import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js?v=415-move";
-import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=415-move";
-import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=415-move";
-import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=415-move";
-import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=415-move";
-import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=415-move";
-import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=415-move";
-import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=415-move";
-import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=415-move";
-import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=415-move";
-import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=415-move";
-import { regionText, channelRegionLine, newChannelChoices, newChannelRegionNote, moveChoices, moveWarning } from "./region.js?v=415-move";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=491-sign-in";
+import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=491-sign-in";
+import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js?v=491-sign-in";
+import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=491-sign-in";
+import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=491-sign-in";
+import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=491-sign-in";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=491-sign-in";
+import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=491-sign-in";
+import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=491-sign-in";
+import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=491-sign-in";
+import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=491-sign-in";
+import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js?v=491-sign-in";
+import { defaultRegion, accountNameProblem, startedText } from "./start.js?v=491-sign-in";
+import { regionChoices, regionNote, regionLine, regionChangeNote, regionChangedText } from "./region.js?v=491-sign-in";
+import { regionText, channelRegionLine, newChannelChoices, newChannelRegionNote, moveChoices, moveWarning } from "./region.js?v=491-sign-in";
 
 let accounts = []; // the Person's Accounts, with their role in each (#337)
 let current = null; // the chosen Account's id, which every call names
@@ -34,6 +35,8 @@ let changesGot = 0;
 let people = []; // the Account's Persons (#338)
 let invitedToStart = false; // the page was opened by an Invite to start a new Account (#333)
 let invites = []; // its pending Invites
+let signIn = null; // whether they can sign in yet (#491): {on, failed, waiting}, or null while not known
+let signInLater = null; // the timer that looks again while someone waits (#491)
 let who = ""; // the signed-in Person's email
 let accountRegion = null; // the open Account's region (#344): new Channels' default (#414)
 
@@ -265,15 +268,55 @@ const myRole = () => accounts.find((a) => a.account === current)?.role ?? "none"
 async function loadPeople() {
   const asked = current;
   try {
-    const [p, i] = await Promise.all([api.people(), api.invites()]);
+    // The sign-in status (#491) is a nicety: without it, the list just doesn't say.
+    const [p, i, s] = await Promise.all([api.people(), api.invites(), api.signIn().catch(() => null)]);
     if (asked !== current) return;
-    [people, invites] = [p, i];
+    [people, invites, signIn] = [p, i, s];
   } catch (e) {
     if (asked !== current) return;
     say(`Couldn't load the Account's people. ${e.message}`, true);
   }
   draw(); // the People tab, and the Persons a Radio can be linked to (#340)
+  watchSignIn();
 }
+
+/** While someone's sign-in is being set up (#491), looks again every 10 s, and redraws the People tab. */
+function watchSignIn() {
+  clearTimeout(signInLater);
+  signInLater = null;
+  if (!stillSettingUp(signIn)) return;
+  const asked = current;
+  signInLater = setTimeout(async () => {
+    const s = await api.signIn().catch(() => null);
+    if (asked !== current) return;
+    signIn = s;
+    if (!busy) drawPeople();
+    watchSignIn();
+  }, 10_000);
+}
+
+/** A Person's or an Invite's sign-in, as a line (#491), or nothing while it isn't known. */
+function signInLine(email) {
+  const state = signInState(email, signIn);
+  if (!state) return [];
+  const line = el("div", { className: "sign-in small", textContent: state.text });
+  line.dataset.state = state.key;
+  return [line];
+}
+
+/** After a failed sync that someone here waits on (#491): says so, with an Owner's "Try again". */
+function drawSignInTrouble() {
+  const trouble = signInTrouble(signIn, myRole());
+  $("sign-in-trouble").hidden = !trouble;
+  if (!trouble) return;
+  $("sign-in-trouble-text").textContent = trouble.text;
+  $("sign-in-retry").hidden = !trouble.retry;
+  $("sign-in-retry").disabled = busy;
+}
+
+$("sign-in-retry").onclick = () => actPeople(async () => {
+  signIn = await api.retrySignIn();
+}, "Trying again now. It can take a minute.");
 
 /** Runs one change to the Account's people, then draws what the service now says. */
 async function actPeople(change, done) {
@@ -336,7 +379,7 @@ function personItem(p) {
   } else {
     head.append(roleBadge(p.role));
   }
-  const li = el("li", {}, head, el("div", { className: "small muted", textContent: channelsText(p.role, p.channels ?? [], channels) }));
+  const li = el("li", {}, head, ...signInLine(p.who), el("div", { className: "small muted", textContent: channelsText(p.role, p.channels ?? [], channels) }));
   if (editingPerson?.who === p.who) {
     li.append(personChannelsEditor(p));
     return li;
@@ -383,13 +426,14 @@ function inviteItem(i) {
   const mayRevoke = rolesToGive(myRole()).includes(i.role);
   const revoke = button("Revoke…", () => confirm(revokeWarning(i.email), "Revoke", () => actPeople(() => api.revoke(i.id), `Revoked the Invite for ${i.email}.`)), "btn small danger");
   revoke.disabled = busy || !mayRevoke;
-  return el("li", {}, head,
+  return el("li", {}, head, ...signInLine(i.email),
     el("div", { className: "small muted", textContent: `${channelsText(i.role, i.channels, channels)}. ${expiresText(i.expires)}. From ${adminText(i.by)}.` }),
     el("div", { className: "actions" }, revoke));
 }
 
 function drawPeople() {
   drawBring();
+  drawSignInTrouble();
   $("people-list").replaceChildren(...peopleInOrder(people).map(personItem));
   $("invite-list").replaceChildren(...invites.map(inviteItem));
   $("no-invites").hidden = invites.length > 0;
@@ -418,10 +462,11 @@ $("bring").onsubmit = (e) => {
       clear();
     }, "");
   } else {
+    let added = null;
     actPeople(async () => {
-      await api.addPerson(email, role, refs);
+      added = await api.addPerson(email, role, refs);
       clear();
-    }, `Added ${email}. The Account is there next time they sign in with that email.`);
+    }).then(() => added && say(addedText(email, `${location.origin}/portal/`, added.emailed)));
   }
 };
 
@@ -810,6 +855,8 @@ function openAccount() {
   channels = [];
   people = [];
   invites = [];
+  signIn = null;
+  clearTimeout(signInLater);
   $("invite-made").hidden = true;
   loaded = false;
   radios = [];

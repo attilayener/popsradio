@@ -14,8 +14,8 @@
      /portal/api/channels, at this origin, behind the same sign-in.
      ?v=: bump when portal.css or the scripts change (GitHub Pages caches 10 min). -->
 <link rel="stylesheet" href="/site.css">
-<link rel="stylesheet" href="/portal/portal.css?v=415-move">
-<script type="module" src="/portal/page.js?v=415-move"></script>
+<link rel="stylesheet" href="/portal/portal.css?v=491-sign-in">
+<script type="module" src="/portal/page.js?v=491-sign-in"></script>
 </head>
 <body>
 <header class="top">
@@ -214,7 +214,7 @@
         <button class="btn primary" type="submit" value="add">Add them</button>
         <button class="btn" type="submit" value="invite">Send an Invite</button>
       </div>
-      <p class="small muted">Add them, and the Account is there next time they sign in with that email. Or send an Invite: a link that works once, within 7 days.</p>
+      <p class="small muted">Add them, and they sign in here with that email and a one-time PIN, as soon as the list says they can. Or send an Invite: a link that works once, within 7 days.</p>
     </form>
 
     <div id="invite-made" class="note" hidden>
@@ -223,6 +223,12 @@
         <input id="invite-link" readonly aria-label="The Invite's link">
         <button id="copy-link" class="btn small" type="button">Copy link</button>
       </div>
+    </div>
+
+    <!-- Whether each person can sign in yet (#491): after a failed sync, an Owner can try again. -->
+    <div id="sign-in-trouble" class="note" role="status" hidden>
+      <p id="sign-in-trouble-text"></p>
+      <button id="sign-in-retry" class="btn small" type="button">Try again</button>
     </div>
 
     <h2>People</h2>

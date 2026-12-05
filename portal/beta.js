@@ -4,7 +4,7 @@
 // this origin, behind the same Access sign-in as the rest of the Portal. Anyone but a
 // Steward gets 404 there, as if it weren't.
 import { countryName, RADIOS, WIFI } from "../beta/form.js?v=332-review";
-import { expiresText, inviteMadeText } from "./portal.js?v=415-move";
+import { expiresText, inviteMadeText } from "./portal.js?v=491-sign-in";
 
 const API = "/portal/api/beta";
 
