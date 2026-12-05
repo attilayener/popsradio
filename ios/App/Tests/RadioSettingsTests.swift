@@ -1,4 +1,5 @@
 import XCTest
+import PopsRadioKit
 @testable import PopsRadio
 
 /// Runs inside the app on the simulator: the token's Keychain item, and the settings rules (#299).
@@ -29,6 +30,13 @@ final class RadioSettingsTests: XCTestCase {
         s.channel = "kitchen"
         s.token = ""
         XCTAssertFalse(s.isComplete)
+    }
+
+    func testTurnsGoAsOpusUnlessSwitchedToCodec0() {
+        XCTAssertEqual(RadioSettings().sendCodec, .opus, "codec 1 by default (#303)")
+        var s = RadioSettings(name: "Pop", channel: "kitchen", token: "t", service: "")
+        s.sendCodec = .pcm16
+        XCTAssertTrue(s.isComplete)
     }
 
     func testALocalServiceCanBeChosen() {

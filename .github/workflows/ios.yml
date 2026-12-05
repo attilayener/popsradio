@@ -14,6 +14,10 @@ on:
       - "docs/protocol.md"
       - "core/test_core.c"
       - "service/src/**"
+      - "service/test/radio.mjs"
+      - "service/test/tone-talker.mjs"
+      - "service/test/opus-talker.mjs"
+      - "service/test/recorder.mjs"
   push:
     branches: [main]
     paths:
@@ -22,6 +26,10 @@ on:
       - "docs/protocol.md"
       - "core/test_core.c"
       - "service/src/**"
+      - "service/test/radio.mjs"
+      - "service/test/tone-talker.mjs"
+      - "service/test/opus-talker.mjs"
+      - "service/test/recorder.mjs"
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -119,6 +127,12 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      # The Opus talker encodes, and the recorder decodes, codec 1 through ffmpeg's libopus (#303).
+      - name: Install ffmpeg
+        run: |
+          brew install ffmpeg
+          ffmpeg -hide_banner -encoders | grep libopus
+
       - name: Generate the project
         run: xcodegen generate
 
@@ -205,16 +219,38 @@ jobs:
           xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-listening.png
           wait $talker || true
 
+      # A heard codec 1 Turn (#303): the Opus talker sends 3 s of 440 Hz as Opus packets,
+      # leaving out seq 10 and 11, and the app decodes the rest and conceals those two.
+      - name: Play a codec 1 Turn from the Opus talker
+        run: |
+          sleep 2
+          status=0
+          BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN \
+            node ../service/test/opus-talker.mjs --channel "$POPSRADIO_LIVE_CHANNEL" --name Opus --seconds 3 --drop 10,11 \
+            > build/opus-talker.log 2>&1 || status=$?
+          sleep 2
+          cat build/opus-talker.log
+          grep "PopsRadio: Turn play" build/app.log
+          if [ "$status" != 0 ]; then echo "The Opus talker's Turn failed ($status)"; exit 1; fi
+          line=$(grep '^PopsRadio: Turn played: .*, codec 1, ' build/app.log | tail -1)
+          echo "$line" | grep -E '^PopsRadio: Turn played: [0-9]+ Frames, 0 gaps, [0-9]+ stalls, [0-9]+ skipped, 0 underruns, codec 1, 2 concealed$'
+          played=$(echo "$line" | sed -E 's/.*played: ([0-9]+) Frames.*/\1/')
+          skipped=$(echo "$line" | sed -E 's/.* ([0-9]+) skipped.*/\1/')
+          # ffmpeg's encoder may give a packet more than 150 at the end; each one is a seq.
+          packets=$(sed -n 's/^Encoded \([0-9]*\) Opus packets.*/\1/p' build/opus-talker.log)
+          if [ $((played + skipped)) != "$packets" ]; then echo "$played played + $skipped skipped isn't the $packets seqs"; exit 1; fi
+
       # A Turn from the app (#300). The simulator has no microphone in CI, so the debug build's
       # POPSRADIO_TEST_TURN holds the talk button for 3 s with a 440 Hz tone in place of it
       # (ToneCapture), through the same TalkController, Pre-roll and Frames as the microphone.
-      # service/test/recorder.mjs saves the Turn as a WAV; Nana (second-member.mjs) counts its Frames.
+      # It goes as codec 1, the default (#303): service/test/recorder.mjs decodes it with
+      # ffmpeg's libopus and saves it as a WAV; Nana (second-member.mjs) counts its Frames.
       - name: A Turn from the app reaches the other Members
         shell: bash
         run: |
           xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
           (cd ../service && BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN \
-            node test/recorder.mjs --channel "$POPSRADIO_LIVE_CHANNEL" --name Recorder --out ../ios/build/recordings --turns 1) \
+            node test/recorder.mjs --channel "$POPSRADIO_LIVE_CHANNEL" --name Recorder --out ../ios/build/recordings --turns 1 --opus decode) \
             > build/recorder.log 2>&1 &
           rec=$!
           sleep 3
@@ -243,7 +279,12 @@ jobs:
           seconds=$(echo "$line" | sed -E 's/.*no gaps, ([0-9.]+) s,.*/\1/')
           echo "Pop's Turn: $seconds s"
           awk -v s="$seconds" 'BEGIN { exit !(s >= 2.6 && s <= 3.1) }' || { echo "Expected 2.6 to 3.1 s"; exit 1; }
-          grep -q "Nana heard a Turn from id [0-9]*, spurt 0: [0-9]* Frames, seq 0 to [0-9]*, codec 0" build/second-member.log
+          # Every Frame was codec 1, and decodes to the tone's level, not silence or noise.
+          frames=$(echo "$line" | sed -E 's/^Pop, spurt 0: ([0-9]+) Frames.*/\1/')
+          echo "$line" | grep -q ", $frames codec 1 decoded" || { echo "Not all $frames Frames were codec 1"; exit 1; }
+          rms=$(echo "$line" | sed -E 's/.*RMS (-?[0-9.]+) dBFS.*/\1/')
+          awk -v r="$rms" 'BEGIN { exit !(r >= -15 && r <= -6) }' || { echo "Decoded RMS $rms dBFS, expected -15 to -6"; exit 1; }
+          grep -q "Nana heard a Turn from id [0-9]*, spurt 0: [0-9]* Frames, seq 0 to [0-9]*, codec 1" build/second-member.log
 
       # Transcripts (#304): the app's Turn above comes back from the service as a `transcript` with
       # FAKE_TRANSCRIPT's words, and shows on screen. Nana sends two Turns' words too, as her Radio
@@ -392,6 +433,7 @@ jobs:
             ios/build/app.log
             ios/build/tone-talker.log
             ios/build/tone-talker-2.log
+            ios/build/opus-talker.log
             ios/build/pops-radio-pairing.png
             ios/build/pops-radio-paired.png
             ios/build/app-pairing.log

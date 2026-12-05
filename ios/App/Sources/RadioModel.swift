@@ -175,7 +175,7 @@ final class RadioModel: ObservableObject {
         let capture: AudioCapture = testTurn == nil
             ? MicrophoneCapture()
             : ToneCapture(clock: DispatchSessionClock(), now: now) // the simulator has no microphone
-        let t = TalkController(capture: capture, sink: s, now: now)
+        let t = TalkController(capture: capture, sink: s, now: now, sendCodec: settings.sendCodec)
         t.onLog = { NSLog("PopsRadio: %@", $0) }
         // Transcripts for this Channel (#304): by reference, signed, on a paired iPhone;
         // TEMPORARY(hack day): by Channel name with the shared test token otherwise.
