@@ -19,8 +19,12 @@ extern const char BOARD_NAME[];
  * on whichever task sees one change. main.c combines them. */
 typedef void (*board_talk_cb)(int input, bool down);
 
-/* Brings up the screen, its touch and the buttons, and shows CONNECTING. Call once, first. */
+/* Brings up the screen and its touch, and shows CONNECTING. Call once, first. */
 void board_start(board_talk_cb on_talk);
+
+/* Starts the buttons. Call once, after session_start. The puck has always set up BOOT's pin last,
+ * after the audio codec's: another firmware for its board found GPIO 0 taken over by other parts. */
+void board_buttons_start(void);
 
 /* The screen. A session_view_cb, and whether Wi-Fi is up. Both are safe from any task and never
  * wait on the display. */
@@ -28,7 +32,7 @@ void board_show(const session_view *view);
 void board_set_wifi(bool up);
 
 /* The audio parts, at 16 kHz, mono, 16 bits. Each open gives false when the board has no such
- * part or it didn't start, and audio.c leaves that half out. Open the speaker first. */
+ * part or it didn't start, and audio.c leaves that half out. */
 bool board_speaker_open(int volume);
 bool board_mic_open(int gain_db);
 
@@ -37,7 +41,7 @@ bool board_speaker_write(const int16_t *pcm, size_t bytes);
 bool board_mic_read(int16_t *pcm, size_t bytes);
 
 /* The speaker's volume, 0 to 100, and the microphone's gain in dB. Only after its open. */
-void board_speaker_volume(int volume);
-void board_mic_gain(int db);
+void board_speaker_set_volume(int volume);
+void board_mic_set_gain(int db);
 
 #endif

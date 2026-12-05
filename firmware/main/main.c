@@ -33,7 +33,8 @@ static void talk_button(int input, bool down) {
     xSemaphoreTake(s_talk_lock, portMAX_DELAY);
     bool was_down = down_inputs != 0;
     down_inputs = down ? down_inputs | 1u << input : down_inputs & ~(1u << input);
-    if (was_down != (down_inputs != 0) && atomic_load(&s_session_up)) session_button(down_inputs != 0);
+    bool now_down = down_inputs != 0;
+    if (was_down != now_down && atomic_load(&s_session_up)) session_button(now_down);
     xSemaphoreGive(s_talk_lock);
 }
 
@@ -96,6 +97,7 @@ void app_main(void) {
     session_set_view_cb(board_show);
     session_start();
     atomic_store(&s_session_up, true);
+    board_buttons_start();
 
     /* An idle Radio logs nothing else, so this is how a serial port opened at any time learns which
      * build is running. */

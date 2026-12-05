@@ -1,6 +1,6 @@
-/* Two tasks, both paced by the board's audio clock: capture blocks on the microphone for 20 ms at a
- * time, and the player blocks on the speaker (board.h). One lock covers the playout buffer and the sound
- * being played, which the session task writes and the player reads. */
+/* Two tasks, both paced by the board's audio clock (board.h): capture blocks on the microphone
+ * for 20 ms at a time, and the player blocks on the speaker. One lock covers the playout buffer and
+ * the sound being played, which the session task writes and the player reads. */
 #include "audio.h"
 
 #include <math.h>
@@ -76,7 +76,7 @@ int audio_mic_gain(void) {
 void audio_set_volume(int volume) {
     volume = clamp(volume, VOLUME_MIN, 100);
     atomic_store(&s_volume, volume);
-    if (s_speaker) board_speaker_volume(volume);
+    if (s_speaker) board_speaker_set_volume(volume);
     level_keep("volume", volume);
     ESP_LOGI(TAG, "speaker volume %d", volume);
 }
@@ -84,7 +84,7 @@ void audio_set_volume(int volume) {
 void audio_set_mic_gain(int db) {
     db = clamp(db, MIC_GAIN_MIN, 37);
     atomic_store(&s_mic_gain, db);
-    if (s_mic) board_mic_gain(db);
+    if (s_mic) board_mic_set_gain(db);
     level_keep("mic_gain", db);
     ESP_LOGI(TAG, "microphone gain %d dB", db);
 }

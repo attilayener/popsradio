@@ -8,13 +8,16 @@
 
 const char BOARD_NAME[] = "radio";
 
-static const char *TAG = "radio board";
+static const char *TAG = "board";
 
 void board_start(board_talk_cb on_talk) {
     ESP_LOGI(TAG, "radio board: no screen, audio or inputs yet");
 }
 
 void board_show(const session_view *view) {
+}
+
+void board_buttons_start(void) {
 }
 
 void board_set_wifi(bool up) {
@@ -36,8 +39,8 @@ bool board_mic_read(int16_t *pcm, size_t bytes) {
     return false;
 }
 
-void board_speaker_volume(int volume) {
+void board_speaker_set_volume(int volume) {
 }
 
-void board_mic_gain(int db) {
+void board_mic_set_gain(int db) {
 }

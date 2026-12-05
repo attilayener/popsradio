@@ -55,6 +55,9 @@ static void button_task(void *arg) {
 void board_start(board_talk_cb on_talk) {
     s_on_talk = on_talk;
     ui_start(on_touch);
+}
+
+void board_buttons_start(void) {
     xTaskCreate(button_task, "button", 3072, NULL, 5, NULL);
 }
 
@@ -71,7 +74,8 @@ void board_set_wifi(bool up) {
  * I2S frame: the codec layer picks channel 0 on its own. */
 
 static esp_codec_dev_handle_t s_speaker, s_mic;
-static esp_codec_dev_sample_info_t s_format = {.sample_rate = PR_SOUND_RATE, .channel = 1, .bits_per_sample = 16};
+static esp_codec_dev_sample_info_t s_format = {
+    .sample_rate = PR_SOUND_RATE, .channel = 1, .bits_per_sample = 16};
 
 bool board_speaker_open(int volume) {
     s_speaker = bsp_audio_codec_speaker_init();
@@ -95,10 +99,10 @@ bool board_mic_read(int16_t *pcm, size_t bytes) {
     return esp_codec_dev_read(s_mic, pcm, (int)bytes) == ESP_CODEC_DEV_OK;
 }
 
-void board_speaker_volume(int volume) {
-    if (s_speaker) esp_codec_dev_set_out_vol(s_speaker, volume);
+void board_speaker_set_volume(int volume) {
+    esp_codec_dev_set_out_vol(s_speaker, volume);
 }
 
-void board_mic_gain(int db) {
-    if (s_mic) esp_codec_dev_set_in_gain(s_mic, db);
+void board_mic_set_gain(int db) {
+    esp_codec_dev_set_in_gain(s_mic, db);
 }
