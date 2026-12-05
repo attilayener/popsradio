@@ -267,6 +267,13 @@ test("the Portal fits a phone's screen: nothing scrolls sideways", { skip: !chro
       await fits(tab.replace(/^tab-/, ""));
     }
 
+    // The Channels tab's Archived Channels section (#417), open, from an old #archived link.
+    await browser.open("about:blank"); // from /portal/ itself, a new hash would load nothing
+    await browser.open(`${base}/portal/#archived`);
+    await browser.eval(until(`document.querySelector("#archived li") && !document.getElementById("archived-section").hidden`));
+    assert.equal(await browser.eval(`!document.getElementById("panel-channels").hidden && document.getElementById("archived-section").open`), true, "#archived opens Channels with the section open");
+    await fits("channels archived open");
+
     // A Radio's Channels editor, open.
     await browser.eval(`document.getElementById("tab-radios").click()`);
     await browser.eval(`[...document.querySelectorAll("#radios button")].find((b) => b.textContent === "Channels…").click()`);

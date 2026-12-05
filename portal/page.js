@@ -2,7 +2,7 @@
 // the admin API. The logic is in portal.js, where the tests can reach it.
 import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=415-move";
 import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=415-move";
-import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=415-move";
+import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js?v=415-move";
 import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=415-move";
 import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=415-move";
 import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=415-move";
@@ -441,8 +441,9 @@ function draw() {
   $("live").replaceChildren(...live.map((c, i) => liveItem(c, i, live.length)));
   $("archived").replaceChildren(...archived.map(archivedItem));
   $("none").hidden = !loaded || live.length > 0;
-  $("none-archived").hidden = !loaded || archived.length > 0;
-  $("tab-archived").textContent = archivedLabel(archived.length);
+  const title = archivedTitle(archived.length); // the Archived Channels section (#417): left out with none
+  $("archived-section").hidden = !title;
+  $("archived-title").textContent = title ?? "";
   for (const b of $("add").querySelectorAll("button")) b.disabled = busy;
   drawPeople();
   $("account").disabled = busy; // one Account's change finishes before another is chosen
@@ -711,8 +712,13 @@ for (const t of TABS) {
     showTab(next, true);
   };
 }
-addEventListener("hashchange", () => showTab(tabFromHash(location.hash)));
-showTab(tabFromHash(location.hash));
+/** Shows the tab a hash names; an old #archived link (#417) opens Channels with its Archived section open. */
+function showHash(hash) {
+  if (opensArchived(hash)) $("archived-section").open = true;
+  showTab(tabFromHash(hash));
+}
+addEventListener("hashchange", () => showHash(location.hash));
+showHash(location.hash);
 
 nameField($("new-name"), $("new-name-problem"));
 
