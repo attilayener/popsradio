@@ -14,7 +14,6 @@ public enum AccountClosed {
 
     /// How long a 423 says to wait: its `Retry-After`, or `wait` if it has none.
     public static func wait(_ answer: HTTPAnswer) -> Double {
-        Double(answer.headers["retry-after"]?.trimmingCharacters(in: .whitespaces) ?? "")
-            .flatMap { $0 >= 0 ? $0 : nil } ?? wait
+        answer.retryAfter ?? wait
     }
 }

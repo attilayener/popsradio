@@ -75,7 +75,8 @@ struct RadioView: View {
                     ChannelDots(channels: radio.channels, current: radio.current)
                 }
                 stateArea
-                if canTalk && (!radio.transcripts.isEmpty || radio.pausedLine != nil || radio.closedLine != nil) {
+                // The closed Account's line shows even before any Channel was joined (#450).
+                if radio.closedLine != nil || canTalk && (!radio.transcripts.isEmpty || radio.pausedLine != nil) {
                     TranscriptsView(radio: radio)
                         .frame(maxHeight: 260)
                 }

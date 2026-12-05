@@ -130,7 +130,11 @@ final class RadioModel: ObservableObject {
         if testTurn == nil { MicrophoneCapture.askForPermission() }
         // While the Account is closed, a press buzzes (no connection) and checks again, at most once a minute.
         if route == .channels { channelsController?.pressed() }
-        talkController?.press()
+        if let talkController {
+            talkController.press()
+        } else if state == .closed {
+            playback.play(.noLink) // closed before any Channel was joined: the same buzz, no connection
+        }
     }
 
     /// The talk button came up.
@@ -256,6 +260,7 @@ final class RadioModel: ObservableObject {
 
     /// The list has been scrolled to its end: fetch the Transcripts before the oldest.
     func loadOlderTranscripts() {
+        guard state != .closed else { return } // no request sooner than the closed Account's wait
         transcriptsController.loadOlder()
     }
 

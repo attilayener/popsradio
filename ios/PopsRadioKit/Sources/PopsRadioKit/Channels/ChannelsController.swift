@@ -80,6 +80,8 @@ public final class ChannelsController {
     private var refusals = 0
     /// While the Account is closed: when a press last checked, by our clock.
     private var pressChecked: Date?
+    /// A fetch is out: a press doesn't send another beside it.
+    private var fetching = false
 
     /// - Parameters:
     ///   - service: the Channel service, as `ChannelAddress.service(override:)` gives it.
@@ -145,7 +147,7 @@ public final class ChannelsController {
     /// The talk button went down. While the Account is closed, it checks again, at most once a
     /// minute and never sooner than `Retry-After`.
     public func pressed() {
-        guard state == .closed else { return }
+        guard state == .closed, !fetching else { return }
         let now = now()
         if let notBefore, now < notBefore { return }
         if let pressChecked, now.timeIntervalSince(pressChecked) < AccountClosed.pressEvery { return }
@@ -155,7 +157,8 @@ public final class ChannelsController {
 
     /// Another request got 423 `Account closed` (`/transcribe`, `/transcripts`): as from the list.
     public func accountClosed(wait: Double) {
-        guard state != .pairing else { return }
+        // Already closed, the check that is waiting stands: another 423 doesn't put it off.
+        guard state != .pairing, state != .closed else { return }
         closeAccount(wait: wait)
         fetchSoon()
     }
@@ -165,10 +168,14 @@ public final class ChannelsController {
     @discardableResult
     public func fetch() async -> Double? {
         let answer: HTTPAnswer
+        fetching = true
+        defer { fetching = false }
         do {
             answer = try await signer.send(method: "GET", url: listURL, headers: etag.map { ["If-None-Match": $0] } ?? [:])
         } catch {
             if Task.isCancelled { return nil }
+            // Closed, no answer is no news: still CLOSED, no reason shown, and the next check a minute on.
+            if state == .closed { return AccountClosed.wait }
             return trouble("Can't reach the Channel service")
         }
         // Stopped, or a newer fetch was asked for, while this one was out: that one counts.
@@ -191,8 +198,7 @@ public final class ChannelsController {
             toPairing()
             return nil
         case 429:
-            let wait = Double(answer.headers["retry-after"]?.trimmingCharacters(in: .whitespaces) ?? "")
-                .flatMap { $0 >= 0 ? $0 : nil } ?? 1
+            let wait = answer.retryAfter ?? 1
             notBefore = now().addingTimeInterval(wait)
             return wait
         case 423:

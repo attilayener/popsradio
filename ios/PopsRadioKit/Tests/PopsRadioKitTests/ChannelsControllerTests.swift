@@ -439,6 +439,27 @@ final class ChannelsControllerTests: XCTestCase {
         await settle("checked at once") { http.sent.count == 3 && c.state == .channels }
     }
 
+    func testAnother423WhileClosedDoesNotPutTheCheckOff() async {
+        let (c, http) = await onKitchen(then: closed("60"))
+        sleep.wake()
+        await settle("closed") { c.state == .closed && self.sleep.requests.count == 2 && self.sleep.sleepers == 1 }
+        c.accountClosed(wait: 120) // say, scrolling back through the Transcripts got a 423
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(sleep.requests.count, 2, "the check already waiting stands")
+        XCTAssertEqual(http.sent.count, 2)
+    }
+
+    func testNoAnswerWhileClosedStaysClosedAndWaitsAMinuteNotFiveSeconds() async {
+        let (c, _) = await onKitchen(then: closed("60"), nil)
+        sleep.wake()
+        await settle("closed") { c.state == .closed && self.sleep.requests.count == 2 && self.sleep.sleepers == 1 }
+        sleep.wake()
+        await settle("no answer") { self.sleep.requests.count == 3 && self.sleep.sleepers == 1 }
+        XCTAssertEqual(sleep.requests.last, 60)
+        XCTAssertEqual(c.state, .closed)
+        XCTAssertNil(c.problem, "no reason shown")
+    }
+
     func testAPressChecksAtMostOnceAMinuteAndNeverSoonerThanRetryAfter() async {
         let (c, http) = await onKitchen(then: closed("60"), closed("60"), listed([kitchen, family]))
         sleep.wake()
