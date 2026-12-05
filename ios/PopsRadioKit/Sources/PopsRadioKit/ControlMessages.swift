@@ -68,6 +68,27 @@ public struct Transcript: Hashable, Sendable, Codable {
     }
 }
 
+/// `replay`: how many kept Frames of the Channel's last Turn follow straight after it, sent only
+/// to a Radio that joined with `replay=1` (docs/protocol.md, "Hearing a Turn from Its Start").
+public struct Replay: Hashable, Sendable {
+    /// How many kept Frames follow. 0 when no Turn is kept, and then nothing else is sent.
+    public var frames: Int
+    /// The Talker's sender id and name, and the Turn's `spurt`, when a Turn is kept.
+    public var who: UInt16?
+    public var name: String?
+    public var spurt: UInt16?
+    /// The `end` reason of a Turn that has already ended, or nil for one in progress.
+    public var ended: EndReason?
+
+    public init(frames: Int, who: UInt16? = nil, name: String? = nil, spurt: UInt16? = nil, ended: EndReason? = nil) {
+        self.frames = frames
+        self.who = who
+        self.name = name
+        self.spurt = spurt
+        self.ended = ended
+    }
+}
+
 /// Why a Turn ended (docs/protocol.md, "Turn-Taking"). A reason this Radio doesn't know
 /// still ends the Turn.
 public enum EndReason: Hashable, Sendable {
@@ -130,6 +151,8 @@ public enum ServiceMessage: Hashable, Sendable {
     case channels
     /// The Account's Transcripts are paused until `resumes` (ms since 1970), or have resumed early (nil).
     case paused(resumes: Int64?)
+    /// The kept Turn's Frames follow, after a join with `replay=1`.
+    case replay(Replay)
     case pong
     /// Not a message this Radio acts on.
     case ignored(Ignored)
@@ -163,6 +186,7 @@ public enum ServiceMessage: Hashable, Sendable {
         case .privateMode: return "private"
         case .channels: return "channels"
         case .paused: return "paused"
+        case .replay: return "replay"
         case .pong: return "pong"
         case .ignored: return nil
         }
@@ -216,7 +240,8 @@ private struct TypeOnly: Decodable {
 }
 
 private enum Key: String, CodingKey {
-    case t, v, you, members, talking, `private`, id, name, present, who, reason, spurt, text, at, list, on, resumes
+    case t, v, you, members, talking, `private`, id, name, present, who, reason, spurt, text, at, list, on, resumes,
+         frames, ended
 }
 
 /// One array entry, or nil if it isn't a `T`: so one bad entry doesn't lose the rest.
@@ -262,6 +287,14 @@ extension ServiceMessage: Codable {
         case "paused":
             let on = try c.decode(Bool.self, forKey: .on)
             self = .paused(resumes: on ? try c.decode(Int64.self, forKey: .resumes) : nil)
+        case "replay":
+            // Only `frames` is needed: it says how many kept Frames to expect.
+            self = .replay(Replay(
+                frames: try c.decode(Int.self, forKey: .frames),
+                who: try? who(),
+                name: try? c.decode(String.self, forKey: .name),
+                spurt: try? c.decode(UInt16.self, forKey: .spurt),
+                ended: (try? c.decode(String.self, forKey: .ended)).map(EndReason.init(rawValue:))))
         case "pong":
             self = .pong
         default:
@@ -301,6 +334,12 @@ extension ServiceMessage: Codable {
         case .paused(let resumes):
             try c.encode(resumes != nil, forKey: .on)
             try c.encodeIfPresent(resumes, forKey: .resumes)
+        case .replay(let r):
+            try c.encode(r.frames, forKey: .frames)
+            try c.encodeIfPresent(r.who, forKey: .who)
+            try c.encodeIfPresent(r.name, forKey: .name)
+            try c.encodeIfPresent(r.spurt, forKey: .spurt)
+            try c.encodeIfPresent(r.ended?.rawValue, forKey: .ended)
         case .granted, .channels, .pong, .ignored:
             break
         }

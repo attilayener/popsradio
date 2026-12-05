@@ -31,6 +31,15 @@ Decided on #112:
 
 Playback starts 80 ms after the first Frame of a Turn arrives, to absorb uneven delivery. This is a starting value for Wi-Fi; the hack day measurements will say whether mobile data needs more.
 
+## Waking for a Turn
+
+Only a Radio that can be woken ([Overline](protocol.md#waking-a-radio)), such as the iPhone app, does these. From [RFC 0005](rfcs/0005-waking-a-radio.md), #296.
+
+- **On the push, it shows the Channel name** from its own Channel list ("kitchen") as who is talking, then the Talker's name as soon as `replay` gives it.
+- **It plays the kept Frames at normal speed,** from the start of the Turn, then the live ones straight after, a little behind the other Members.
+- **With nothing to hear** (`replay` with `frames: 0`), it leaves again at once, quietly.
+- **A press while it is still playing a replay** cuts off what is left of the replay, since the person has chosen to talk, and asks for the Floor as usual.
+
 ## Transcripts
 
 - **The newest Transcript is always shown** with the Talker's name, at least until the next one. Older ones may sit below it where there is room.
