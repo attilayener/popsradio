@@ -120,3 +120,31 @@ test("anything but GET is 405", async () => {
   const { radio } = await kitchenAndFamily();
   assert.equal((await list(radio, {}, "POST")).status, 405);
 });
+
+// talk.html lists from the site (#284), as it pairs: the same CORS as /radio/pair.
+const SITE = "https://popsradio.chrisbarlow.nz";
+
+test("the site's preflight is 204 with Allow-Origin, GET and If-None-Match; another origin gets none", async () => {
+  const { w } = await kitchenAndFamily();
+  const pre = await w.call("/radio/channels", { method: "OPTIONS", headers: { Origin: SITE, "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "if-none-match" } });
+  assert.equal(pre.status, 204);
+  assert.equal(pre.headers.get("Access-Control-Allow-Origin"), SITE);
+  assert.match(pre.headers.get("Access-Control-Allow-Methods"), /GET/);
+  assert.match(pre.headers.get("Access-Control-Allow-Headers"), /If-None-Match/i);
+  const elsewhere = await w.call("/radio/channels", { method: "OPTIONS", headers: { Origin: "https://example.com" } });
+  assert.equal(elsewhere.headers.get("Access-Control-Allow-Origin"), null);
+});
+
+test("every answer to the site carries Allow-Origin and exposes the ETag, a 304 and a refusal included", async () => {
+  const { w, radio } = await kitchenAndFamily();
+  const r = await list(radio, { Origin: SITE });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get("Access-Control-Allow-Origin"), SITE);
+  assert.match(r.headers.get("Access-Control-Expose-Headers"), /ETag/);
+  const same = await list(radio, { Origin: SITE, "If-None-Match": r.headers.get("ETag") });
+  assert.equal(same.status, 304);
+  assert.equal(same.headers.get("Access-Control-Allow-Origin"), SITE);
+  const refused = await w.call("/radio/channels", { headers: { Origin: SITE } });
+  assert.equal(refused.status, 400);
+  assert.equal(refused.headers.get("Access-Control-Allow-Origin"), SITE);
+});

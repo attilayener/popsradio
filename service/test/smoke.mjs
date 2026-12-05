@@ -579,14 +579,80 @@ check((await byRefTranscribe(lounge.ref, `&channel=${lounge.name}`)).status === 
 const loggedByName = await logHas(`joined by name: name="Pop" channel=${lounge.name}`);
 if (loggedByName !== null) check(loggedByName, "the Worker logs joined by name for the join by name");
 
+// The Admin's changes to the same paired Radio, from its side and from a Channel's (#280),
+// through /admin, the local-only twin of the Portal's routes. Each one it hears as
+// {"t":"channels"}, and each writes one entry in the record of changes.
+console.log("\nAn Admin changes the paired Radio, and a Channel's Members (#280)");
+const radiosApi = (path, method = "GET", body) =>
+  fetch(`${BASE}/admin/radios${path}?${tokenQuery}`, {
+    method,
+    ...(body !== undefined && { body: JSON.stringify(body), headers: { "Content-Type": "application/json" } }),
+  });
+/** Waits for the Radio to hear channels once more than `before`. */
+const hearsAgain = async (before) => {
+  for (let i = 0; i < 30 && heardChannels() === before; i++) await sleep(100);
+  return heardChannels() === before + 1;
+};
+const listNames = async () => {
+  await sleep(1000); // one list a second per key
+  const r = await myList();
+  const b = r.status === 200 ? await r.json() : {};
+  return { radio: b.radio, names: b.list?.map((c) => c.name).join() };
+};
+const loungeMembers = await adminApi(`/${lounge.ref}/members`).then((r) => r.json());
+check(JSON.stringify(loungeMembers.list) === JSON.stringify([{ ref: myRef, name: myName, model: "R1", on: true }]), `GET /admin/channels/<ref>/members: the Radio, on it now (${JSON.stringify(loungeMembers.list)})`);
+const den = await adminApi("", "POST", { name: `lc-${RUN}` }).then((r) => r.json());
+const before280 = (await changes("&limit=500").then((r) => r.json())).list.length;
 heardBefore = heardChannels();
-await fetch(`${BASE}/admin/radios/${myRef}?${tokenQuery}`, { method: "DELETE" });
-for (let i = 0; i < 30 && heardChannels() === heardBefore; i++) await sleep(100);
-check(heardChannels() === heardBefore + 1, "removed by the Admin, it hears channels on the Channel it is on");
+const addedTo = await adminApi(`/${den.ref}/members/${myRef}`, "PUT");
+check(addedTo.status === 200 && (await hearsAgain(heardBefore)), `adding it to a new Channel from the Channel's side: 200, and it hears channels (${addedTo.status})`);
+check((await listNames()).names === `${lounge.name},${den.name}`, "its list now has that Channel too");
+heardBefore = heardChannels();
+const takenOff = await adminApi(`/${den.ref}/members/${myRef}`, "DELETE");
+check(takenOff.status === 200 && (await hearsAgain(heardBefore)), "taking it off again: 200, and it hears channels");
+check((await listNames()).names === lounge.name, "and that Channel is gone from its list");
+heardBefore = heardChannels();
+const setTo = await radiosApi(`/${myRef}`, "PATCH", { channels: [den.ref, lounge.ref] });
+const setBody = setTo.status === 200 ? await setTo.json() : {};
+check(setTo.status === 200 && setBody.channels?.map((c) => c.name).join() === `${lounge.name},${den.name}` && (await hearsAgain(heardBefore)), "setting its Channels from its own side: 200, in the Account's order, and it hears channels");
+const newName = `R1b ${RUN}`;
+heardBefore = heardChannels();
+const radioRenamed = await radiosApi(`/${myRef}`, "PATCH", { name: newName });
+check(radioRenamed.status === 200 && (await hearsAgain(heardBefore)), "renaming it: 200, and it hears channels");
+check((await listNames()).radio === newName, "its list says its new name");
+const rejoined = radio(null, "Ignored", { url: await byRef(den.ref), protocols: ["overline.v1"] });
+const rejoinedJ = (await rejoined.opened) ? await rejoined.waitFor((m) => m.t === "joined") : null;
+check(rejoinedJ?.members?.map((m) => m.name).join() === newName, "and its next join is by that name");
+await rejoined.close();
+const nobody = "f".repeat(32);
+const refused280 = [
+  (await radiosApi(`/${myRef}`, "PATCH", { name: "" })).status,
+  (await radiosApi(`/${myRef}`, "PATCH", { channels: [porch.ref] })).status, // archived
+  (await radiosApi(`/${nobody}`, "PATCH", { name: "Nobody" })).status,
+  (await adminApi(`/${lounge.ref}/members/${nobody}`, "PUT")).status,
+];
+check(refused280.join() === "400,400,404,404", `refused changes: a bad name or Channel 400, a Radio that isn't paired 404 (${refused280.join(", ")})`);
+const after280 = (await changes("&limit=500").then((r) => r.json())).list;
+const entries280 = after280.slice(0, after280.length - before280);
+check(
+  entries280.map((e) => e.action).reverse().join() === "changed Radio Channels,changed Radio Channels,changed Radio Channels,renamed Radio" && entries280.every((e) => e.ref === myRef && e.admin === "local"),
+  `one entry each in the record of changes, none for the refused ones (${entries280.map((e) => e.action).reverse().join(", ")})`,
+);
+
+heardBefore = heardChannels();
+const removedBy = await radiosApi(`/${myRef}`, "DELETE");
+// CLOSING is enough, as for Ghost below: the service has sent its close.
+for (let i = 0; i < 30 && kitchenR1.ws.readyState < 2; i++) await sleep(100);
+check(removedBy.status === 204 && kitchenR1.ws.readyState >= 2, `removed by the Admin: 204, and the service closes its connection (${removedBy.status}, readyState ${kitchenR1.ws.readyState})`);
+check(!byName.got.some((m) => m.t === "channels") && byName.ws.readyState === 1, "a join by name on the same Channel stays, and hears no channels");
 await sleep(1000);
 const removed = await myList();
 check(removed.status === 410 && (await removed.json()).error === "removed", "and its list is 410 removed");
+const removedJoin = await handshakeAt(await byRef(lounge.ref), "overline.v1");
+check(removedJoin.status === 410, `joining again by reference: 410 (${removedJoin.status})`);
+check((await changes("&limit=1").then((r) => r.json())).list[0]?.action === "removed Radio", "and one removed Radio entry");
 for (const r of [kitchenR1, byName]) await r.close();
+check((await fetch(`${BASE}/portal/api/radios`)).status === 401, "GET /portal/api/radios without an Access token is 401");
 
 console.log(`\nA Member that goes silent (no pings, no close; dropped after ${STALE_MS / 1000} s)`);
 check(ghostOpened && ghostJoined?.you === 2, "Ghost joins as 2, after Watcher");

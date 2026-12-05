@@ -96,6 +96,8 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
         transcript: async (who, spurt, text) => (channelCalls.push(["transcript", object, who, spurt, text]), "sent"),
         setArchived: async (archived) => void channelCalls.push(["setArchived", object, archived]),
         erase: async () => (channelCalls.push(["erase", object]), void transcripts.delete(object)),
+        radiosOn: async () => [],
+        closeRadio: async (radio) => (channelCalls.push(["closeRadio", object, radio]), 0),
       }),
     },
   };

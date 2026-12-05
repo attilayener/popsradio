@@ -88,7 +88,7 @@ async function twoAccounts() {
 
   // The Radios: A's, paired with its kitchen; B's two, one on each of B's Channels.
   w.aRadio = await testRadio();
-  await pairRadio(w, w.aRadio, "chris@example.com", "Kitchen R1", [kitchen.ref]);
+  const aRadioRef = await pairRadio(w, w.aRadio, "chris@example.com", "Kitchen R1", [kitchen.ref]);
   const gardenRadio = await pairRadio(w, await testRadio(), "bea@example.com", "Garden R1", [garden.ref]);
   const shedRadio = await pairRadio(w, await testRadio(), "bea@example.com", "Shed R1", [shed.ref]);
   const waitingCode = await pairRadio(w, await testRadio(), null);
@@ -100,7 +100,7 @@ async function twoAccounts() {
 
   return {
     w,
-    a: { kitchen, refs: a.list().map((c) => c.ref) },
+    a: { kitchen, refs: a.list().map((c) => c.ref), radio: aRadioRef },
     /** B's Channels as A might aim at them: by reference, and by name. */
     targets: [garden, shed].map((c) => ({ ref: c.ref, name: c.name })),
     /** B's Radios as A might aim at them: by reference, and by the code B's shed Radio shows; and a Radio in no Account. */
@@ -174,6 +174,8 @@ const channelRoutes = (base, refused) => ({
     refused: refused(404),
   },
   [`DELETE ${base}/channels/:ref`]: { aimed: (t) => [{ path: `${base}/channels/${t.ref}`, method: "DELETE" }], refused: refused(404) },
+  // A Channel's Members (#280): B's Channel, by its reference.
+  [`GET ${base}/channels/:ref/members`]: { aimed: (t) => [{ path: `${base}/channels/${t.ref}/members` }], refused: refused(404) },
   [`GET ${base}/changes`]: { implicit: () => [{ path: `${base}/changes?limit=500` }] },
 });
 
@@ -193,6 +195,26 @@ const radioRoutes = (base, refused) => ({
   [`GET ${base}/radios/code/:code`]: { on: "radios", aimed: (t) => [{ path: `${base}/radios/code/${t.code}` }], refused: refused(404) },
   [`DELETE ${base}/radios/:ref`]: { on: "radios", aimed: (t) => [{ path: `${base}/radios/${t.ref}`, method: "DELETE" }], refused: refused(404) },
   [`POST ${base}/radios/forget-waiting`]: { implicit: () => [{ path: `${base}/radios/forget-waiting`, method: "POST" }] },
+  // An Admin's changes to a Radio (#280): B's Radio, with a name or A's own Channel.
+  [`PATCH ${base}/radios/:ref`]: {
+    on: "radios",
+    aimed: (t, { a }) => [{ name: "Mine" }, { channels: [a.kitchen.ref] }].map((body) => ({ path: `${base}/radios/${t.ref}`, method: "PATCH", body })),
+    refused: refused(404),
+  },
+  // Adding a Radio to a Channel or taking it off (#280): B's Radio on A's kitchen, and A's Radio on B's Channel.
+  ...Object.fromEntries(
+    ["PUT", "DELETE"].map((method) => [
+      `${method} ${base}/channels/:ref/members/:radio`,
+      {
+        on: "radios",
+        aimed: (t, { a, targets, nowhere }) => [
+          { path: `${base}/channels/${a.kitchen.ref}/members/${t.ref}`, method },
+          { path: `${base}/channels/${(t.name === "nowhere" ? nowhere : targets[0]).ref}/members/${a.radio}`, method },
+        ],
+        refused: refused(404),
+      },
+    ]),
+  ),
 });
 
 export const CASES = {
@@ -212,6 +234,8 @@ export const CASES = {
   "OPTIONS /radio/pair": { implicit: () => [{ path: "/radio/pair", method: "OPTIONS" }] },
   // A paired Radio's Channel list names nothing (#207): as A's Radio it lists A's Channels only.
   "GET /radio/channels": { implicit: () => [{ path: "/radio/channels" }] },
+  // talk.html lists from the site (#284): the preflight names nothing.
+  "OPTIONS /radio/channels": { implicit: () => [{ path: "/radio/channels", method: "OPTIONS" }] },
   // Joining by reference (#207): B's reference is looked up in A only, so it is as one in no Account.
   "GET /ref/:reference/ws": { aimed: (t) => [{ path: `/ref/${t.ref}/ws`, headers: UPGRADE }], refused: byReference },
   ...channelRoutes("/admin", localOnly),
@@ -307,16 +331,16 @@ for (const [route, c] of Object.entries(CASES)) {
  * that answered it would be reachable with no isolation case.
  */
 function owned(path, ctx) {
-  if (path.startsWith("/portal/")) return { credential: { as: "bea@example.com" }, ref: ctx.targets[0].ref, name: ctx.targets[0].name };
-  return { credential: { token: TOKEN }, ref: ctx.a.kitchen.ref, name: "kitchen" };
+  if (path.startsWith("/portal/")) return { credential: { as: "bea@example.com" }, ref: ctx.targets[0].ref, name: ctx.targets[0].name, radio: ctx.radios[0].ref };
+  return { credential: { token: TOKEN }, ref: ctx.a.kitchen.ref, name: "kitchen", radio: ctx.a.radio };
 }
 
 for (const route of ROUTES) {
   test(`${route.path} refuses every method the table doesn't list for it`, async () => {
     for (const method of METHODS.filter((m) => !route.methods.includes(m))) {
       const ctx = await twoAccounts();
-      const { credential, ref, name } = owned(route.path, ctx);
-      const path = route.path.replace(":reference", ref).replace(":ref", ref).replace(":channel", name).replace(":who", encodeURIComponent(credential.as ?? "x")).replace(":code", "BCDFGH");
+      const { credential, ref, name, radio } = owned(route.path, ctx);
+      const path = route.path.replace(":reference", ref).replace(":ref", ref).replace(":radio", radio).replace(":channel", name).replace(":who", encodeURIComponent(credential.as ?? "x")).replace(":code", "BCDFGH");
       const before = state(ctx.w);
       const r = await ctx.w.call(`${path}?channel=${name}&who=1&spurt=1&before=${MAX}&name=Pop`, {
         method,
@@ -334,7 +358,7 @@ for (const route of ROUTES) {
 test("A's Persons naming B in the Pops-Account header get 404 No such Account on every Portal route, and nothing changes", async () => {
   const ctx = await twoAccounts();
   const before = state(ctx.w);
-  const sample = { ":ref": ctx.targets[0].ref, ":who": encodeURIComponent("bea@example.com"), ":code": ctx.radios[0].code };
+  const sample = { ":ref": ctx.targets[0].ref, ":radio": ctx.radios[0].ref, ":who": encodeURIComponent("bea@example.com"), ":code": ctx.radios[0].code };
   for (const route of ROUTES.filter((r) => r.path.startsWith("/portal/api/"))) {
     const path = route.path.replace(/:\w+/g, (p) => sample[p]);
     for (const method of route.methods) {
@@ -356,7 +380,7 @@ test("A's Persons naming B in the Pops-Account header get 404 No such Account on
 
 test("the Worker's table and admin.ts's role table list the same Portal routes", async () => {
   const { ROUTES: RULES } = await import("../src/admin.ts");
-  const sample = { ":ref": "0123456789abcdef0123456789abcdef", ":who": "pat%40example.com", ":code": "BCDFGH" };
+  const sample = { ":ref": "0123456789abcdef0123456789abcdef", ":radio": "fedcba9876543210fedcba9876543210", ":who": "pat%40example.com", ":code": "BCDFGH" };
   const worker = ROUTES.filter((r) => r.path.startsWith("/portal/api/") && r.path !== "/portal/api/accounts") // /accounts names no Account, so has no role rule
     .flatMap((r) => r.methods.map((m) => ({ method: m, path: r.path.replace("/portal/api", "").replace(/:\w+/g, (p) => sample[p]) })));
   for (const rule of RULES) assert.ok(worker.some((w) => w.method === rule.method && rule.path.test(w.path)), `${rule.method} ${rule.path} has a role rule but no row in the Worker's ROUTES`);

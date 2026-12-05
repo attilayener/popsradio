@@ -14,8 +14,8 @@
      /portal/api/channels, at this origin, behind the same sign-in.
      ?v=: bump when portal.css or the scripts change (GitHub Pages caches 10 min). -->
 <link rel="stylesheet" href="/site.css">
-<link rel="stylesheet" href="/portal/portal.css?v=334-206">
-<script type="module" src="/portal/page.js?v=334-206"></script>
+<link rel="stylesheet" href="/portal/portal.css?v=280-edit">
+<script type="module" src="/portal/page.js?v=280-edit"></script>
 </head>
 <body>
 <header class="top">
@@ -53,7 +53,7 @@
   </nav>
 
   <section id="panel-channels" role="tabpanel" aria-labelledby="tab-channels" tabindex="0">
-    <p class="muted">The Account's Channels, in order. Each one's link opens talk.html on that Channel; it grants nothing.</p>
+    <p class="muted">The Account's Channels, in order. Each one's link opens talk.html on that Channel; it grants nothing. Under each are the Radios that have it.</p>
 
     <form id="add" class="add" novalidate>
       <label for="new-name">New Channel name</label>
@@ -70,7 +70,7 @@
   </section>
 
   <section id="panel-radios" role="tabpanel" aria-labelledby="tab-radios" tabindex="0" hidden>
-    <p class="muted">The Account's Radios. To add one, type the Pairing code on its screen, or scan its QR code with a phone.</p>
+    <p class="muted">The Account's Radios. To add one, type the Pairing code on its screen, or scan its QR code with a phone. Change a Radio's Channels or name here, or remove it: it hears about it at once.</p>
 
     <form id="pair" class="add" novalidate>
       <label for="pair-code">Pairing code</label>

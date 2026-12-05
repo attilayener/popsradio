@@ -8,6 +8,7 @@ import { changeText, changeParts, adminText, whenText, moreLimit, CHANGES_FIRST 
 import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js";
 import { chooseAccount, switcherOptions, roleText, canManage, noRoleNote } from "./portal.js";
 import { asCode, codeProblem, radioNameProblem, agoText, foundText, tickedInOrder, radioChannelsText, removeWarning, CODE_ALPHABET } from "./portal.js";
+import { hasChannel, notMembers, membersText, channelsEditorNote } from "./portal.js";
 
 const ch = (ref, name, position, archived = false) => ({ ref, name, position, archived });
 
@@ -356,5 +357,65 @@ test("the ticked Channels go in the Account's order, without archived ones", () 
 test("a Radio's Channels and the remove warning, in words", () => {
   assert.equal(radioChannelsText({ channels: [{ ref: "a", name: "family" }, { ref: "b", name: "kitchen" }] }), "family, kitchen");
   assert.match(radioChannelsText({ channels: [] }), /pairing screen/);
-  assert.match(removeWarning("Kitchen R1"), /^Remove Kitchen R1\? Its key is refused/);
+  assert.match(removeWarning("Kitchen R1"), /^Remove Kitchen R1\? It comes off every Channel and goes back to its pairing screen\. Its key is refused/);
+});
+
+// An Admin's changes to a paired Radio, and a Channel's Members (#280).
+
+const K = "1".repeat(32), G = "2".repeat(32);
+const kitchenR1 = { ref: "a".repeat(32), name: "Kitchen R1", model: "R1", channels: [{ ref: K, name: "kitchen" }, { ref: G, name: "garage" }] };
+const puck = { ref: "b".repeat(32), name: "Puck", model: "puck", channels: [] };
+
+test("the calls that change a Radio, and a Channel's Members, go to their routes with their bodies", async () => {
+  const r = kitchenR1.ref;
+  const f = fakeFetch({ body: kitchenR1 }, { body: kitchenR1 }, { body: { list: [] } }, { body: kitchenR1 }, { body: kitchenR1 });
+  const api = portalApi(f);
+  await api.renameRadio(r, "Den R1");
+  await api.setRadioChannels(r, [K, G]);
+  assert.deepEqual(await api.members(K), []);
+  await api.addMember(K, r);
+  await api.takeOff(K, r);
+  assert.deepEqual(f.calls, [
+    { url: `/portal/api/radios/${r}`, method: "PATCH", body: { name: "Den R1" } },
+    { url: `/portal/api/radios/${r}`, method: "PATCH", body: { channels: [K, G] } },
+    { url: `/portal/api/channels/${K}/members`, method: "GET", body: undefined },
+    { url: `/portal/api/channels/${K}/members/${r}`, method: "PUT", body: undefined },
+    { url: `/portal/api/channels/${K}/members/${r}`, method: "DELETE", body: undefined },
+  ]);
+});
+
+test("a Channel can add the Radios that don't have it yet, by name", () => {
+  const zed = { ref: "c".repeat(32), name: "Zed", channels: [] };
+  assert.deepEqual(notMembers([zed, kitchenR1, puck], K).map((r) => r.name), ["Puck", "Zed"]);
+  assert.deepEqual(notMembers([kitchenR1], K), []);
+  assert.equal(hasChannel(kitchenR1, G), true);
+  assert.equal(hasChannel(puck, G), false);
+});
+
+test("a Channel's Members in words: how many Radios, and how many are on it now", () => {
+  assert.equal(membersText([]), "No Radios have this Channel yet.");
+  assert.equal(membersText([{ on: false }]), "1 Radio, not on it now.");
+  assert.equal(membersText([{ on: true }]), "1 Radio, on it now.");
+  assert.equal(membersText([{ on: true }, { on: false }]), "2 Radios, 1 on it now.");
+  assert.equal(membersText([{ on: true }, { on: true }]), "2 Radios, both on it now.");
+  assert.equal(membersText([{ on: true }, { on: true }, { on: true }]), "3 Radios, all on it now.");
+  assert.equal(membersText([{ on: false }, { on: false }]), "2 Radios, none on it now.");
+});
+
+test("the Channels editor warns when no Channel is ticked", () => {
+  assert.match(channelsEditorNote(new Set([K])), /Account's order/);
+  assert.match(channelsEditorNote(new Set()), /pairing screen/);
+});
+
+test("each change to a Radio says what happened to which Radio, with its Channels by name", () => {
+  const radio = (action, name, more = {}) => change(action, name, more);
+  assert.equal(changeText(radio("added Radio", "Kitchen R1")), "added Radio Kitchen R1");
+  assert.equal(changeText(radio("changed Radio Channels", "Kitchen R1", { order: ["kitchen", "garage"] })), "put Radio Kitchen R1 on kitchen, garage");
+  assert.equal(changeText(radio("changed Radio Channels", "Kitchen R1", { order: [] })), "took Radio Kitchen R1 off every Channel");
+  assert.equal(changeText(radio("renamed Radio", "Den R1", { from: "Kitchen R1" })), "renamed Radio Kitchen R1 to Den R1");
+  assert.equal(changeText(radio("removed Radio", "Kitchen R1")), "removed Radio Kitchen R1");
+  // Radio names are marked apart from Channel names.
+  assert.deepEqual(changeParts(radio("changed Radio Channels", "Kitchen R1", { order: ["garage"] })), ["put Radio ", { radio: "Kitchen R1" }, " on ", { name: "garage" }]);
+  // A Channel's rename is still a Channel's.
+  assert.equal(changeText(change("renamed", "hello-dave", { from: "dave" })), "renamed dave to hello-dave");
 });

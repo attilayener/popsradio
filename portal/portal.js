@@ -68,6 +68,12 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account
     peekCode: (code) => call("GET", `/code/${encodeURIComponent(code)}`, undefined, RADIOS),
     addRadio: (code, name, channels) => call("POST", "", { code, name, channels }, RADIOS),
     removeRadio: (ref) => call("DELETE", `/${ref}`, undefined, RADIOS),
+    // An Admin's changes to a paired Radio, and a Channel's Members (#280).
+    renameRadio: (ref, name) => call("PATCH", `/${ref}`, { name }, RADIOS),
+    setRadioChannels: (ref, channels) => call("PATCH", `/${ref}`, { channels }, RADIOS),
+    members: async (channel) => (await call("GET", `/${channel}/members`)).list,
+    addMember: (channel, radio) => call("PUT", `/${channel}/members/${radio}`),
+    takeOff: (channel, radio) => call("DELETE", `/${channel}/members/${radio}`),
   };
 }
 
@@ -168,11 +174,26 @@ export function moreLimit(limit, got) {
 
 const ROLE_GIVEN = { owner: " an Owner", admin: " an Admin" };
 
-/** What the Admin did, as words, Channel names ({name}) and Persons ({person}), so the page can set those apart. */
+/** A list of Channel names, as parts: a, b, c. */
+const nameList = (names) => names.flatMap((n, i) => (i ? [", ", { name: n }] : [{ name: n }]));
+
+/**
+ * What the Admin did, as words, Channel names ({name}), Persons ({person}) and Radio
+ * names ({radio}), so the page can set those apart.
+ */
 export function changeParts(e) {
   const name = { name: e.name };
   const person = { person: e.name };
+  const radio = { radio: e.name };
   switch (e.action) {
+    case "added Radio":
+      return ["added Radio ", radio];
+    case "removed Radio":
+      return ["removed Radio ", radio];
+    case "renamed Radio":
+      return ["renamed Radio ", { radio: e.from }, " to ", radio];
+    case "changed Radio Channels":
+      return e.order?.length ? ["put Radio ", radio, " on ", ...nameList(e.order)] : ["took Radio ", radio, " off every Channel"];
     case "role changed":
       return ROLE_GIVEN[e.role] ? ["made ", person, ROLE_GIVEN[e.role]] : ["took ", person, "'s role away"];
     case "left":
@@ -185,8 +206,7 @@ export function changeParts(e) {
       return ["renamed ", { name: e.from }, " to ", name];
     case "reordered": {
       if (!e.order?.length) return ["put the Channels in a new order"];
-      const names = e.order.flatMap((n, i) => (i ? [", ", { name: n }] : [{ name: n }]));
-      return ["put the Channels in the order ", ...names];
+      return ["put the Channels in the order ", ...nameList(e.order)];
     }
     default: // created, archived, brought back, deleted, and anything newer
       return [`${e.action} `, name];
@@ -195,7 +215,7 @@ export function changeParts(e) {
 
 /** The change as plain words. */
 export function changeText(e) {
-  return changeParts(e).map((p) => (typeof p === "string" ? p : (p.name ?? p.person))).join("");
+  return changeParts(e).map((p) => (typeof p === "string" ? p : (p.name ?? p.person ?? p.radio))).join("");
 }
 
 /** Who made the change: an Admin's email, a script with an Access service token, or a local test. */
@@ -306,5 +326,34 @@ export function radioChannelsText(radio) {
 
 /** The words of the remove confirm. */
 export function removeWarning(name) {
-  return `Remove ${name}? Its key is refused from now on, so it has to be paired again with a new code. This can't be undone.`;
+  return `Remove ${name}? It comes off every Channel and goes back to its pairing screen. Its key is refused from now on, so it has to be paired again with a new code. This can't be undone.`;
+}
+
+// An Admin's changes to a paired Radio (#280): its Channels and its name, and a Channel's
+// Members, the Radios with it, each {ref, name, model, on}, `on` if on it now.
+// A Radio's Channels are in the Account's order, which is the order on the Radio (RFC 0004).
+
+/** Whether the Radio has the Channel `ref`. */
+export function hasChannel(radio, ref) {
+  return radio.channels.some((c) => c.ref === ref);
+}
+
+/** The Radios a Channel can add: those without it, by name. */
+export function notMembers(radios, channel) {
+  return radios.filter((r) => !hasChannel(r, channel)).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** A Channel's Members in words: how many, and how many are on it now. */
+export function membersText(members) {
+  const n = members.length;
+  if (n === 0) return "No Radios have this Channel yet.";
+  const on = members.filter((m) => m.on).length;
+  if (n === 1) return on ? "1 Radio, on it now." : "1 Radio, not on it now.";
+  const now = on === 0 ? "none" : on === n ? (n === 2 ? "both" : "all") : String(on);
+  return `${n} Radios, ${now} on it now.`;
+}
+
+/** What the Channels editor says, given the Channels ticked: none takes the Radio to its pairing screen. */
+export function channelsEditorNote(ticked) {
+  return ticked.size ? "Tick the Channels it's on. It has them in the Account's order." : "With no Channels it goes back to its pairing screen, showing a code to add it again.";
 }

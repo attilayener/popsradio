@@ -24,7 +24,7 @@
 // always has an Owner: the last one can't stop being one or leave.
 
 import { DurableObject } from "cloudflare:workers";
-import { Radios, type CodeEntry, type PairAnswer, type PairedRadio, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
+import { Radios, type CodeEntry, type MemberEntry, type PairAnswer, type PairedRadio, type RadioEdit, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
 
 export interface ChannelEntry {
   ref: string;
@@ -39,7 +39,8 @@ export type Resolved = { object: string; ref: string } | "unknown" | "archived";
 /**
  * What was done, as the record of changes says it: an Admin's change to a Channel; (by
  * `system`) the move and an Owner added from the config; an Owner's change to a Person's
- * role, and a Person leaving the Account (#337); an Admin adding or removing a Radio (#206).
+ * role, and a Person leaving the Account (#337); an Admin adding or removing a Radio (#206),
+ * and renaming one or changing its Channels (#280).
  */
 export type Action =
   | "created"
@@ -53,7 +54,9 @@ export type Action =
   | "role changed"
   | "left"
   | "added Radio"
-  | "removed Radio";
+  | "removed Radio"
+  | "renamed Radio"
+  | "changed Radio Channels";
 
 /** A Person's role in the Account (CONTEXT.md): an Owner, an Admin, or none. */
 export type Role = "owner" | "admin" | "none";
@@ -74,6 +77,10 @@ export interface PersonEntry {
  *
  * A change to a Person (#337) has `ref` null and `name` the Person: `role changed` has
  * their role before in `from` and after in `role`; `left` is by the Person who left.
+ *
+ * A change to a Radio (#206, #280) has `ref` and `name` the Radio's, its name after the
+ * change: `renamed Radio` has its name before in `from`, and `changed Radio Channels` has
+ * `order`, the names of the Channels in use it is now on, in order (empty for none).
  */
 export interface ChangeEntry {
   at: string; // ISO time
@@ -281,6 +288,29 @@ export class Account extends DurableObject<Env> {
     return this.radios.remove(ref, admin);
   }
 
+  /** An Admin renames a paired Radio or sets its Channels (#280): one entry if it changed anything. */
+  editRadio(ref: string, change: RadioEdit, admin: string): RadioEntry | Refused {
+    return this.radios.edit(ref, change, admin);
+  }
+
+  /** A Channel's Members (#280): the paired Radios with it, and the Channel's object, to ask who is on now. */
+  members(channel: string): { object: string; radios: MemberEntry[] } | "unknown" {
+    const row = this.byRef(channel);
+    return row ? { object: row.object, radios: this.radios.members(channel) } : "unknown";
+  }
+
+  /**
+   * Adds the paired Radio `ref` to a Channel, or takes it off (#280): the same change as
+   * editRadio() with its Channels, seen from the Channel's side.
+   */
+  setMember(channel: string, ref: string, member: boolean, admin: string): RadioEntry | Refused | "no channel" {
+    if (!this.byRef(channel)) return "no channel";
+    const has = this.radios.channelsOf(ref);
+    if (has === "unknown") return has;
+    const rest = has.filter((c) => c !== channel);
+    return this.radios.edit(ref, { channels: member ? [...rest, channel] : rest }, admin);
+  }
+
   /** Every paired Radio as a signed route knows it, for telling them their lists changed (#207). */
   pairedRadios(): PairedRadio[] {
     return this.radios.store().paired().map(({ ref, key, name, channels }) => ({ ref, key, name, channels }));
@@ -470,7 +500,7 @@ export class Account extends DurableObject<Env> {
       c.role ?? null,
     );
     const what = c.order
-      ? c.order.join(", ")
+      ? `${c.ref ? `${c.ref} ${c.name}: ` : ""}${c.order.join(", ")}`
       : c.role !== undefined
         ? `${c.name} ${c.from} -> ${c.role}`
         : [c.ref, c.from !== undefined ? `${c.from} -> ${c.name}` : c.name].filter((x) => x !== undefined).join(" ");

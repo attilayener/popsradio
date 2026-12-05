@@ -46,8 +46,23 @@
 //                                  belongs to
 //   POST   /radios                 {"code", "name", "channels": [ref, …]} → 201 Radio. 404 for an  Owner, Admin
 //                                  unknown or expired code; 409 if a Radio in the Account has the name
-//   DELETE /radios/<ref>           204: removed, and its key refused for good. 404 if unknown       Owner, Admin
+//   DELETE /radios/<ref>           204: removed, and its key refused for good. 404 if unknown.     Owner, Admin
+//                                  Its connections on every Channel in use are closed (#280)
 //   POST   /radios/forget-waiting  {"forgot": n}: every key still waiting for an Admin             Owner, Admin
+//
+// And an Admin's changes to a paired Radio (#280), from the Radio's side and the Channel's:
+//
+//   PATCH  /radios/<ref>           {"name"} renames it; {"channels": [ref, …]} sets the Channels   Owner, Admin
+//                                  it is on → Radio. 409 if another Radio has the name
+//   GET    /channels/<ref>/members {"list": [{"ref", "name", "model", "on"}, …]}: the paired       Owner, Admin
+//                                  Radios with the Channel, by name; `on` if on it now
+//   PUT    /channels/<ref>/members/<radio ref>  adds the Radio to the Channel → Radio            Owner, Admin
+//   DELETE /channels/<ref>/members/<radio ref>  takes the Radio off the Channel → Radio          Owner, Admin
+//
+// A Radio's Channels are Channels in use, each once, and may be none (then it shows a
+// Pairing code again, as #206 has it); 400 otherwise. They are kept in the Account's
+// order, which is the order on the Radio (RFC 0004). An archived Channel it was on stays
+// on it. A change that changes nothing writes no entry and tells the Radio nothing.
 //
 // Every change that alters a paired Radio's Channel list sends {"t":"channels"} to that
 // Radio's connections by reference, within the Account (#207, RFC 0004; see src/channel-list.ts).
@@ -154,6 +169,10 @@ export const ROUTES: readonly Route[] = [
   { method: "GET", path: new RegExp(`^/radios/code/${CODE}$`), roles: ADMINS, run: peekCode },
   { method: "DELETE", path: new RegExp(`^/radios/${REF}$`), roles: ADMINS, run: removeRadio },
   { method: "POST", path: /^\/radios\/forget-waiting$/, roles: ADMINS, run: forgetWaiting },
+  { method: "PATCH", path: new RegExp(`^/radios/${REF}$`), roles: ADMINS, run: editRadio },
+  { method: "GET", path: new RegExp(`^/channels/${REF}/members$`), roles: ADMINS, run: members },
+  { method: "PUT", path: new RegExp(`^/channels/${REF}/members/${REF}$`), roles: ADMINS, run: (c, m) => setMember(c, m, true) },
+  { method: "DELETE", path: new RegExp(`^/channels/${REF}/members/${REF}$`), roles: ADMINS, run: (c, m) => setMember(c, m, false) },
 ];
 
 /** /admin/channels, /admin/changes and /admin/radios: the local-only way in, behind ADMIN_PLACEHOLDER and the test token. */
@@ -204,7 +223,8 @@ async function accounts(env: Env, who: string): Promise<Response> {
   return json({ who: who.toLowerCase(), list: list.filter((a) => a !== null) });
 }
 
-const RADIO_REFUSED: Record<Refused, [number, string]> = {
+const RADIO_REFUSED: Record<Refused | "bad edit", [number, string]> = {
+  "bad edit": [400, "Give Channels in use in the Account, each once"],
   "bad code": [400, "Check the code: six of 2-9 and A-Z, without 0 O 1 I L U"],
   "no code": [404, "No Radio is waiting with that code. It may have run out: the Radio shows a new one"],
   "bad name": [400, "Give a name: 1 to 32 characters"],
@@ -213,7 +233,7 @@ const RADIO_REFUSED: Record<Refused, [number, string]> = {
   unknown: [404, "No such Radio"],
 };
 
-const refusedRadio = (why: Refused) => json({ error: RADIO_REFUSED[why][1] }, RADIO_REFUSED[why][0]);
+const refusedRadio = (why: keyof typeof RADIO_REFUSED) => json({ error: RADIO_REFUSED[why][1] }, RADIO_REFUSED[why][0]);
 
 
 /**
@@ -259,9 +279,53 @@ async function peekCode(c: Ctx, [, encoded]: RegExpExecArray): Promise<Response>
   return typeof waiting === "string" ? refusedRadio(waiting) : json(waiting);
 }
 
+/**
+ * Removes a Radio (#206), then closes its connections on every Channel in use (#280, RFC
+ * 0003 "Removal"): it reconnects, meets 410 `removed`, and goes back to its pairing screen.
+ */
 async function removeRadio(c: Ctx, [, ref]: RegExpExecArray): Promise<Response> {
   const gone = await c.reg.removeRadio(ref, c.by);
-  return gone === true ? json(null, 204) : refusedRadio(gone);
+  if (gone !== true) return refusedRadio(gone);
+  await Promise.all(
+    (await c.reg.objectsInUse()).map(async (object) => {
+      try {
+        await c.env.CHANNEL.get(c.env.CHANNEL.idFromName(object)).closeRadio(ref);
+      } catch (e) {
+        // The removal stands: its key is refused, so its next join meets the 410.
+        console.error("removed Radio not closed", ref, object, e);
+      }
+    }),
+  );
+  return json(null, 204);
+}
+
+/** An Admin renames a paired Radio, or sets its Channels (#280). */
+async function editRadio(c: Ctx, [, ref]: RegExpExecArray): Promise<Response> {
+  const b = await body(c.request);
+  if (!b || (b.name === undefined) === (b.channels === undefined)) return json({ error: "Give one of name or channels" }, 400);
+  if (b.name !== undefined) {
+    if (typeof b.name !== "string") return refusedRadio("bad name");
+    const done = await c.reg.editRadio(ref, { name: b.name }, c.by);
+    return typeof done === "string" ? refusedRadio(done) : json(done);
+  }
+  if (!Array.isArray(b.channels) || !b.channels.every((x) => typeof x === "string")) return json({ error: "Give channels: a list of Channel refs" }, 400);
+  const done = await c.reg.editRadio(ref, { channels: b.channels }, c.by);
+  return typeof done === "string" ? refusedRadio(done === "bad channels" ? "bad edit" : done) : json(done);
+}
+
+/** A Channel's Members (#280): the paired Radios with it, and which are on it now. */
+async function members(c: Ctx, [, channel]: RegExpExecArray): Promise<Response> {
+  const found = await c.reg.members(channel);
+  if (found === "unknown") return refused("unknown");
+  const on = new Set(await c.env.CHANNEL.get(c.env.CHANNEL.idFromName(found.object)).radiosOn().catch(() => [] as string[]));
+  return json({ list: found.radios.map((r) => ({ ...r, on: on.has(r.ref) })) });
+}
+
+/** Adds a paired Radio to a Channel, or takes it off (#280). */
+async function setMember(c: Ctx, [, channel, ref]: RegExpExecArray, member: boolean): Promise<Response> {
+  const done = await c.reg.setMember(channel, ref, member, c.by);
+  if (done === "no channel") return refused("unknown");
+  return typeof done === "string" ? refusedRadio(done === "bad channels" ? "bad edit" : done) : json(done);
 }
 
 /**

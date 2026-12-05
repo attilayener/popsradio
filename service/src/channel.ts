@@ -41,7 +41,7 @@ interface Member {
 // by an automatic ping (it starts as the time it joined).
 // `ended` is the Member's last Turn, until its words arrive from /transcribe.
 // `radio` is the paired Radio's reference, for a join by reference (#207, RFC 0004):
-// what channels() looks for.
+// what channels(), radiosOn() and closeRadio() look for.
 interface Attachment extends Member {
   radio?: string;
   seen?: number;
@@ -266,6 +266,30 @@ export class Channel extends DurableObject<Env> {
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
     await this.ctx.storage.put(CLOSED_KEY, "deleted");
+  }
+
+  /** The references of the paired Radios on the Channel now (#280), for the Portal's Members. */
+  async radiosOn(): Promise<string[]> {
+    return this.openSockets()
+      .map((ws) => attachmentOf(ws)?.radio)
+      .filter((r): r is string => r !== undefined);
+  }
+
+  /**
+   * Closes every connection of a Radio an Admin removed (#280, RFC 0003 "Removal"), with
+   * the reason `removed`. It reconnects, meets 410, and pairs again. Returns how many.
+   */
+  async closeRadio(radio: string): Promise<number> {
+    const gone = this.openSockets().filter((ws) => attachmentOf(ws)?.radio === radio);
+    for (const ws of gone) {
+      await this.onLeave(ws);
+      try {
+        ws.close(1000, "removed");
+      } catch {
+        // already closed
+      }
+    }
+    return gone.length;
   }
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {

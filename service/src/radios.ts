@@ -45,7 +45,7 @@ export interface RadioRecord extends PairedRadio {
   model?: string;
 }
 
-/** The RadioStore seam #280 edits Radios through, inside the Account. */
+/** Whole Radio records, read and written inside the Account (#207's tests change a Radio's Channels through it). */
 export interface RadioStore {
   byRef(ref: string): RadioRecord | undefined;
   byName(name: string): RadioRecord | undefined; // paired Radios only: removed and waiting ones have no name
@@ -82,8 +82,18 @@ export interface Waiting {
   nonces: { nonce: string; at: number }[];
 }
 
-/** Why an Admin's claim or removal was refused. */
+/** Why an Admin's claim, change or removal was refused. */
 export type Refused = "bad code" | "no code" | "bad name" | "taken" | "bad channels" | "unknown";
+
+/** An Admin's change to a paired Radio (#280): a new name, or the Channels it is on. */
+export type RadioEdit = { name: string } | { channels: string[] };
+
+/** A Channel's Member, as the Portal lists it: a paired Radio with the Channel. */
+export interface MemberEntry {
+  ref: string;
+  name: string;
+  model: string | null;
+}
 
 interface Row {
   ref: string;
@@ -106,8 +116,12 @@ export interface Sql {
   exec<T extends Record<string, SqlStorageValue>>(query: string, ...bindings: SqlStorageValue[]): { toArray(): T[]; one(): T };
 }
 
-/** What the Account records when an Admin adds or removes a Radio. */
-export type Recorder = (admin: string, action: "added Radio" | "removed Radio", c: { ref: string; name: string }) => void;
+/** What the Account records when an Admin adds, changes or removes a Radio. */
+export type Recorder = (
+  admin: string,
+  action: "added Radio" | "removed Radio" | "renamed Radio" | "changed Radio Channels",
+  c: { ref: string; name: string; from?: string; order?: string[] },
+) => void;
 
 export class Radios {
   private sql: Sql;
@@ -247,7 +261,7 @@ export class Radios {
   /** Why a Radio (other than `ref`) can't be added with this name and these Channels, or null if it can. */
   checkClaim(name: string, channels: string[], ref = ""): "bad name" | "taken" | "bad channels" | null {
     if (!validName(name)) return "bad name";
-    if (this.sql.exec("SELECT 1 FROM radios WHERE name = ? AND state = ? AND ref != ?", name, PAIRED, ref).toArray().length) return "taken";
+    if (this.nameTaken(name, ref)) return "taken";
     const live = new Set(this.sql.exec<{ ref: string }>("SELECT ref FROM channels WHERE archived = 0").toArray().map((c) => c.ref));
     if (channels.length === 0 || new Set(channels).size !== channels.length || !channels.every((c) => live.has(c))) return "bad channels";
     return null;
@@ -328,6 +342,52 @@ export class Radios {
     return true;
   }
 
+  /**
+   * An Admin's change to a paired Radio (#280): a new name (a Member name, free among the
+   * Account's Radios), or the Channels it is on. The Channels given are Channels in use,
+   * each once, and may be none; they are kept in the Account's order, which is the order
+   * on the Radio (RFC 0004). An archived Channel it was on stays on it, for when the
+   * Channel is brought back. One entry in the record of changes, or none if nothing changed.
+   */
+  edit(ref: string, change: RadioEdit, admin: string): RadioEntry | Refused {
+    const row = this.byRef(ref);
+    if (!row || row.state !== PAIRED) return "unknown";
+    if ("name" in change) {
+      if (!validName(change.name)) return "bad name";
+      if (change.name === row.name) return this.entry(row);
+      if (this.nameTaken(change.name, ref)) return "taken";
+      this.sql.exec("UPDATE radios SET name = ? WHERE ref = ?", change.name, ref);
+      this.record(admin, "renamed Radio", { ref, name: change.name, from: row.name! });
+      return this.entry(this.byRef(ref)!);
+    }
+    const all = this.sql.exec<{ ref: string; name: string; archived: number }>("SELECT ref, name, archived FROM channels ORDER BY position").toArray();
+    const wanted = new Set(change.channels);
+    if (wanted.size !== change.channels.length || ![...wanted].every((c) => all.some((a) => a.ref === c && a.archived === 0))) return "bad channels";
+    const was = new Set(this.liveChannels(row).map((c) => c.ref));
+    const now = all.filter((c) => wanted.has(c.ref));
+    if (now.length === was.size && now.every((c) => was.has(c.ref))) return this.entry(row);
+    const had = new Set(JSON.parse(row.channels) as string[]);
+    const kept = all.filter((c) => wanted.has(c.ref) || (c.archived !== 0 && had.has(c.ref))).map((c) => c.ref);
+    this.sql.exec("UPDATE radios SET channels = ? WHERE ref = ?", JSON.stringify(kept), ref);
+    this.record(admin, "changed Radio Channels", { ref, name: row.name!, order: now.map((c) => c.name) });
+    return this.entry(this.byRef(ref)!);
+  }
+
+  /** A Channel's Members (#280): the paired Radios with it, by name. */
+  members(channelRef: string): MemberEntry[] {
+    return this.sql
+      .exec<Row>("SELECT * FROM radios WHERE state = ? ORDER BY name", PAIRED)
+      .toArray()
+      .filter((r) => (JSON.parse(r.channels) as string[]).includes(channelRef))
+      .map((r) => ({ ref: r.ref, name: r.name!, model: r.model }));
+  }
+
+  /** The refs of a paired Radio's Channels in use, or "unknown" for no such paired Radio. */
+  channelsOf(ref: string): string[] | "unknown" {
+    const row = this.byRef(ref);
+    return row && row.state === PAIRED ? this.liveChannels(row).map((c) => c.ref) : "unknown";
+  }
+
   /** Forgets every waiting key, for an Admin who thinks someone is filling the list. How many it forgot. */
   forgetWaiting(): number {
     return this.sql.exec("DELETE FROM radios WHERE state = ? RETURNING ref", WAITING).toArray().length;
@@ -384,6 +444,11 @@ export class Radios {
     this.sql.exec("DELETE FROM nonces WHERE at < ?", now - NONCE_MS);
     this.sql.exec("DELETE FROM registrations WHERE at < ?", now - FORGET_MS);
     this.sql.exec("DELETE FROM radios WHERE state = ? AND expires < ?", WAITING, now - FORGET_MS);
+  }
+
+  /** Whether a paired Radio other than `ref` has the name: a Member name is unique in the Account. */
+  private nameTaken(name: string, ref: string): boolean {
+    return this.sql.exec("SELECT 1 FROM radios WHERE name = ? AND state = ? AND ref != ?", name, PAIRED, ref).toArray().length > 0;
   }
 
   private byKey(key: string): Row | undefined {

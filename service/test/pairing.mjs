@@ -126,6 +126,14 @@ const fromSite = await fetch(await (await testRadio({ ip: ip(3) })).signUrl("POS
 check(fromSite.status === 200 && fromSite.headers.get("access-control-allow-origin") === SITE && /Date/.test(fromSite.headers.get("access-control-expose-headers") ?? ""), "an answer to the site carries Allow-Origin and exposes Date");
 const refusedFromSite = await fetch(`${BASE}/radio/pair?key=x`, { method: "POST", body: "{}", headers: { Origin: SITE } });
 check(refusedFromSite.status === 400 && refusedFromSite.headers.get("access-control-allow-origin") === SITE, "a refusal carries Allow-Origin too, so the page can read it");
+// And its Channel list (#207), which a page fetches with If-None-Match: a preflight too.
+const listPre = await fetch(`${BASE}/radio/channels`, { method: "OPTIONS", headers: { Origin: SITE, "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "if-none-match" } });
+check(
+  listPre.status === 204 && listPre.headers.get("access-control-allow-origin") === SITE && /if-none-match/i.test(listPre.headers.get("access-control-allow-headers") ?? ""),
+  "the preflight for /radio/channels from the site is 204, allowing If-None-Match",
+);
+const listFromSite = await fetch(`${BASE}/radio/channels`, { headers: { Origin: SITE } });
+check(listFromSite.status === 400 && listFromSite.headers.get("access-control-allow-origin") === SITE && /ETag/i.test(listFromSite.headers.get("access-control-expose-headers") ?? ""), "a list answer to the site carries Allow-Origin and exposes ETag");
 check(!(await fetch(`${BASE}/radio/pair`, { method: "OPTIONS", headers: { Origin: "https://example.com" } })).headers.get("access-control-allow-origin"), "another site gets no Allow-Origin");
 const tokenOnly = await fetch(`${BASE}/radio/pair?token=${encodeURIComponent(TOKEN ?? "")}`, { method: "POST", body: JSON.stringify({ alg: "Ed25519" }) });
 check(tokenOnly.status === 400, "the shared token alone can't pair: 400, a Radio signs with its own key");

@@ -63,10 +63,13 @@ test("a Radio taken off a Channel hears it on that Channel", async () => {
   assert.equal(heard(onHall), 0);
 });
 
-test("removing a Radio through the Portal tells its connections", async () => {
+// Since #280 a removed Radio's connections are closed (RFC 0003, "Removal"), so it
+// reconnects and meets 410, rather than hearing channels and fetching a 410 list.
+test("removing a Radio through the Portal closes its connections, and no other Radio hears anything", async () => {
   const { w, kRadio, onKitchen, onHall } = await twoRadios();
   assert.equal((await w.call(`/portal/api/radios/${kRadio.ref}`, { method: "DELETE", as: "chris@example.com" })).status, 204);
-  assert.equal(heard(onKitchen), 1);
+  assert.equal(onKitchen.readyState, 3);
+  assert.equal(onHall.readyState, 1);
   assert.equal(heard(onHall), 0);
 });
 
