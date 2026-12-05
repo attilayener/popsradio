@@ -260,6 +260,19 @@ export const CASES = {
   },
   // Removing someone else (#339): B's Persons are no Person in A, 404; Pat has no role, so is 403 first.
   "DELETE /portal/api/people/:who": { on: "people", aimed: (t) => [{ path: `/portal/api/people/${encodeURIComponent(t.who)}`, method: "DELETE" }], refused: portalOnly(404) },
+  // Linking a Radio to a Person (#340): B's Radio, to one of A's own Persons, is no Radio in A.
+  "PUT /portal/api/radios/:ref/person": {
+    on: "radios",
+    aimed: (t) => [{ path: `/portal/api/radios/${t.ref}/person`, method: "PUT", body: { who: "pat@example.com", confirm: true } }],
+    refused: portalOnly(404),
+  },
+  "DELETE /portal/api/radios/:ref/person": { on: "radios", aimed: (t) => [{ path: `/portal/api/radios/${t.ref}/person`, method: "DELETE" }], refused: portalOnly(404) },
+  // Setting a Person's Channels (#340): B's Persons are no Person in A, even with A's own Channel.
+  "PUT /portal/api/people/:who/channels": {
+    on: "people",
+    aimed: (t, { a }) => [{ path: `/portal/api/people/${encodeURIComponent(t.who)}/channels`, method: "PUT", body: { channels: [a.kitchen.ref] } }],
+    refused: portalOnly(404),
+  },
   // My Channels (#339) names nothing: the credential's own role, Channels and Radios in A.
   "GET /portal/api/me": { implicit: () => [{ path: "/portal/api/me" }] },
   // Signing out a Radio (#339): B's Radio is no Radio of anyone's in A. Every role gets as far as that.

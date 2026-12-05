@@ -1,14 +1,15 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=339-mine";
-import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=339-mine";
-import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=339-mine";
-import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=339-mine";
-import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=339-mine";
-import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=339-mine";
-import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=339-mine";
-import { inviteFromUrl, withoutInvite, acceptedText, roleSetText } from "./portal.js?v=339-mine";
-import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=339-mine";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=340-link";
+import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=340-link";
+import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=340-link";
+import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=340-link";
+import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=340-link";
+import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=340-link";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=340-link";
+import { inviteFromUrl, withoutInvite, acceptedText, roleSetText } from "./portal.js?v=340-link";
+import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=340-link";
+import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=340-link";
 
 let accounts = []; // the Person's Accounts, with their role in each (#337)
 let current = null; // the chosen Account's id, which every call names
@@ -18,8 +19,10 @@ let channels = [];
 let radios = []; // the paired Radios (#206)
 let radiosLoaded = false;
 let pairing = null; // the code being added, once looked up
-let members = new Map(); // each live Channel's ref -> its Members, each {ref, name, model, on} (#280)
+let members = new Map(); // each live Channel's ref -> its Members, each {ref, name, model, person, on} (#280, #340)
 let editing = null; // the Radio whose Channels are being changed: {ref, ticked: Set of refs} (#280)
+let linking = null; // a link waiting for the Admin to confirm the Channels it gives: {ref, who, extra} (#340)
+let editingPerson = null; // the Person whose Channels are being changed: {who, ticked: Set of refs} (#340)
 let busy = false;
 let loaded = false;
 let changesLimit = CHANGES_FIRST; // how many recent changes to show (#253)
@@ -155,7 +158,10 @@ function membersBlock(c) {
       ...list.map((m) => el("li", {},
         el("span", { className: "radio-name", textContent: m.name }),
         el("span", { className: `presence${m.on ? " on" : ""}`, textContent: m.on ? "on now" : "not on now" }),
-        button("Take off", () => act(() => api.takeOff(c.ref, m.ref), `Took ${m.name} off ${c.name}. It hears about it at once.`), "btn small", `Take ${m.name} off ${c.name}`))));
+        // A linked Radio (#340) has its Person's Channels: changed on the People tab, not here.
+        m.person
+          ? el("span", { className: "small muted", textContent: `Follows ${m.person}'s Channels` })
+          : button("Take off", () => act(() => api.takeOff(c.ref, m.ref), `Took ${m.name} off ${c.name}. It hears about it at once.`), "btn small", `Take ${m.name} off ${c.name}`))));
     ul.setAttribute("aria-label", `Radios with ${c.name}`);
     block.append(ul);
   }
@@ -238,7 +244,7 @@ async function loadPeople() {
     if (asked !== current) return;
     say(`Couldn't load the Account's people. ${e.message}`, true);
   }
-  drawPeople();
+  draw(); // the People tab, and the Persons a Radio can be linked to (#340)
 }
 
 /** Runs one change to the Account's people, then draws what the service now says. */
@@ -301,12 +307,44 @@ function personItem(p) {
     head.append(roleBadge(p.role));
   }
   const li = el("li", {}, head, el("div", { className: "small muted", textContent: channelsText(p.role, p.channels ?? [], channels) }));
+  if (editingPerson?.who === p.who) {
+    li.append(personChannelsEditor(p));
+    return li;
+  }
+  const actions = el("div", { className: "actions" });
+  // A Person with no role's Channels (#340): their linked Radios follow.
+  if (p.role === "none") {
+    actions.append(button("Channels…", () => { say(""); editingPerson = { who: p.who, ticked: new Set(p.channels ?? []) }; draw(); }, "btn small", `Change ${p.who}'s Channels`));
+  }
   // Removing someone (#339): an Owner anyone else, an Admin a Person with no role.
   if (mayRemove(myRole(), p, who)) {
-    li.append(el("div", { className: "actions" },
-      button("Remove…", () => confirm(removePersonWarning(p.who), "Remove", () => actPeople(() => api.removePerson(p.who), `Removed ${p.who}, and their Radios in this Account.`)), "btn small danger", `Remove ${p.who}`)));
+    actions.append(button("Remove…", () => confirm(removePersonWarning(p.who), "Remove", () => actPeople(() => api.removePerson(p.who), `Removed ${p.who}, and their Radios in this Account.`)), "btn small danger", `Remove ${p.who}`));
   }
+  if (actions.children.length) li.append(actions);
   return li;
+}
+
+/** A Person with no role's Channels, ticked (#340). Saving changes their linked Radios' lists too. */
+function personChannelsEditor(p) {
+  const ticks = el("div", { className: "ticks" },
+    ...inOrder(channels).live.map((c) => {
+      const box = el("input", { type: "checkbox", value: c.ref, checked: editingPerson.ticked.has(c.ref) });
+      box.onchange = () => (box.checked ? editingPerson.ticked.add(c.ref) : editingPerson.ticked.delete(c.ref));
+      return el("label", {}, box, c.name);
+    }));
+  const form = el("form", { className: "channels-editor" },
+    el("fieldset", {}, el("legend", { textContent: `${p.who}'s Channels` }), ticks),
+    el("p", { className: "small muted", textContent: "Radios linked to them follow these Channels at once." }),
+    el("div", { className: "row" },
+      el("button", { type: "submit", className: "btn small primary", textContent: "Save", disabled: busy }),
+      button("Cancel", () => { editingPerson = null; say(""); draw(); })));
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const chosen = tickedInOrder(channels, editingPerson.ticked);
+    editingPerson = null;
+    actPeople(() => api.setPersonChannels(p.who, chosen), `Saved ${p.who}'s Channels. Their Radios hear about it at once.`).then(loadRadios);
+  };
+  return form;
 }
 
 function inviteItem(i) {
@@ -407,17 +445,64 @@ function radioItem(r) {
     el("div", { className: "head" },
       el("span", { className: "radio-name", textContent: r.name }),
       el("span", { className: "model", textContent: r.model ?? "" })),
-    el("p", { className: "on" }, el("span", { className: "muted", textContent: "Channels: " }), radioChannelsText(r)),
+    el("p", { className: "on" }, el("span", { className: "muted", textContent: `${linkedText(r) ?? "Channels"}: ` }), radioChannelsText(r)),
     el("p", { className: "small muted" }, "Added by ", adminText(r.addedBy), ", ", when));
   if (editing?.ref === r.ref) {
     li.append(channelsEditor(r));
     return li;
   }
+  // A linked Radio (#340) follows its Person's Channels, so they aren't edited here.
   li.append(el("div", { className: "actions" },
-    button("Channels…", () => { say(""); editing = { ref: r.ref, ticked: new Set(r.channels.map((c) => c.ref)) }; draw(); }, "btn small", `Change ${r.name}'s Channels`),
+    ...(editsOwnChannels(r) ? [button("Channels…", () => { say(""); editing = { ref: r.ref, ticked: new Set(r.channels.map((c) => c.ref)) }; draw(); }, "btn small", `Change ${r.name}'s Channels`)] : []),
     button("Rename", () => startRadioRename(li, r), "btn small", `Rename ${r.name}`),
+    ...(r.person ? [button("Unlink", () => act(() => api.unlinkRadio(r.ref), `Unlinked ${r.name} from ${r.person}. It keeps the Channels it has.`), "btn small", `Unlink ${r.name} from ${r.person}`)] : []),
     button("Remove…", () => confirmRemove(r), "btn small danger", `Remove ${r.name}`)));
+  li.append(linking?.ref === r.ref ? linkConfirm(r) : linkRow(r));
   return li;
+}
+
+/** Linking the Radio to a Person (#340): pick one, then Link. */
+function linkRow(r) {
+  const choices = linkChoices(people, r);
+  if (!choices.length) return el("span");
+  const select = el("select", { disabled: busy }, ...choices.map((p) => el("option", { value: p.who, textContent: p.who })));
+  select.setAttribute("aria-label", `Person to link ${r.name} to`);
+  return el("div", { className: "row link-person" },
+    el("span", { className: "small muted", textContent: r.person ? "Link to someone else:" : "Link to a Person:" }), select,
+    button("Link", () => linkTo(r, select.value), "btn small", `Link ${r.name}`));
+}
+
+/** Links the Radio; a link that gives the Person Channels asks first. */
+async function linkTo(r, person, confirmed = false) {
+  if (busy) return;
+  let extra = null;
+  let linked = false;
+  await act(async () => {
+    try {
+      await api.linkRadio(r.ref, person, confirmed);
+      linking = null;
+      linked = true;
+    } catch (e) {
+      extra = linkExtra(e);
+      if (!extra) throw e;
+    }
+  });
+  if (extra) {
+    linking = { ref: r.ref, who: person, extra };
+    draw();
+  } else if (linked) {
+    say(`Linked ${r.name} to ${person}. It has their Channels now, and hears about it at once.`);
+    loadPeople(); // the Person may have been given Channels
+  }
+}
+
+/** The confirm a link that gives the Person Channels waits on. */
+function linkConfirm(r) {
+  return el("div", { className: "note link-confirm" },
+    el("p", { textContent: linkConfirmText(r.name, linking.who, linking.extra) }),
+    el("div", { className: "row" },
+      button("Give them and link", () => linkTo(r, linking.who, true), "btn small primary"),
+      button("Cancel", () => { linking = null; say(""); draw(); })));
 }
 
 /** The Account's Channels in use, ticked if the Radio has them (#280). */
@@ -670,6 +755,8 @@ function openAccount() {
   radiosLoaded = false;
   members = new Map();
   editing = null;
+  linking = null;
+  editingPerson = null;
   changesLimit = CHANGES_FIRST;
   draw();
   $("changes").replaceChildren();

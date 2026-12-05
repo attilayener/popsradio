@@ -11,6 +11,7 @@ import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inv
 import { asCode, codeProblem, radioNameProblem, agoText, foundText, tickedInOrder, radioChannelsText, removeWarning, CODE_ALPHABET } from "./portal.js";
 import { hasChannel, notMembers, membersText, channelsEditorNote } from "./portal.js";
 import { mayRemove, removePersonWarning, signOutWarning, myAccounts, myChannelsNote, myRadiosNote } from "./portal.js";
+import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js";
 
 const ch = (ref, name, position, archived = false) => ({ ref, name, position, archived });
 
@@ -581,4 +582,64 @@ test("removing a Person, their Radios going with them, and signing out are worde
   assert.equal(changeText(e("removed Radio", "Pat's R1", { person: "pat@x.nz" })), "removed Radio Pat's R1 with pat@x.nz");
   assert.deepEqual(changeParts(e("removed Radio", "Pat's R1", { person: "pat@x.nz" })), ["removed Radio ", { radio: "Pat's R1" }, " with ", { person: "pat@x.nz" }]);
   assert.equal(changeText(e("signed out Radio", "Pat's R1", { person: "pat@x.nz" })), "signed out Radio Pat's R1");
+});
+
+// Linking a paired Radio to a Person (#340).
+
+test("linking, unlinking and a Person's Channels go to their routes; a refused link carries its extra Channels", async () => {
+  const ref = "e".repeat(32);
+  const extra = [{ ref: "s".repeat(32), name: "shed" }];
+  const f = fakeFetch({ status: 409, body: { error: "Linking gives them Channels they don't have: confirm to give them these too", extra } }, { body: { ref } }, { body: { ref } }, { body: { who: "pat@x.nz", role: "none", channels: [] } });
+  const api = portalApi(f, () => "acct");
+  const refused = await api.linkRadio(ref, "pat@x.nz").catch((e) => e);
+  assert.equal(refused.status, 409);
+  assert.deepEqual(linkExtra(refused), extra);
+  assert.deepEqual(await api.linkRadio(ref, "pat@x.nz", true), { ref });
+  await api.unlinkRadio(ref);
+  await api.setPersonChannels("pat@x.nz", ["k".repeat(32)]);
+  assert.deepEqual(f.calls, [
+    { url: `/portal/api/radios/${ref}/person`, method: "PUT", body: { who: "pat@x.nz" }, account: "acct" },
+    { url: `/portal/api/radios/${ref}/person`, method: "PUT", body: { who: "pat@x.nz", confirm: true }, account: "acct" },
+    { url: `/portal/api/radios/${ref}/person`, method: "DELETE", body: undefined, account: "acct" },
+    { url: "/portal/api/people/pat%40x.nz/channels", method: "PUT", body: { channels: ["k".repeat(32)] }, account: "acct" },
+  ]);
+  assert.equal(linkExtra(new Error("other")), null, "any other refusal has no extra Channels");
+});
+
+test("a linked Radio says whose Channels it has; per-Radio editing is off for it", () => {
+  const radio = { name: "Pat's R1", channels: [{ ref: "k", name: "kitchen" }], person: "pat@x.nz" };
+  assert.equal(linkedText(radio), "Channels from pat@x.nz");
+  assert.equal(linkedText({ ...radio, person: null }), null);
+  assert.equal(editsOwnChannels(radio), false);
+  assert.equal(editsOwnChannels({ ...radio, person: null }), true);
+  // A Channel can't add a linked Radio: it follows its Person's Channels.
+  const radios = [{ ref: "a", name: "Spare", channels: [], person: null }, { ref: "b", name: "Pat's R1", channels: [], person: "pat@x.nz" }];
+  assert.deepEqual(notMembers(radios, "k").map((r) => r.name), ["Spare"]);
+});
+
+test("the Persons a Radio can be linked to: everyone but the one it follows, Owners first", () => {
+  const people = [{ who: "pat@x.nz", role: "none" }, { who: "chris@x.nz", role: "owner" }, { who: "nan@x.nz", role: "none" }];
+  assert.deepEqual(linkChoices(people, { person: null }).map((p) => p.who), ["chris@x.nz", "nan@x.nz", "pat@x.nz"]);
+  assert.deepEqual(linkChoices(people, { person: "pat@x.nz" }).map((p) => p.who), ["chris@x.nz", "nan@x.nz"]);
+});
+
+test("the link confirm names the Channels the Person would gain", () => {
+  assert.equal(
+    linkConfirmText("Spare", "pat@x.nz", [{ name: "shed" }, { name: "loft" }]),
+    "Linking Spare gives pat@x.nz shed and loft too, and every Radio linked to them follows. Give them these Channels?",
+  );
+  assert.equal(
+    linkConfirmText("Spare", "pat@x.nz", [{ name: "shed" }]),
+    "Linking Spare gives pat@x.nz shed too, and every Radio linked to them follows. Give them this Channel?",
+  );
+});
+
+test("linking, unlinking and a Person's Channels are worded in Recent changes", () => {
+  const e = (action, name, more = {}) => ({ at: "2026-12-05T01:00:00.000Z", admin: "ada@x.nz", action, ref: "r", name, ...more });
+  assert.equal(changeText(e("linked Radio", "Spare", { person: "pat@x.nz", order: [] })), "linked Radio Spare to pat@x.nz");
+  assert.equal(changeText(e("linked Radio", "Spare", { person: "pat@x.nz", order: ["shed"] })), "linked Radio Spare to pat@x.nz, giving them shed");
+  assert.deepEqual(changeParts(e("linked Radio", "Spare", { person: "pat@x.nz", order: ["shed"] })), ["linked Radio ", { radio: "Spare" }, " to ", { person: "pat@x.nz" }, ", giving them ", { name: "shed" }]);
+  assert.equal(changeText(e("unlinked Radio", "Spare", { person: "pat@x.nz" })), "unlinked Radio Spare from pat@x.nz");
+  assert.equal(changeText(e("changed Person Channels", "pat@x.nz", { ref: null, order: ["kitchen", "hall"] })), "gave pat@x.nz the Channels kitchen, hall");
+  assert.equal(changeText(e("changed Person Channels", "pat@x.nz", { ref: null, order: [] })), "took pat@x.nz's Channels away");
 });

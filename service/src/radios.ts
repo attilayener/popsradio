@@ -85,8 +85,8 @@ export interface Waiting {
   nonces: { nonce: string; at: number }[];
 }
 
-/** Why an Admin's claim, change or removal was refused. */
-export type Refused = "bad code" | "no code" | "bad name" | "taken" | "bad channels" | "unknown";
+/** Why an Admin's claim, change or removal was refused. "linked": its Channels are its Person's (#340), not its own to change. */
+export type Refused = "bad code" | "no code" | "bad name" | "taken" | "bad channels" | "unknown" | "linked";
 
 /** An Admin's change to a paired Radio (#280): a new name, or the Channels it is on. */
 export type RadioEdit = { name: string } | { channels: string[] };
@@ -96,6 +96,7 @@ export interface MemberEntry {
   ref: string;
   name: string;
   model: string | null;
+  person: string | null; // the Person whose Channels it follows (#340), or null
 }
 
 interface Row {
@@ -128,7 +129,7 @@ export type Recorder = (
 ) => void;
 
 /** What happened to a Radio, as the record of changes says it. */
-export type RadioAction = "added Radio" | "removed Radio" | "renamed Radio" | "changed Radio Channels" | "signed out Radio";
+export type RadioAction = "added Radio" | "removed Radio" | "renamed Radio" | "changed Radio Channels" | "signed out Radio" | "linked Radio" | "unlinked Radio";
 
 export class Radios {
   private sql: Sql;
@@ -261,8 +262,10 @@ export class Radios {
     const unfit = this.checkClaim(name, channels, row.ref);
     if (unfit !== null) return unfit;
     const now = this.now();
+    // Added again by its code with Channels of its own, it no longer follows a Person (#340): that is its own entry.
+    if (row.person !== null) this.record(admin, "unlinked Radio", { ref: row.ref, name: row.name ?? name, person: row.person });
     this.sql.exec(
-      "UPDATE radios SET state = ?, name = ?, channels = ?, code = NULL, expires = NULL, added_by = ?, added_at = ? WHERE ref = ?",
+      "UPDATE radios SET state = ?, name = ?, channels = ?, code = NULL, expires = NULL, added_by = ?, added_at = ?, person = NULL WHERE ref = ?",
       PAIRED,
       name,
       JSON.stringify(channels),
@@ -408,6 +411,7 @@ export class Radios {
       this.record(admin, "renamed Radio", { ref, name: change.name, from: row.name! });
       return this.entry(this.byRef(ref)!);
     }
+    if (row.person !== null) return "linked";
     const all = this.sql.exec<{ ref: string; name: string; archived: number }>("SELECT ref, name, archived FROM channels ORDER BY position").toArray();
     const wanted = new Set(change.channels);
     if (wanted.size !== change.channels.length || ![...wanted].every((c) => all.some((a) => a.ref === c && a.archived === 0))) return "bad channels";
@@ -426,8 +430,41 @@ export class Radios {
     return this.sql
       .exec<Row>("SELECT * FROM radios WHERE state = ? ORDER BY name", PAIRED)
       .toArray()
-      .filter((r) => (JSON.parse(r.channels) as string[]).includes(channelRef))
-      .map((r) => ({ ref: r.ref, name: r.name!, model: r.model }));
+      .filter((r) => this.channelRefs(r).includes(channelRef))
+      .map((r) => ({ ref: r.ref, name: r.name!, model: r.model, person: r.person }));
+  }
+
+  /** Whether the paired Radio `ref` follows a Person's Channels (#340): "unknown" for no such paired Radio. */
+  personOf(ref: string): string | null | "unknown" {
+    const row = this.byRef(ref);
+    return row && row.state === PAIRED ? row.person : "unknown";
+  }
+
+  /**
+   * Links a paired Radio to `person` (#340): from now on its Channels are theirs, live. Its
+   * own Channels are kept, unused, until it is unlinked. One `linked Radio` entry, with
+   * `order` the names of the Channels the Person was given with it (the caller gave them).
+   * #320's Radio signed in for a Person is the same link.
+   */
+  link(ref: string, person: string, by: string, gave: string[]): RadioEntry | "unknown" {
+    const row = this.byRef(ref);
+    if (!row || row.state !== PAIRED) return "unknown";
+    this.sql.exec("UPDATE radios SET person = ? WHERE ref = ?", person.toLowerCase(), ref);
+    this.record(by, "linked Radio", { ref, name: row.name!, person: person.toLowerCase(), order: gave });
+    return this.entry(this.byRef(ref)!);
+  }
+
+  /**
+   * Unlinks a paired Radio from its Person (#340): it keeps the Channels it had from them,
+   * as its own, so its list doesn't change. One `unlinked Radio` entry.
+   */
+  unlink(ref: string, by: string): RadioEntry | "unknown" | "not linked" {
+    const row = this.byRef(ref);
+    if (!row || row.state !== PAIRED) return "unknown";
+    if (row.person === null) return "not linked";
+    this.sql.exec("UPDATE radios SET channels = ?, person = NULL WHERE ref = ?", JSON.stringify(this.channelRefs(row)), ref);
+    this.record(by, "unlinked Radio", { ref, name: row.name!, person: row.person });
+    return this.entry(this.byRef(ref)!);
   }
 
   /** The refs of a paired Radio's Channels in use, or "unknown" for no such paired Radio. */
@@ -452,7 +489,24 @@ export class Radios {
   /** A Radio's Channels that are still in use, in its order: an archived Channel is off every Radio. */
   private liveChannels(row: Row): { ref: string; name: string }[] {
     const names = new Map(this.sql.exec<{ ref: string; name: string }>("SELECT ref, name FROM channels WHERE archived = 0").toArray().map((c) => [c.ref, c.name]));
-    return (JSON.parse(row.channels) as string[]).filter((c) => names.has(c)).map((ref) => ({ ref, name: names.get(ref)! }));
+    return this.channelRefs(row).filter((c) => names.has(c)).map((ref) => ({ ref, name: names.get(ref)! }));
+  }
+
+  /**
+   * A Radio's Channels' refs: its own, or, linked to a Person (#340), theirs, live, in the
+   * Account's order. A Person with no role has the Channels they were given; an Owner or
+   * Admin has every one in use (an archived one isn't theirs to keep through an unlink).
+   * Only an Account's store has Persons: a waiting key is never linked.
+   */
+  private channelRefs(row: Row): string[] {
+    if (row.person === null) return JSON.parse(row.channels) as string[];
+    const role = this.sql.exec<{ role: string }>("SELECT role FROM people WHERE who = ?", row.person).toArray()[0]?.role;
+    if (role === undefined) return [];
+    const q =
+      role === "none"
+        ? this.sql.exec<{ ref: string }>("SELECT c.ref FROM person_channels p JOIN channels c ON c.ref = p.ref WHERE p.who = ? ORDER BY c.position", row.person)
+        : this.sql.exec<{ ref: string }>("SELECT ref FROM channels WHERE archived = 0 ORDER BY position");
+    return q.toArray().map((r) => r.ref);
   }
 
   private asPaired(r: Row): PairedRadio {

@@ -116,8 +116,8 @@ test("a Channel's Members: the Radios with it, by name, and which are on it now"
   assert.equal(r.status, 200);
   assert.deepEqual(r.body, {
     list: [
-      { ref: s.radio.ref, name: "Kitchen R1", model: "R1", on: false },
-      { ref: s.puck.ref, name: "Puck", model: "R1", on: true },
+      { ref: s.radio.ref, name: "Kitchen R1", model: "R1", person: null, on: false },
+      { ref: s.puck.ref, name: "Puck", model: "R1", person: null, on: true },
     ],
   });
   assert.deepEqual((await s.portal(`/channels/${s.shed.ref}/members`)).body, { list: [] });

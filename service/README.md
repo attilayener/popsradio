@@ -182,6 +182,7 @@ Each Person has a role in each Account they're in, kept in the Account's own reg
 | `DELETE /people/<who>`: leaving (yourself) | yes | yes | yes |
 | `DELETE /people/<who>`: removing someone else (#339): an Admin, a plain Person only | yes | yes | 403 |
 | `GET /me`, `DELETE /me/radios/<ref>` (#339): your own view and your own Radios | yes | yes | yes |
+| `PUT`/`DELETE /radios/<ref>/person`, `PUT /people/<who>/channels` (#340) | yes | yes | 403 |
 
 - **`GET /portal/api/accounts`** answers `{"who", "list": [{"account", "name", "role"}, …]}`: every Account the Person is in, oldest first, with their role in each. `name` is null until naming an Account arrives with its Invite. It acts in no Account, so a Person in none gets an empty list.
 - **Every other route acts in one Account**: the one named in the **`Pops-Account`** header (its `account` id from the list), or, with none named, the one Account the Person is in. In several and naming none: **400**. Naming one they aren't in, or one that doesn't exist: **404 `No such Account`**, the same as an Account that isn't there.
@@ -222,7 +223,19 @@ A paired Radio can be **linked to a Person**: its `person` (the Person's email, 
 | `GET /me` | My Channels: `{"who", "role", "channels": [{"ref", "name"}, …], "radios": [Radio, …]}`. A plain Person's Channels in use in the Account's order (an Owner's or Admin's are every one in use), and the Radios linked to them. Their Accounts are `GET /accounts` |
 | `DELETE /me/radios/<ref>` | Signs one of your own Radios out: 204, removed and closed as above, and one `signed out Radio` entry by you. 404 for a Radio that isn't linked to you in this Account, whatever your role |
 
-The register removes the Person, their Radios and writes every entry in one call, then the directory forgets the Person in that Account, then the Radios' connections are closed. A refused request writes nothing. `test/remove-person.test.mjs` runs these through the Worker with Radios paired for real and real Channel objects.
+The register removes the Person, their Radios and writes every entry in one call, then the Radios' connections are closed, then the directory forgets the Person in that Account. A refused request writes nothing. `test/remove-person.test.mjs` runs these through the Worker with Radios paired for real and real Channel objects.
+
+### Linking a paired Radio to a Person (#340)
+
+A Radio linked to a Person **follows their Channels, live**: a Person with no role's given Channels, or, for an Owner or Admin, every Channel in use, in the Account's order. Its list, ETag and `{"t":"channels"}` come from theirs, through `changed()` like any other change. Its own Channels can't be set while it is linked: `PATCH /radios/<ref>` with `channels`, and a Channel's `PUT`/`DELETE …/members/<ref>`, are **409**. Renaming it works as for any Radio. Adding it again by its Pairing code, with Channels of its own, unlinks it.
+
+| Request (under `/portal/api`) | Who | Does |
+|---|---|---|
+| `PUT /radios/<ref>/person` `{"who", "confirm"?}` | Owner, Admin | Links it: 200 Radio, with `person`. If that would give a Person with no role Channels they don't have, **409** `{"error", "extra": [{"ref", "name"}, …]}` and nothing is written, unless `"confirm": true`, which gives them those Channels in the same step. One `linked Radio` entry (`person`, and `order` the names of the Channels they were given, empty for none). Linking it to the Person it follows already changes nothing. 404 for no such Radio or Person in the Account |
+| `DELETE /radios/<ref>/person` | Owner, Admin | Unlinks it: 200 Radio. It keeps the Channels it had from them, as its own, so its list doesn't change. One `unlinked Radio` entry. 409 if it follows no one |
+| `PUT /people/<who>/channels` `{"channels": [ref, …]}` | Owner, Admin | A Person with no role's Channels, live ones each once: 200 `{"who", "role", "channels"}`. One `changed Person Channels` entry (`name` the Person, `order` their Channels' names now), or none if they're the same. Every Radio linked to them follows and hears `channels`. 409 for an Owner or Admin, who has every Channel; 404 not in the Account |
+
+A Channel's Members (`GET /channels/<ref>/members`) carry `person` too. `test/link-radio.test.mjs` runs these through the Worker with Radios paired for real and real Channel objects.
 
 ## The Account's Channels (#203)
 
@@ -282,7 +295,7 @@ A Change is `{"at", "admin", "action", "ref", "name"}`, and sometimes `from`, `o
 
 - `at`: when, as an ISO time (`2026-12-05T01:02:03.456Z`)
 - `admin`: who. The email from Access's token; `service:<client id>` for an Access service token, which has no email; `local` for `/admin/channels`; or `system` for what the service does itself (#334)
-- `action`: `created`, `renamed`, `reordered`, `archived`, `brought back` or `deleted`; for a Radio, `added Radio` or `removed Radio`; `role changed` or `left` (#337, see Roles); `removed`, and `signed out Radio` (#339, see Removing a Person: a Radio's entry names its Person in `person`); `added`, `invite made`, `invite sent`, `invite revoked` or `invite used` (#338, see Bringing people in: `name` is the Person or the Invite's email, `role` the role given); and, by `system`, `moved in` (once, when today's Account moved into its own register; `ref` and `name` null) or `added` (an Owner added from `FIRST_ACCOUNT_OWNERS` or `FIRST_ACCOUNT_SCRIPTS`; `name` is who)
+- `action`: `created`, `renamed`, `reordered`, `archived`, `brought back` or `deleted`; for a Radio, `added Radio` or `removed Radio`; `role changed` or `left` (#337, see Roles); `removed`, and `signed out Radio` (#339, see Removing a Person: a Radio's entry names its Person in `person`); `linked Radio`, `unlinked Radio` and `changed Person Channels` (#340, see Linking a paired Radio); `added`, `invite made`, `invite sent`, `invite revoked` or `invite used` (#338, see Bringing people in: `name` is the Person or the Invite's email, `role` the role given); and, by `system`, `moved in` (once, when today's Account moved into its own register; `ref` and `name` null) or `added` (an Owner added from `FIRST_ACCOUNT_OWNERS` or `FIRST_ACCOUNT_SCRIPTS`; `name` is who)
 - `ref` and `name`: the Channel (or the Radio), by its reference and its name after the change (on `deleted`, its name when it was deleted). On `role changed` and `left`, `ref` is null and `name` is the Person
 - `from`: on `renamed`, its name before; on `role changed`, the Person's role before
 - `role`: on `role changed`, the Person's role after; on `added` by a Person and on an Invite's entries, the role given
