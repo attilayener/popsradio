@@ -25,11 +25,11 @@ final class RadioStateTests: XCTestCase {
         return RepoSources.matches(#"^\|[^|]*\|[^|]*\| [A-Za-z ]+, ([A-Z…][A-Z …]*?)(?: and their name)? \|$"#, in: table).map { $0[0] }
     }
 
-    static let every: [RadioState] = [.connecting, .ready, .asking, .talking, .listening(talker: "Nana"), .wait, .notConnected]
+    static let every: [RadioState] = [.connecting, .ready, .asking, .talking, .listening(talker: "Nana"), .wait, .notConnected, .closed]
 
     func testEveryStateInTheTableHasOne() throws {
         let words = try tableWords()
-        XCTAssertEqual(Set(words), ["CONNECTING", "NOT CONNECTED", "…", "TALKING", "WAIT", "LISTENING", "READY"])
+        XCTAssertEqual(Set(words), ["CONNECTING", "NOT CONNECTED", "…", "TALKING", "WAIT", "LISTENING", "READY", "CLOSED"])
         XCTAssertEqual(Set(Self.every.map(\.look.word)), Set(words))
     }
 
@@ -46,7 +46,7 @@ final class RadioStateTests: XCTestCase {
                 XCTAssertEqual(look.text, 0xFFFFFF, "\(look.word): white text")
             }
         }
-        XCTAssertEqual(doc.backgrounds.count, 5, "CONNECTING, READY, …, TALKING and LISTENING")
+        XCTAssertEqual(doc.backgrounds.count, 6, "CONNECTING, CLOSED, READY, …, TALKING and LISTENING")
     }
 
     func testTheValuesThemselves() {
@@ -57,6 +57,7 @@ final class RadioStateTests: XCTestCase {
         XCTAssertEqual(RadioState.listening(talker: "Nana").look, ScreenLook(word: "LISTENING", background: 0x2E7D32, text: 0xFFFFFF))
         XCTAssertEqual(RadioState.wait.look, ScreenLook(word: "WAIT", background: 0xC77C02, text: 0x1C1C1C))
         XCTAssertEqual(RadioState.notConnected.look, ScreenLook(word: "NOT CONNECTED", background: 0xC77C02, text: 0x1C1C1C))
+        XCTAssertEqual(RadioState.closed.look, ScreenLook(word: "CLOSED", background: 0x555555, text: 0xFFFFFF))
     }
 
     func testListeningSaysWho() {

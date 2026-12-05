@@ -15,6 +15,9 @@ public enum RadioState: Equatable, Sendable {
     /// The button is down with no connection, or the service refused this Radio for good (a
     /// wrong token, a Channel gone) and it won't join until a person acts.
     case notConnected
+    /// The Radio's Account is closed (RFC 0008; docs/client-behaviour.md, "Account closed"):
+    /// grey as CONNECTING, but no connection is coming until it opens again.
+    case closed
 
     /// The state to show. The Floor's comes first; LISTENING only while on the Channel.
     public static func of(channel: ChannelSession.Screen, talk: TalkScreen?, listeningTo: String?) -> RadioState {
@@ -43,6 +46,7 @@ public enum RadioState: Equatable, Sendable {
         // White on the amber is only about 3:1, so it takes dark text.
         case .wait: return ScreenLook(word: "WAIT", background: ScreenLook.amber, text: ScreenLook.darkText)
         case .notConnected: return ScreenLook(word: "NOT CONNECTED", background: ScreenLook.amber, text: ScreenLook.darkText)
+        case .closed: return ScreenLook(word: "CLOSED", background: 0x555555)
         }
     }
 
@@ -57,7 +61,7 @@ public enum RadioState: Equatable, Sendable {
     /// CONNECTED, which may be a refusal that lasts until a person acts.
     public var keepsScreenOn: Bool {
         switch self {
-        case .connecting, .ready, .notConnected: return false
+        case .connecting, .ready, .notConnected, .closed: return false
         case .asking, .talking, .listening, .wait: return true
         }
     }
