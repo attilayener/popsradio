@@ -1,7 +1,7 @@
 // The beta programme (spec #327, "Beta Applications" and "Steward area"): anyone applies
 // from the site's beta page, and Stewards review the Applications in the Portal's Beta
 // area. Applications live in the directory, outside every Account (ADR 0002); every
-// Steward action, and every Application made, writes an entry in the Steward record,
+// Steward action, every Application made or withdrawn, and every erasure writes one entry in the Steward record,
 // which is separate from every Account's record of changes. Pop's Radio's own, not
 // Overline. Every answer is JSON, but a refused Steward route's.
 //
@@ -17,6 +17,14 @@
 //                          says no; 503 if Turnstile couldn't be asked. A refused one keeps
 //                          nothing of the applicant's and records nothing; a counted try is
 //                          kept for the hour, by its address's salted hash only
+//   POST /beta/withdraw    {"token"} (from the withdraw link) → 200 {"status": "withdrawn"} (#332).
+//                          404 for no such link; 410 if withdrawn already; 409 once joined.
+//                          A wrong or used link changes nothing
+//
+// Declined and withdrawn Applications are erased, with their notes, 90 days after they
+// became so (#332): every Applications call in the directory sweeps first, so none is read
+// after its time, and a Durable Object alarm sweeps when the next is due, so one nobody
+// asks about is erased on time too. Each erasure writes an `erased` entry by `service`.
 //
 // An Application is {"name", "email", "country" (ISO 3166 alpha-2, such as "NZ"), "city",
 // "heard" (how they heard of Pop's Radio), "group" (family, team, friends or other),
@@ -29,7 +37,14 @@
 // rest, for Stewards only: anyone else, signed in or not, a Radio or nobody, gets the 404
 // a path in no route gets, as if there were no Beta area.
 //
-//   GET  /beta/applications           {"list": [Summary, …]}, newest first
+//   GET   /beta/applications?status=&country=
+//                                     {"list": [Summary, …]}, newest first: with a status or a
+//                                     country (its code), those only (#332). 400 for another
+//   GET   /beta/applications/<id>     Application in full, with "notes": [{"by", "at", "text"}, …],
+//                                     oldest first (#332)
+//   PATCH /beta/applications/<id>     {"status": "approved"|"declined"} → Application. 409 if it has
+//                                     that status already, or is withdrawn, invited or joined
+//   POST  /beta/applications/<id>/notes  {"text"} (1 to 2000) → 201 Note: private, Stewards only
 //   GET  /beta/record?limit=N         {"list": [{"at", "by", "action", "application"}, …]}: the
 //                                     Steward record, newest first; N 1 to 500, default 50
 //
@@ -88,9 +103,19 @@ export type Summary = Pick<Application, "id" | "made" | "status" | "changed" | "
 export interface RecordEntry {
   at: string;
   by: string;
-  action: "applied";
+  action: "applied" | "noted" | "approved" | "declined" | "withdrawn" | "erased";
   application: string;
 }
+
+/** A Steward's private note on an Application: who wrote it, when, and what. */
+export interface Note {
+  by: string;
+  at: string;
+  text: string;
+}
+
+/** The longest a note may be. */
+export const NOTE_MAX = 2000;
 
 /** How many tries to apply one IP address gets in an hour. */
 export const BETA_TRIES = 5;
@@ -183,6 +208,8 @@ export async function betaPublic(request: Request, env: Env, url: URL): Promise<
       return request.method === "GET" ? json({ siteKey: siteKey(env) }, 200, h) : json({ error: "Only GET" }, 405, h);
     case "/beta/apply":
       return request.method === "POST" ? apply(request, env, h) : json({ error: "Only POST" }, 405, h);
+    case "/beta/withdraw":
+      return request.method === "POST" ? withdraw(request, env, h) : json({ error: "Only POST" }, 405, h);
     default:
       return json({ error: "Not found" }, 404, h);
   }
@@ -212,6 +239,24 @@ async function apply(request: Request, env: Env, h: Record<string, string>): Pro
   return json({ withdraw }, 201, h);
 }
 
+const WITHDRAW_REFUSED = {
+  unknown: [404, "No such application. Check the link: it may have been erased"],
+  withdrawn: [410, "This application was withdrawn already"],
+  joined: [409, "You've joined already, so there's no application to withdraw"],
+} as const;
+
+/**
+ * The applicant withdraws by their link's token (#332): the Application is withdrawn, and
+ * erased 90 days later. A wrong token, or one used already, changes nothing.
+ */
+async function withdraw(request: Request, env: Env, h: Record<string, string>): Promise<Response> {
+  const b = await body(request);
+  if (typeof b?.token !== "string" || b.token.length === 0 || b.token.length > 100) return json({ error: "Give token: the one in your withdraw link" }, 400, h);
+  const done = await directory(env).withdraw(await hashOf(b.token), now(env));
+  if (done !== "done") return json({ error: WITHDRAW_REFUSED[done][1] }, WITHDRAW_REFUSED[done][0], h);
+  return json({ status: "withdrawn" }, 200, h);
+}
+
 /** A Steward's request: who, as the Steward record names them. */
 export interface StewardCtx {
   request: Request;
@@ -228,10 +273,53 @@ export interface StewardRoute {
 }
 
 /** Every Steward route. */
+const ID = "([0-9a-f]{32})";
+
 export const STEWARD_ROUTES: readonly StewardRoute[] = [
-  { method: "GET", path: /^\/applications$/, run: async (c) => json({ list: await directory(c.env).applications() }) },
+  { method: "GET", path: /^\/applications$/, run: list },
+  { method: "GET", path: new RegExp(`^/applications/${ID}$`), run: read },
+  { method: "PATCH", path: new RegExp(`^/applications/${ID}$`), run: decide },
+  { method: "POST", path: new RegExp(`^/applications/${ID}/notes$`), run: note },
   { method: "GET", path: /^\/record$/, run: record },
 ];
+
+const NO_APPLICATION = () => json({ error: "No such Application" }, 404);
+
+/** The Applications, newest first: with `?status=` and `?country=`, those only (#332). */
+async function list(c: StewardCtx): Promise<Response> {
+  const status = c.url.searchParams.get("status");
+  const country = c.url.searchParams.get("country");
+  if (status !== null && !STATUSES.includes(status as Status)) return json({ error: `status is one of ${STATUSES.join(", ")}` }, 400);
+  if (country !== null && !/^[A-Z]{2}$/.test(country)) return json({ error: "country is a two-letter code, such as NZ" }, 400);
+  const filter = { ...(status !== null && { status: status as Status }), ...(country !== null && { country }) };
+  return json({ list: await directory(c.env).applications(now(c.env), filter) });
+}
+
+/** An Application in full, with its notes (#332). */
+async function read(c: StewardCtx, [, id]: RegExpExecArray): Promise<Response> {
+  const a = await directory(c.env).readApplication(id, now(c.env));
+  return a ? json(a) : NO_APPLICATION();
+}
+
+/** A Steward approves or declines (#332): {"status": "approved"|"declined"} → the Application. */
+async function decide(c: StewardCtx, [, id]: RegExpExecArray): Promise<Response> {
+  const b = await body(c.request);
+  if (b?.status !== "approved" && b?.status !== "declined") return json({ error: "Give status: approved or declined" }, 400);
+  const done = await directory(c.env).decide(id, b.status, c.by, now(c.env));
+  if (done === "unknown") return NO_APPLICATION();
+  if (done === "already") return json({ error: `It's ${b.status} already` }, 409);
+  if (done === "too late") return json({ error: "It's withdrawn, invited or joined: it can't be approved or declined now" }, 409);
+  return json(done);
+}
+
+/** A Steward adds a private note (#332): {"text"} → 201 Note. */
+async function note(c: StewardCtx, [, id]: RegExpExecArray): Promise<Response> {
+  const b = await body(c.request);
+  const text = typeof b?.text === "string" ? b.text.trim() : "";
+  if (text.length === 0 || text.length > NOTE_MAX) return json({ error: `Give text: 1 to ${NOTE_MAX} characters` }, 400);
+  const done = await directory(c.env).addNote(id, c.by, text, now(c.env));
+  return done === "unknown" ? NO_APPLICATION() : json(done, 201);
+}
 
 const notFound = () => new Response("Not found\n", { status: 404 });
 

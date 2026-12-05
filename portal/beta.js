@@ -3,7 +3,7 @@
 // check it without a browser. The API (service/src/beta.ts) is at /portal/api/beta, at
 // this origin, behind the same Access sign-in as the rest of the Portal. Anyone but a
 // Steward gets 404 there, as if it weren't.
-import { countryName } from "../beta/form.js?v=331-apply";
+import { countryName, RADIOS, WIFI } from "../beta/form.js?v=332-review";
 
 const API = "/portal/api/beta";
 
@@ -45,6 +45,10 @@ export function betaApi(fetchImpl = globalThis.fetch.bind(globalThis)) {
   return {
     applications: async () => (await call("GET", "/applications")).list,
     record: async (limit = 50) => (await call("GET", `/record?limit=${limit}`)).list,
+    // Reviewing (#332): one in full with its notes, a note, and approving or declining.
+    application: (id) => call("GET", `/applications/${id}`),
+    note: (id, text) => call("POST", `/applications/${id}/notes`, { text }),
+    decide: (id, status) => call("PATCH", `/applications/${id}`, { status }),
   };
 }
 
@@ -66,19 +70,94 @@ export function groupText(a) {
   return `${GROUP[a.group] ?? "A group"} of ${a.size}`;
 }
 
-/** The note under an empty list. */
-export function emptyText(list) {
-  return list.length ? "" : "No Applications yet.";
+/** The note under an empty list: none at all, or none that fit the filters. */
+export function emptyText(list, shown = list) {
+  if (list.length === 0) return "No Applications yet.";
+  return shown.length ? "" : "None fit these filters.";
+}
+
+// Reviewing (#332): filters, an Application in full, notes, and approving or declining.
+
+/** Every status, in the order an Application goes through them. */
+export const STATUSES = Object.keys(STATUS);
+
+/** The Applications with `status` and in `country` ("" for any), in the list's order. */
+export function filtered(list, { status = "", country = "" } = {}) {
+  return list.filter((a) => (!status || a.status === status) && (!country || a.country === country));
+}
+
+/** The status filter's choices: any, then each status with how many have it. */
+export function statusChoices(list) {
+  return [{ value: "", text: `Any status (${list.length})` }, ...STATUSES.map((s) => ({ value: s, text: `${STATUS[s]} (${list.filter((a) => a.status === s).length})` }))];
+}
+
+/** The country filter's choices: any, then each country an Application is from, by name, with how many. */
+export function countryChoices(list, locale = "en-NZ") {
+  const counts = new Map();
+  for (const a of list) counts.set(a.country, (counts.get(a.country) ?? 0) + 1);
+  const each = [...counts].map(([code, n]) => ({ value: code, text: `${countryName(code, locale)} (${n})` })).sort((a, b) => a.text.localeCompare(b.text, locale));
+  return [{ value: "", text: "Any country" }, ...each];
+}
+
+const RADIO_WORDS = Object.fromEntries(RADIOS.map((r) => [r.value, r.text]));
+const WIFI_WORDS = Object.fromEntries(WIFI.map((w) => [w.value, w.text]));
+const yes = (b) => (b ? "Yes" : "No");
+
+/** An Application in full, as label and answer, in the form's order. */
+export function answerRows(a, locale = "en-NZ") {
+  return [
+    ["Name", a.name],
+    ["Email", a.email],
+    ["Where", placeText(a, locale)],
+    ["Heard of us", a.heard],
+    ["Group", groupText(a)],
+    ["Ages", a.ages],
+    ["Languages", a.languages],
+    ["Radios", a.radios.map((r) => RADIO_WORDS[r] ?? r).join("; ")],
+    ["Wi-Fi at the older person's home", WIFI_WORDS[a.wifi] ?? a.wifi],
+    ["Hopes it solves", a.hopes],
+    ["Will give feedback", yes(a.feedback)],
+    ["Will join a short call", yes(a.call)],
+  ];
+}
+
+/** What a Steward may do to an Application with `status`: approve, decline, both or neither. */
+export function decisions(status) {
+  return { new: ["approved", "declined"], approved: ["declined"], declined: ["approved"] }[status] ?? [];
+}
+
+/** A decision's button words. */
+export function decisionText(status) {
+  return status === "approved" ? "Approve" : "Decline";
+}
+
+/** What a Steward is told once it's done. */
+export function decidedText(a) {
+  return a.status === "approved" ? `Approved ${a.name}'s Application.` : `Declined ${a.name}'s Application. It's erased in 90 days unless it's approved first.`;
+}
+
+/** A note's problem, or null if it can be added. */
+export function noteProblem(text) {
+  const t = text.trim();
+  if (!t) return "Write a note first.";
+  if (t.length > 2000) return "That's too long: up to 2000 characters.";
+  return null;
+}
+
+/** The Application a hash opens: #<its id>, or null. */
+export function idFromHash(hash = "") {
+  return /^#([0-9a-f]{32})$/.exec(hash)?.[1] ?? null;
 }
 
 /** An Application's id, short, as the Steward record shows it. */
 export const shortId = (id) => id.slice(0, 8);
 
-const ACTION_WORDS = { applied: "applied" };
+const ACTION_WORDS = { applied: "applied", noted: "noted", approved: "approved", declined: "declined", withdrawn: "withdrew", erased: "erased" };
 
 /** An entry in the Steward record as words: who, what, and to which Application. */
 export function recordText(e, names = new Map()) {
   const who = e.by === "applicant" ? "The applicant" : e.by === "service" ? "The service" : e.by;
   const which = names.get(e.application) ?? `Application ${shortId(e.application)}`;
+  if (e.action === "noted") return `${who} added a note: ${which}`;
   return `${who} ${ACTION_WORDS[e.action] ?? e.action}: ${which}`;
 }

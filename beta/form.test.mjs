@@ -1,7 +1,7 @@
 // The beta page's logic (#331), without a browser.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { serviceBase, COUNTRIES, countryOptions, countryName, guessCountry, toApplication, problems, refusalText, withdrawLink, LIMITS } from "./form.js";
+import { serviceBase, COUNTRIES, countryOptions, countryName, guessCountry, toApplication, problems, refusalText, withdrawLink, LIMITS, withdrawFromUrl, withoutWithdraw, withdrawnText } from "./form.js";
 
 /** The form as a person fills it in. */
 const FILLED = {
@@ -76,6 +76,26 @@ test("a refusal from the service says what to do, by its field if it names one",
   assert.match(refusalText(0, null).text, /Couldn't reach/);
   assert.match(refusalText(503, { error: "Couldn't check that you're a person. Try again in a minute" }).text, /in a minute\.$/);
   assert.match(refusalText(500, null).text, /\(500\)/);
+});
+
+test("a withdraw link's token is read off the address, which is then left without it (#332)", () => {
+  assert.equal(withdrawFromUrl("?withdraw=abc_-1"), "abc_-1");
+  assert.equal(withdrawFromUrl("?withdraw=abc&base=http://127.0.0.1:8800"), "abc");
+  assert.equal(withdrawFromUrl(""), null);
+  assert.equal(withdrawFromUrl("?withdraw="), null);
+  assert.equal(withdrawFromUrl("?withdraw=a%20b"), null);
+  assert.equal(withoutWithdraw("https://popsradio.chrisbarlow.nz/beta.html?withdraw=abc"), "https://popsradio.chrisbarlow.nz/beta.html");
+  assert.equal(withoutWithdraw("http://127.0.0.1:8000/beta.html?withdraw=abc&base=x"), "http://127.0.0.1:8000/beta.html?base=x");
+});
+
+test("withdrawing says what happened: done, done already, or what to do (#332)", () => {
+  assert.deepEqual(withdrawnText(200), { done: true, text: "Your application is withdrawn. We'll erase it 90 days from now, and won't contact you about it again." });
+  assert.equal(withdrawnText(410).done, true);
+  assert.match(withdrawnText(404).text, /whole link/);
+  assert.equal(withdrawnText(404).done, false);
+  assert.match(withdrawnText(409).text, /joined/);
+  assert.match(withdrawnText(0).text, /Couldn't reach/);
+  assert.match(withdrawnText(500).text, /\(500\)/);
 });
 
 test("the withdraw link is this page with the token, keeping a local ?base=", () => {

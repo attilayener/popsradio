@@ -22,6 +22,7 @@
 //               the Steward record (#331, ADR 0002): who did what to which Application, and
 //               when. By an Application's id only, so it keeps nothing of an applicant's
 //               once their Application is erased. Separate from every Account's record
+//   beta_notes  each Steward's private notes on an Application (#332), erased with it
 //   beta_tries, beta_salt
 //               when each sender tried to apply, for the rate limit, by their IP address's
 //               SHA-256 with a random salt that changes every hour, when the tries go too.
@@ -56,9 +57,9 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Role } from "./account.ts";
 import { Radios, newRef, type CodeEntry, type PairAnswer, type Waiting } from "./radios.ts";
-import { INVITE_MS } from "./clock.ts";
+import { INVITE_MS, ERASE_MS, now } from "./clock.ts";
 import { hashOf, newToken } from "./random.ts";
-import type { Answers, Application, RecordEntry, Status, Summary } from "./beta.ts";
+import type { Answers, Application, Note, RecordEntry, Status, Summary } from "./beta.ts";
 
 /** Where an Invite is: waiting to be used, or used, revoked or expired. */
 export type InviteState = "pending" | "used" | "revoked" | "expired";
@@ -107,6 +108,8 @@ const inviteOf = (r: InviteRow, now: number): Invite => ({
 });
 
 const HOUR_MS = 60 * 60 * 1000;
+/** The statuses a Steward may approve or decline from (#332). */
+const DECIDABLE: readonly Status[] = ["new", "approved", "declined"];
 
 interface ApplicationRow {
   id: string;
@@ -194,6 +197,7 @@ export class Directory extends DurableObject<Env> {
       answers TEXT NOT NULL)`);
     this.sql.exec("CREATE TABLE IF NOT EXISTS steward_record (at INTEGER NOT NULL, by TEXT NOT NULL, action TEXT NOT NULL, application TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS beta_tries (sender TEXT NOT NULL, at INTEGER NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS beta_notes (application TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS beta_salt (salt TEXT NOT NULL, made INTEGER NOT NULL)");
     this.waiting = new Radios(this.sql, () => {});
   }
@@ -230,12 +234,105 @@ export class Directory extends DurableObject<Env> {
     return this.application(id)!;
   }
 
-  /** Every Application, newest first, as the Beta list shows it. */
-  async applications(): Promise<Summary[]> {
+  /**
+   * The Applications, newest first, as the Beta list shows them (#332): those with
+   * `status` and in `country`, if given. Erased ones due at `now` go first.
+   */
+  async applications(now: number, filter: { status?: Status; country?: string } = {}): Promise<Summary[]> {
+    this.sweep(now);
     return this.sql
-      .exec<ApplicationRow>("SELECT * FROM applications ORDER BY made DESC, rowid DESC")
+      .exec<ApplicationRow>(
+        "SELECT * FROM applications WHERE (? IS NULL OR status = ?) AND (? IS NULL OR country = ?) ORDER BY made DESC, rowid DESC",
+        filter.status ?? null, filter.status ?? null, filter.country ?? null, filter.country ?? null,
+      )
       .toArray()
       .map((r) => summaryOf(applicationOf(r)));
+  }
+
+  /** An Application in full, with its Steward notes, oldest first (#332); null if there's none, or it was erased by `now`. */
+  async readApplication(id: string, now: number): Promise<(Application & { notes: Note[] }) | null> {
+    this.sweep(now);
+    const a = this.application(id);
+    if (!a) return null;
+    const notes = this.sql
+      .exec<{ by: string; at: number; text: string }>("SELECT by, at, text FROM beta_notes WHERE application = ? ORDER BY rowid", id)
+      .toArray()
+      .map((n) => ({ by: n.by, at: new Date(n.at).toISOString(), text: n.text }));
+    return { ...a, notes };
+  }
+
+  /** A Steward's private note on an Application (#332), with its `noted` entry; "unknown" for none. */
+  async addNote(id: string, by: string, text: string, now: number): Promise<Note | "unknown"> {
+    this.sweep(now);
+    if (!this.application(id)) return "unknown";
+    this.sql.exec("INSERT INTO beta_notes (application, by, at, text) VALUES (?, ?, ?, ?)", id, by, now, text);
+    this.record(now, by, "noted", id);
+    return { by, at: new Date(now).toISOString(), text };
+  }
+
+  /**
+   * A Steward approves or declines an Application (#332), with its entry: a new one either
+   * way, an approved one declined, a declined one approved. Refused, writing nothing:
+   * "unknown"; "already" if it has that status; "too late" once it's withdrawn, invited or joined.
+   */
+  async decide(id: string, status: "approved" | "declined", by: string, now: number): Promise<Application | "unknown" | "already" | "too late"> {
+    this.sweep(now);
+    const a = this.application(id);
+    if (!a) return "unknown";
+    if (a.status === status) return "already";
+    if (!DECIDABLE.includes(a.status)) return "too late";
+    this.sql.exec("UPDATE applications SET status = ?, status_at = ? WHERE id = ?", status, now, id);
+    this.record(now, by, status, id);
+    this.schedule();
+    return this.application(id)!;
+  }
+
+  /**
+   * The applicant withdraws, by their link's token's SHA-256 (#332), with a `withdrawn`
+   * entry by `applicant`. Refused, writing nothing: "unknown" for no such link (or one
+   * erased); "withdrawn" if it is already; "joined" once they've joined.
+   */
+  async withdraw(hash: string, now: number): Promise<"done" | "unknown" | "withdrawn" | "joined"> {
+    this.sweep(now);
+    const row = this.sql.exec<ApplicationRow>("SELECT * FROM applications WHERE hash = ?", hash).toArray()[0];
+    if (!row) return "unknown";
+    if (row.status === "withdrawn" || row.status === "joined") return row.status;
+    this.sql.exec("UPDATE applications SET status = 'withdrawn', status_at = ? WHERE id = ?", now, row.id);
+    this.record(now, "applicant", "withdrawn", row.id);
+    this.schedule();
+    return "done";
+  }
+
+  /**
+   * Erases every Application declined or withdrawn 90 days or more before `now`, with its
+   * notes (#332, spec #327): one `erased` entry by `service` each, naming it by id only.
+   * Every Applications call sweeps first, so none is ever read after its time; the alarm
+   * sweeps too, so one nobody asks about doesn't wait for a visit. How many it erased.
+   */
+  sweep(now: number): number {
+    const due = this.sql
+      .exec<{ id: string }>("SELECT id FROM applications WHERE status IN ('declined', 'withdrawn') AND status_at <= ?", now - ERASE_MS)
+      .toArray();
+    for (const { id } of due) {
+      this.sql.exec("DELETE FROM beta_notes WHERE application = ?", id);
+      this.sql.exec("DELETE FROM applications WHERE id = ?", id);
+      this.record(now, "service", "erased", id);
+    }
+    return due.length;
+  }
+
+  /** The alarm: erases what is due, then waits for the next one (#332). */
+  async alarm(): Promise<void> {
+    this.sweep(now(this.env));
+    this.schedule();
+  }
+
+  /** Sets the alarm for when the next declined or withdrawn Application is due to be erased, if any is. */
+  private schedule(): void {
+    const next = this.sql
+      .exec<{ at: number | null }>("SELECT MIN(status_at) AS at FROM applications WHERE status IN ('declined', 'withdrawn')")
+      .one().at;
+    if (next !== null) void this.ctx.storage.setAlarm(next + ERASE_MS);
   }
 
   /** The Steward record, newest first: `limit` entries. */

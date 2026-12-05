@@ -156,3 +156,28 @@ export function withdrawLink(href, token) {
   const base = u.searchParams.get("base");
   return `${u.origin}${u.pathname}?withdraw=${encodeURIComponent(token)}${base ? `&base=${encodeURIComponent(base)}` : ""}`;
 }
+
+// Withdrawing (#332): the link the confirmation gave, beta.html?withdraw=<token>.
+
+/** The withdraw token a link carries, or null. */
+export function withdrawFromUrl(search = "") {
+  const t = new URLSearchParams(search).get("withdraw");
+  return t && /^[A-Za-z0-9_-]{1,100}$/.test(t) ? t : null;
+}
+
+/** The address without its withdraw token, so it isn't left in the history: ?base= stays. */
+export function withoutWithdraw(href) {
+  const u = new URL(href);
+  u.searchParams.delete("withdraw");
+  return u.href;
+}
+
+/** What the applicant is told after asking to withdraw, from the service's status; `done` once it is withdrawn. */
+export function withdrawnText(status) {
+  if (status === 200) return { done: true, text: "Your application is withdrawn. We'll erase it 90 days from now, and won't contact you about it again." };
+  if (status === 410) return { done: true, text: "This application was withdrawn already. We erase it 90 days after it was withdrawn." };
+  if (status === 404) return { done: false, text: "We can't find that application. Check you copied the whole link. If it was declined or withdrawn more than 90 days ago, it has been erased already." };
+  if (status === 409) return { done: false, text: "You've joined the beta already, so there's no application to withdraw." };
+  if (status === 0) return { done: false, text: "Couldn't reach Pop's Radio. Check your connection and try again." };
+  return { done: false, text: `Something went wrong (${status}). Try again in a minute.` };
+}
