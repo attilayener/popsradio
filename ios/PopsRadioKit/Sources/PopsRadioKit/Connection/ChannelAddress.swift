@@ -1,14 +1,24 @@
 import Foundation
 
-/// Where a Radio that isn't paired joins: the Channel service, a Channel name, the
-/// Member name others see, and the shared test token (docs/protocol.md "Connecting").
+/// Where a Radio joins (docs/protocol.md "Connecting"): the Channel service and the shared
+/// test token, and either
+///
+/// - **by reference** (#308), for a paired Radio: the Channel's reference from its Channel
+///   list, with no Member name (the service takes the Radio's own). The session signs the
+///   URL afresh for each try; or
+/// - **by name**, for an iPhone set up for the hack day path: a Channel name and the Member
+///   name others see.
 public struct ChannelAddress: Hashable, Sendable {
     /// The Channel service, as `wss://host` (or `ws://` for a local `wrangler dev`).
     public var base: URL
+    /// The Channel name: joined by, or by reference only shown, since an Admin may rename it.
     public var channel: String
+    /// The Member name, by name only; empty by reference.
     public var name: String
     /// TEMPORARY(hack day): shared test token, sent in the query as the protocol says.
     public var token: String
+    /// The Channel's reference, exactly as the Channel list gave it; nil to join by name.
+    public var ref: String?
 
     public init(base: URL, channel: String, name: String, token: String) {
         self.base = base
@@ -17,9 +27,22 @@ public struct ChannelAddress: Hashable, Sendable {
         self.token = token
     }
 
+    /// By reference. `channelName` is only for the screen.
+    public init(base: URL, ref: String, channelName: String, token: String) {
+        self.init(base: base, channel: channelName, name: "", token: token)
+        self.ref = ref
+    }
+
+    /// `wss://<host>/ref/<ref>/ws?token=<token>`, still to be signed; or
     /// `wss://<host>/channel/<channel>/ws?token=<token>&name=<name>`.
     public var url: URL {
         var c = URLComponents(url: base, resolvingAgainstBaseURL: false)!
+        if let ref {
+            // Sent exactly as given: a reference's characters need no encoding.
+            c.percentEncodedPath = "/ref/\(ref)/ws"
+            c.percentEncodedQueryItems = [URLQueryItem(name: "token", value: Self.queryEncoded(token))]
+            return c.url!
+        }
         c.path = "/channel/\(channel)/ws"
         c.percentEncodedQueryItems = [
             URLQueryItem(name: "token", value: Self.queryEncoded(token)),
@@ -52,6 +75,14 @@ public struct ChannelAddress: Hashable, Sendable {
     public static func isChannelName(_ s: String) -> Bool {
         (1...32).contains(s.unicodeScalars.count)
             && s.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" }
+    }
+
+    /// A Channel's reference: 1 to 64 of `A-Z`, `a-z`, `0-9`, `-` and `_`.
+    public static func isReference(_ s: String) -> Bool {
+        (1...64).contains(s.unicodeScalars.count)
+            && s.unicodeScalars.allSatisfy {
+                ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || $0 == "-" || $0 == "_"
+            }
     }
 
     /// A Member name: 1 to 32 characters (code points, as the service counts), none of them control characters.
