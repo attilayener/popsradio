@@ -77,6 +77,18 @@ test("archived or deleted: the list is fetched again", async () => {
   r.stop();
 });
 
+test("removed: an Admin removed this Radio, so the list is fetched (it answers 410)", async () => {
+  const { r, stale } = byRef();
+  r.start();
+  await tick();
+  const ws = FakeWS.made[0];
+  ws.open();
+  ws.from({ t: "joined", v: 1, you: 2, members: [] });
+  ws.shut(1000, "removed");
+  assert.deepEqual(stale, ["removed"]);
+  r.stop();
+});
+
 test("a drop after joined, for another reason, just reconnects", async () => {
   const { r, stale } = byRef();
   r.start();

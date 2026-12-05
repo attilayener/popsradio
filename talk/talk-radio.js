@@ -25,13 +25,16 @@
 //   at that time, by `paused` off, and on every joined. While set, onSent isn't called.
 //   Turns themselves never change.
 //
+// now(): the time, ms since 1970, by which a pause ends; the page gives a paired Radio the
+//   service's clock. Date.now() if not given.
+//
 // Joined by reference (RFC 0004), as a paired browser is:
 // connectUrl(): an async function giving the signed /ref/<ref>/ws URL, called afresh for
 //   every join, since each signature has its own ts and nonce. Without it the Radio joins
 //   by name, /channel/<channel>/ws.
 // onListStale(why): the Radio's Channel list may be out of date, so the page fetches it:
 //   "channels" (the service's channels message), "archived" or "deleted" (the service
-//   closed the Channel), or "refused" (the join closed before joined: a browser can't see
+//   closed the Channel), "removed" (an Admin removed this Radio: the list answers 410), or "refused" (the join closed before joined: a browser can't see
 //   why, and 403, 404 and 410 are all answered by the list). Only joined by reference.
 // radio.relabel(name): the Channel was renamed; only the label shown changes.
 
@@ -56,9 +59,9 @@ export class Radio {
   constructor({
     base, token, channel, name, source, sink = null, onChange = () => {},
     onSent = null, onTranscript = null, onTranscripts = null, onPrivate = null, WebSocketImpl = globalThis.WebSocket,
-    connectUrl = null, onListStale = null,
+    connectUrl = null, onListStale = null, now = () => Date.now(),
   }) {
-    Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, onTranscripts, onPrivate, WebSocketImpl, connectUrl, onListStale });
+    Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, onTranscripts, onPrivate, WebSocketImpl, connectUrl, onListStale, now });
     this.private = false; // the Channel's mode, as the service last gave it
     this.paused = null; // when the Account's Transcripts resume, while they're paused
     this.ws = null;
@@ -170,10 +173,10 @@ export class Radio {
 
   /** The Account's Transcripts are paused until `resumes` (ms since 1970): from `paused` or a 429. */
   pause(resumes) {
-    // ponytail: this browser's clock, not the service's. A paired browser knows the service's offset
-    // (talk-pairing.js), but the Radio doesn't take it yet. A clock that's early clears the line early,
-    // and the next Turn's 429 sets it again.
-    const left = resumes - Date.now();
+    // By the service's clock (protocol, "Transcripts Paused") when the page gives one: a paired
+    // browser's now() carries the offset it learnt from Date. Joined by name it signs nothing, so it
+    // has only its own clock: one that's early clears the line early, and the next Turn's 429 sets it again.
+    const left = resumes - this.now();
     if (left <= 0) return this.#resume();
     this.paused = resumes;
     this.#timer("resume", left, () => this.#resume());
@@ -238,7 +241,7 @@ export class Radio {
       const wasJoined = this.you !== 0;
       this.#dropped(e.code ? `closed (${e.code})` : "closed");
       if (!this.connectUrl) return;
-      if (e.reason === "archived" || e.reason === "deleted") this.onListStale?.(e.reason);
+      if (e.reason === "archived" || e.reason === "deleted" || e.reason === "removed") this.onListStale?.(e.reason);
       else if (!wasJoined) this.onListStale?.("refused");
     };
     // A browser can't see the HTTP status of a refused WebSocket, only that it failed.

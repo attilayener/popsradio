@@ -265,6 +265,7 @@ let pairing = null;
 function showPairing() {
   leaveChannel();
   paired = null;
+  store.set("ref", ""); // on no Channel now: paired again, it starts on its new list's first
   showOnly("pairing");
   $("by-name").href = pageLink(store.get("channel") || "family");
   $("code").textContent = "…";
@@ -357,6 +358,7 @@ function join() {
       name: paired.radio,
       connectUrl: () => service.joinUrl(ref, token),
       onListStale: refreshList,
+      now: () => Date.now() + service.offset, // the service's clock, for when Transcripts resume
     });
   } else {
     radio = new Radio({ ...common, channel: store.get("channel"), name: store.get("name") });
@@ -380,40 +382,47 @@ function refreshList(why) {
     // A rejection (the key store failing, say) mustn't leave `listing` set for good.
     const got = await service.channels().catch((e) => ({ state: "error", why: e.message || String(e) }));
     listing = null;
-    if (askAgain && paired) {
-      askAgain = false;
-      refreshList(why); // within the second, so it's 429 and waits its turn (below)
-    }
-    if (!paired) return; // left meanwhile
-    if (got.state === "pairing" || got.state === "removed") {
-      console.info(`talk: ${got.state === "removed" ? "removed by an Admin: a new key" : "no Channels"}, so the pairing screen`);
-      return showPairing();
-    }
-    // Two changes within a second (a reorder, then an archive): the second list is refused
-    // with 429, so ask again when the service says, or the change would be missed.
-    if (got.state === "busy") return void setTimeout(() => paired && refreshList(why), got.retryAfter * 1000);
-    if (got.state !== "list") return console.warn(`talk: no Channel list (${why}): ${got.why}`); // the Radio keeps trying to join
-    const next = whereNext(got.list, paired.ref);
-    const renamed = got.radio !== paired.radio;
-    Object.assign(paired, { list: got.list, radio: got.radio });
-    if (!radio) return;
-    if (next !== paired.ref || renamed) {
-      paired.ref = next;
-      radio.stop();
-      join(); // the audio and microphone started on the first Join tap, so no tap is needed
-    } else radio.relabel(got.list.find((x) => x.ref === next).name);
+    act(got, why);
+    // Asked again while this was on its way: once this list is acted on, so two never race.
+    // (Refused with 429, the timer act() set asks again already.)
+    const again = askAgain && paired && got.state !== "busy";
+    askAgain = false;
+    if (again) refreshList(why);
   })();
   return listing;
+}
+
+/** Acts on a fetched list: stays, moves, relabels, or goes to the pairing screen. */
+function act(got, why) {
+  if (!paired) return; // left meanwhile
+  if (got.state === "pairing" || got.state === "removed") {
+    console.info(`talk: ${got.state === "removed" ? "removed by an Admin: a new key" : "no Channels"}, so the pairing screen`);
+    return showPairing();
+  }
+  // Two changes within a second (a reorder, then an archive): the second list is refused
+  // with 429, so ask again when the service says, or the change would be missed.
+  if (got.state === "busy") return void setTimeout(() => paired && refreshList(why), got.retryAfter * 1000);
+  if (got.state !== "list") return console.warn(`talk: no Channel list (${why}): ${got.why}`); // the Radio keeps trying to join
+  const next = whereNext(got.list, paired.ref);
+  const renamed = got.radio !== paired.radio;
+  Object.assign(paired, { list: got.list, radio: got.radio });
+  if (!radio) return;
+  if (next !== paired.ref || renamed) {
+    paired.ref = next;
+    radio.stop();
+    join(); // the audio and microphone started on the first Join tap, so no tap is needed
+  } else radio.relabel(got.list.find((x) => x.ref === next).name);
 }
 setInterval(() => { if (paired && radio) refreshList("hourly"); }, 60 * 60 * 1000);
 
 /** Where a browser starts: its Channel list if it's paired, else the pairing screen or, with ?channel=, by name. */
 async function begin() {
   showOnly("starting");
-  let got = await service.channels();
+  const list = () => service.channels().catch((e) => ({ state: "error", why: e.message || String(e) }));
+  let got = await list();
   if (got.state === "busy") { // reloaded within the second
     await new Promise((r) => setTimeout(r, got.retryAfter * 1000));
-    got = await service.channels();
+    got = await list();
   }
   if (got.state === "list") return showPairedSetup(got);
   if (got.state === "error") console.warn("talk: no Channel list:", got.why);

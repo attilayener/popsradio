@@ -70,6 +70,21 @@ test("removed (410): the browser makes a new key, and the new key gets a new cod
   assert.notEqual(next.code, first.code);
 });
 
+test("removed, but the key store can't make a new key: a problem to try again, not a rejection", async () => {
+  const service = fakeService();
+  let kept;
+  let failing = false;
+  const store = { get: async () => kept, set: async (v) => { if (failing) throw new Error("no IndexedDB"); kept = v; } };
+  const radio = new RadioService({ base: "http://127.0.0.1:8787", store, fetchImpl: service.fetch });
+  const first = await radio.pair();
+  service.claim(first.code, "Nana's laptop", [KITCHEN]);
+  service.remove((await radio.key()).pub);
+  failing = true;
+  const got = await radio.channels();
+  assert.equal(got.state, "error");
+  assert.match(got.why, /no IndexedDB/);
+});
+
 test("a wrong clock: the browser takes the service's time from Date and tries once more", async () => {
   const { service, radio } = setup();
   service.skew(10 * 60 * 1000);

@@ -76,7 +76,13 @@ export class RadioService {
       if (learnt) this.offset = date - this.now();
       const answer = { status: r.status, body: await r.json().catch(() => null), retryAfter: Number(r.headers.get("retry-after")) || 0 };
       if (answer.status === 401 && isClock(answer.body) && attempt === 0 && learnt) continue;
-      if (answer.status === 410) await this.#renew();
+      if (answer.status === 410) {
+        try {
+          await this.#renew();
+        } catch (e) {
+          return { status: 0, why: e.message || String(e) }; // the key store failed: a problem, tried again later
+        }
+      }
       return answer;
     }
   }
@@ -127,8 +133,8 @@ const isClock = (body) => typeof body?.error === "string" && body.error.toLowerC
 
 /** What an answer that isn't the one hoped for means. A 429 is "busy": ask again after retryAfter s. */
 function problem(a) {
-  // The service's rates: one /radio/pair every 2 s, one list a second. Retry-After is read
-  // only once the service exposes it to the page (CORS); till then, 2 s covers both.
+  // The service's rates: one /radio/pair every 2 s, one list a second. The service exposes
+  // Retry-After to the page (CORS); without one, 2 s covers both.
   if (a.status === 429) return { state: "busy", retryAfter: a.retryAfter || 2 };
   if (a.status === 0) return { state: "error", why: `can't reach the Channel service (${a.why})` };
   if (a.status === 401 && isClock(a.body)) return { state: "error", why: "this device's clock is more than 5 minutes out: set it right and reload" };
