@@ -46,12 +46,11 @@
 // yet: such an Invite's `account` is null, and it names its Application (#333). Accepting
 // one (#336) uses it here first, once only; then the Worker makes the new Account's
 // register; then joined() names the Account here, with its Owner, and the Application is
-// joined. If making the Account fails, the Invite is handed back unused. A Steward makes one from an approved Application, which is
-// then invited; resending gives it a new link, so the old one dies; revoking it, or the
-// applicant withdrawing, puts an end to it, and a revoked one's Application is approved
-// again. The
-// link's token is kept only as its SHA-256, so the directory can find an Invite from its
-// link but nothing here can rebuild one. An Invite's entries in the record of changes
+// joined. If making the Account fails, the Invite is handed back unused. A Steward makes
+// one from an approved Application, which is then invited; resending gives it a new link,
+// so the old one dies; revoking it, or the applicant withdrawing, puts an end to it, and a
+// revoked one's Application is approved again. The link's token is kept only as its
+// SHA-256, so the directory can find an Invite from its link but nothing here can rebuild one. An Invite's entries in the record of changes
 // are its Account's (src/account.ts).
 //
 // An Account's id is its register's Durable Object id, so `idFromString(id)` reaches
@@ -149,7 +148,7 @@ const applicationOf = (r: ApplicationRow): Application => ({
  */
 const KEPT = ["name", "email", "country", "city", "group", "size"] as const satisfies readonly (keyof Summary)[];
 
-const summaryOf =({ id, made, status, changed, name, email, country, city, group, size }: Application): Summary => ({ id, made, status, changed, name, email, country, city, group, size });
+const summaryOf = ({ id, made, status, changed, name, email, country, city, group, size }: Application): Summary => ({ id, made, status, changed, name, email, country, city, group, size });
 
 /** An Account a Person is in, by its id, and their role in it. */
 export interface Membership {
@@ -664,6 +663,8 @@ export class Directory extends DurableObject<Env> {
    * no await, so it happens whole or not at all.
    */
   async joined(account: string, who: string, invite: Pick<Invite, "application">, now: number): Promise<void> {
+    // Once only: a retry after a lost reply changes nothing.
+    if (this.sql.exec("SELECT 1 FROM accounts WHERE id = ?", account).toArray().length > 0) return;
     this.sql.exec("INSERT INTO accounts (id, created) VALUES (?, ?)", account, now);
     this.sql.exec("INSERT INTO persons (who, account, role) VALUES (?, ?, 'owner')", who.toLowerCase(), account);
     const application = invite.application === null ? null : this.application(invite.application);

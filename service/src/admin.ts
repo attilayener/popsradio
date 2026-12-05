@@ -767,6 +767,8 @@ async function startAccount(env: Env, who: string, hash: string, b: Record<strin
     await dir.joined(account, who, used, t);
   } catch (e) {
     console.log(`starting an Account failed: ${e}`);
+    // If joined() did its work and only its answer was lost, the Account is made: keep the Invite used.
+    if (await dir.hasAccount(account).catch(() => false)) return json({ account, name, region, role: "owner", channels: [] }, 201);
     await dir.releaseInvite(hash);
     return json({ error: "Your Account couldn't be made just now. Try again: the Invite still works" }, 503);
   }
