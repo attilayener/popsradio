@@ -6,13 +6,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { channel } from "./fake-channel.mjs";
-import { frame } from "./radio.mjs";
+import { frame, readHeader } from "./radio.mjs";
 import { world, clock, TOKEN, WS } from "./paired-world.mjs";
+
+// After fake-channel.mjs, which lets Node load the Channel.
+const { KEPT_FRAMES, KEEP_AFTER_END_MS } = await import("../src/channel.ts");
 
 const REPLAY = "&replay=1";
 /** A Frame as the Channel gets it: the bytes in an ArrayBuffer of their own. */
 const f = (sender, spurt, seq) => frame(sender, spurt, seq, 40).slice().buffer;
-const seqOf = (b) => new DataView(b).getUint16(6);
+const seqOf = (b) => readHeader(b).seq;
 /** What a socket heard, in order: control messages by `t`, Frames as `#<seq>`. */
 const heard = (ws) => ws.sent.map((m) => (m instanceof ArrayBuffer ? `#${seqOf(m)}` : m.t));
 const framesOf = (ws) => ws.sent.filter((m) => m instanceof ArrayBuffer).map(seqOf);
@@ -72,12 +75,12 @@ test("an ended Turn is kept for 10 s after end, replayed with ended and no end a
   try {
     const { join, ch, pop } = await talking(20);
     await ch.webSocketMessage(pop, '{"t":"end"}');
-    t.tick(9_900);
+    t.tick(KEEP_AFTER_END_MS - 100);
     const soon = await join("Soon", REPLAY);
     assert.deepEqual(soon.sent[2], { t: "replay", who: 1, name: "Pop", spurt: 7, frames: 20, ended: "end" });
     assert.deepEqual(framesOf(soon), range(0, 20));
     assert.equal(soon.sent[0].talking, null);
-    t.tick(200);
+    t.tick(100);
     const late = await join("Late", REPLAY);
     assert.deepEqual(late.sent.slice(2), [{ t: "replay", frames: 0 }], "10 s after end: nothing kept");
   } finally {
@@ -105,12 +108,13 @@ test("a new granted drops the last Turn's Frames at once: only one Turn is kept"
 });
 
 test("at most 3,000 Frames are kept, and none past that; the live ones still go out", async () => {
-  const { join, send } = await talking(3_100);
+  const { join, send } = await talking(KEPT_FRAMES + 100);
   const late = await join("Late", REPLAY);
-  assert.equal(late.sent[2].frames, 3_000);
-  assert.deepEqual(framesOf(late), range(0, 3_000));
-  await send(3_100, 3_105);
-  assert.deepEqual(framesOf(late).slice(3_000), range(3_100, 3_105));
+  assert.equal(KEPT_FRAMES, 3_000);
+  assert.equal(late.sent[2].frames, KEPT_FRAMES);
+  assert.deepEqual(framesOf(late), range(0, KEPT_FRAMES));
+  await send(KEPT_FRAMES + 100, KEPT_FRAMES + 105);
+  assert.deepEqual(framesOf(late).slice(KEPT_FRAMES), range(KEPT_FRAMES + 100, KEPT_FRAMES + 105));
 });
 
 test("the Floor doesn't change: the late Member is a listener and is denied while the Turn goes on", async () => {
@@ -137,9 +141,9 @@ test("by reference, replay=1 reaches the Channel; another value is 400; the join
   const kitchen = w.object("kitchen");
   assert.equal((await radio.call(`/ref/${c.ref}/ws?replay=1`, { headers: WS })).status, 101);
   assert.deepEqual(kitchen.sockets.at(-1).sent.find((m) => m.t === "replay"), { t: "replay", frames: 0 });
-  for (const bad of ["0", "2", "true", ""]) {
-    const r = await radio.call(`/ref/${c.ref}/ws?replay=${bad}`, { headers: WS });
-    assert.equal(r.status, 400, `replay=${bad}`);
+  for (const bad of ["replay=0", "replay=2", "replay=true", "replay=", "replay=1&replay=1"]) {
+    const r = await radio.call(`/ref/${c.ref}/ws?${bad}`, { headers: WS });
+    assert.equal(r.status, 400, bad);
   }
   assert.equal((await radio.call(`/ref/${c.ref}/ws`, { headers: WS })).status, 101);
   assert.ok(!kitchen.sockets.at(-1).sent.some((m) => m.t === "replay"), "not asked, not sent");

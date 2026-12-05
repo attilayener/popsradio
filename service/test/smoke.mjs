@@ -546,7 +546,7 @@ console.log("\nHearing a Turn from its start (#314)");
 const recorded = (r) => {
   const order = [];
   r.onControl((m) => order.push(m.t));
-  r.onFrame((b) => order.push(new DataView(b).getUint16(6)));
+  r.onFrame((b) => order.push(readHeader(b).seq));
   return order;
 };
 const talkerId = (await byName.waitFor((m) => m.t === "joined")).you;

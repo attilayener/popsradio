@@ -443,10 +443,11 @@ export class Channel extends DurableObject<Env> {
     return Math.max(seen, pinged, this.heard.get(ws) ?? 0);
   }
 
-  /** Sets the alarm for the next deadline: the Turn's 60 s limit, or a Member going silent. */
+  /** Sets the alarm for the next deadline: the Turn's 60 s limit, a Member going silent, or dropping the kept Turn. */
   private async schedule(): Promise<void> {
     const deadlines = this.openSockets().map((ws) => this.lastHeard(ws) + this.staleMs);
     if (this.floor) deadlines.push(this.floor.grantedAt + LIMIT_MS);
+    if (this.kept?.ended) deadlines.push(this.kept.ended.at + KEEP_AFTER_END_MS);
     if (deadlines.length === 0) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(Math.min(...deadlines));
   }

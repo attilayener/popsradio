@@ -40,9 +40,11 @@ export async function joinByReference(request: Request, env: Env, url: URL): Pro
   if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return text("Expected a WebSocket", 426);
   const agreed = agree(request.headers.get("Sec-WebSocket-Protocol"));
   if (!agreed) return text(NO_VERSION, 400);
-  // RFC 0005: `replay=1` asks for the Channel's kept Turn from its start; any other value is 400.
-  const replay = url.searchParams.get("replay");
-  if (replay !== null && replay !== "1") return new Response(null, { status: 400 });
+  // RFC 0005: `replay=1` asks for the Channel's kept Turn from its start; any other value,
+  // or more than one, is 400 with no body, as the protocol's table has it.
+  const replays = url.searchParams.getAll("replay");
+  if (replays.length > 1 || (replays.length === 1 && replays[0] !== "1")) return new Response(null, { status: 400 });
+  const replay = replays.length === 1;
 
   const signed = byKey(await identify(request, env));
   if ("error" in signed) return text(signed.error, signed.status);
