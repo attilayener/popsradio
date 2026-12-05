@@ -150,12 +150,28 @@ jobs:
           SIMCTL_CHILD_POPSRADIO_TOKEN=$POPSRADIO_LIVE_TOKEN \
           SIMCTL_CHILD_POPSRADIO_CHANNEL=$POPSRADIO_LIVE_CHANNEL \
           SIMCTL_CHILD_POPSRADIO_NAME=Pop \
-            xcrun simctl launch "$SIM_UDID" nz.chrisbarlow.popsradio
+            xcrun simctl launch --stdout="$PWD/build/app.log" --stderr="$PWD/build/app.log" "$SIM_UDID" nz.chrisbarlow.popsradio
           sleep 12
           xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-simulator.png
           cat build/second-member.log
           # The scripted Member heard the app come on: the app joined.
           grep -q '"t":"member","id":[0-9]*,"name":"Pop","present":true' build/second-member.log
+
+      # A heard Turn (#301): the tone talker sends 3 s of 440 Hz, 150 codec 0 Frames, and the
+      # app's log says how its playout played them. Nothing is listened to; the line is the check.
+      - name: Play a Turn from the tone talker
+        run: |
+          BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN \
+            node ../service/test/tone-talker.mjs --channel "$POPSRADIO_LIVE_CHANNEL" --name Tone --seconds 3 > build/tone-talker.log 2>&1 &
+          talker=$!
+          sleep 2
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-listening.png
+          status=0; wait $talker || status=$?
+          sleep 2
+          cat build/tone-talker.log
+          cat build/app.log
+          if [ "$status" != 0 ]; then echo "The tone talker's Turn failed ($status)"; exit 1; fi
+          grep -E '^PopsRadio: Turn played: 150 Frames, 0 gaps, [0-9]+ stalls, [0-9]+ skipped, 0 underruns$' build/app.log
 
       - name: wrangler dev log
         if: always()
@@ -167,6 +183,9 @@ jobs:
           name: ios-simulator
           path: |
             ios/build/pops-radio-simulator.png
+            ios/build/pops-radio-listening.png
+            ios/build/app.log
+            ios/build/tone-talker.log
             ios/build/xcodebuild-test.log
             ios/build/second-member.log
             ios/swift-test-macos.log
