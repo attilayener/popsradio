@@ -47,6 +47,12 @@ class RadioLinkTest {
         assertEquals("""{"alg":"Ed25519","model":"R1"}""", s.bodies.single())
     }
 
+    @Test fun aPhoneSaysItIsAnAndroid() {
+        val s = Service(answer(200, """{"state":"paired","name":"Pat's phone"}"""))
+        RadioLink("wss://h", keys, s, model = "Android") { clock }.pair()
+        assertEquals("""{"alg":"Ed25519","model":"Android"}""", s.bodies.single())
+    }
+
     @Test fun pairedGivesTheName() =
         assertEquals(RadioLink.Pair.Paired("Kitchen R1"), link(Service(answer(200, """{"state":"paired","name":"Kitchen R1"}"""))).pair())
 

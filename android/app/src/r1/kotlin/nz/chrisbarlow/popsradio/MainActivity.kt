@@ -58,17 +58,7 @@ import java.time.LocalDate
  */
 class MainActivity : Activity(), ChannelClient.Events {
 
-    // The colours decided on #112 (docs/protocol.md "What clients show and play"). White on
-    // the amber is only about 3:1, so NOT CONNECTED and WAIT take dark text.
-    private enum class State(val word: String, val colour: Int, val dark: Boolean = false) {
-        CONNECTING("CONNECTING", Color.rgb(0x55, 0x55, 0x55)),
-        NOT_CONNECTED("NOT CONNECTED", AMBER, dark = true),
-        READY("READY", Color.rgb(0x4A, 0x4A, 0x4A)),
-        ASKING("…", Color.rgb(0x6A, 0x6A, 0x6A)),
-        TALKING("TALKING", Color.rgb(0xC6, 0x28, 0x28)),
-        WAIT("WAIT", AMBER, dark = true),
-        LISTENING("LISTENING", Color.rgb(0x2E, 0x7D, 0x32)),
-    }
+    // The states and colours decided on #112 are RadioState's, shared with the phone (#429).
 
     /** Whether the R1 is on the Channel, and what the screen shows while it isn't (#114). */
     private val onChannel = OnChannel()
@@ -497,7 +487,7 @@ class MainActivity : Activity(), ChannelClient.Events {
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
                 cornerRadius = 24f
-                setColor(TALK_COLOUR)
+                setColor(RadioState.TALK_BUTTON)
             }
             stateListAnimator = null // no Material lift and shadow over the orange
             setOnTouchListener { _, e ->
@@ -533,7 +523,7 @@ class MainActivity : Activity(), ChannelClient.Events {
             addView(root, FrameLayout.LayoutParams(full, full))
             addView(pairing, FrameLayout.LayoutParams(full, full))
         })
-        show(State.CONNECTING)
+        show(RadioState.CONNECTING)
     }
 
     // The side button sends F9 (tools/r1/magisk-module-ptt). Ignore key repeats.
@@ -639,7 +629,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         modeChip.setCompoundDrawables(icon, null, null, null)
         modeChip.background = GradientDrawable().apply {
             cornerRadius = 14f
-            if (private) setColor(PRIVATE_COLOUR) else setStroke(2, ink)
+            if (private) setColor(RadioState.PRIVATE_CHIP) else setStroke(2, ink)
         }
     }
 
@@ -756,7 +746,7 @@ class MainActivity : Activity(), ChannelClient.Events {
             return
         }
         if (c == null) return
-        show(State.ASKING)
+        show(RadioState.ASKING)
         c.talkDown()
     }
 
@@ -769,13 +759,13 @@ class MainActivity : Activity(), ChannelClient.Events {
         refresh()
     }
 
-    private fun show(state: State, extra: String? = null) {
+    private fun show(state: RadioState, extra: String? = null) {
         wake() // every screen update comes from something happening
         word.text = state.word
         root.setBackgroundColor(state.colour)
         if (darkInk != state.dark) { darkInk = state.dark; inkText() }
         // LISTENING and WAIT name the Talker on their own line, so the word stays one line.
-        val who = if (state == State.LISTENING || state == State.WAIT) talker?.let { known[it] ?: "Someone" } else null
+        val who = if (state.namesTalker) talker?.let { known[it] ?: "Someone" } else null
         talkerLine.text = who ?: ""
         talkerLine.visibility = if (who != null) View.VISIBLE else View.GONE
         strip.text = when {
@@ -819,7 +809,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         this.you = you
         whosOn.joined(you, members, talking)
         known.putAll(members)
-        if (talking != null) show(State.LISTENING) else show(State.READY)
+        if (talking != null) show(RadioState.LISTENING) else show(RadioState.READY)
     }
 
     override fun onMember(id: Int, name: String, present: Boolean) {
@@ -835,7 +825,7 @@ class MainActivity : Activity(), ChannelClient.Events {
         micIn?.muteFor(CHIRP_MUTE_MS)
         cues.play(CuePlayer.Cue.CHIRP)
         talker = you
-        show(State.TALKING)
+        show(RadioState.TALKING)
     }
 
     override fun onDenied(who: Int) {
@@ -849,14 +839,14 @@ class MainActivity : Activity(), ChannelClient.Events {
     override fun onTalking(who: Int) {
         talker = who
         if (who != you) RadioService.wakeScreen(this) // a heard Turn wakes a sleeping radio
-        show(State.LISTENING)
+        show(RadioState.LISTENING)
     }
 
     override fun onEnd(who: Int, reason: String) {
         lastReason = reason
         waiting = false
         if (talker == who) talker = null
-        show(State.READY, if (who == you) "Your turn ended ($reason)" else "${known[who] ?: "Turn"} ended ($reason)")
+        show(RadioState.READY, if (who == you) "Your turn ended ($reason)" else "${known[who] ?: "Turn"} ended ($reason)")
     }
 
     /** Counts the Talker's Frames for the log (the screen has no room). Sink calls come on the network thread. */
@@ -896,13 +886,13 @@ class MainActivity : Activity(), ChannelClient.Events {
 
     private fun refresh() = when (onChannel.shows(SystemClock.elapsedRealtime())) {
         OnChannel.Shows.KEEP -> Unit // a short drop: the screen stays as it was
-        OnChannel.Shows.CONNECTING -> show(State.CONNECTING, dropNote)
-        OnChannel.Shows.NOT_CONNECTED -> show(State.NOT_CONNECTED, "Press again once connected")
+        OnChannel.Shows.CONNECTING -> show(RadioState.CONNECTING, dropNote)
+        OnChannel.Shows.NOT_CONNECTED -> show(RadioState.NOT_CONNECTED, "Press again once connected")
         OnChannel.Shows.CHANNEL -> showChannel()
     }
 
     /** The text colour for the state on screen now. */
-    private fun ink() = if (darkInk == true) DARK_TEXT else Color.WHITE
+    private fun ink() = if (darkInk == true) RadioState.DARK_TEXT else Color.WHITE
 
     /** The same colour at [alpha], for the lines that matter less. */
     private fun ink(alpha: Int) = (ink() and 0x00FFFFFF) or (alpha shl 24)
@@ -919,10 +909,10 @@ class MainActivity : Activity(), ChannelClient.Events {
     }
 
     private fun showChannel() = when {
-        waiting -> show(State.WAIT)
-        talker == you -> show(State.TALKING)
-        talker != null -> show(State.LISTENING)
-        else -> show(State.READY)
+        waiting -> show(RadioState.WAIT)
+        talker == you -> show(RadioState.TALKING)
+        talker != null -> show(RadioState.LISTENING)
+        else -> show(RadioState.READY)
     }
 
     companion object {
@@ -940,13 +930,6 @@ class MainActivity : Activity(), ChannelClient.Events {
         const val CHIP_GAP_PX = 6 // between the padlock and the words
         const val CHIP_PAD_PX = 11
         const val CHIP_CLEAR_OF_DOT_PX = 48
-        /** NOT CONNECTED and WAIT's amber, with [DARK_TEXT] on it (#112). */
-        val AMBER = Color.rgb(0xC7, 0x7C, 0x02)
-        val DARK_TEXT = Color.rgb(0x1C, 0x1C, 0x1C)
-        /** The talk button, on every client (#112). */
-        val TALK_COLOUR = Color.rgb(0xE8, 0x6A, 0x1C)
-        /** The Private chip's fill, as talk.html's PRIVATE marker (#125). */
-        val PRIVATE_COLOUR = Color.rgb(0x6A, 0x1B, 0x9A)
         const val CHIME_MUTE_MS = 600L // the 330 ms chime, about 240 ms of R1 speaker latency (#90), and a margin
         const val CHIRP_MUTE_MS = 360L // the 100 ms chirp, about 240 ms of R1 speaker latency (measured, #90), and a margin
 
