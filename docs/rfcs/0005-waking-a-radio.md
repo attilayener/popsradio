@@ -1,6 +1,6 @@
 # RFC 0005: Waking a Radio for a Turn
 
-Status: draft
+Status: accepted; folded into the spec by #410
 Issue: #296
 Authors: Chris Barlow (drafted by Chris's agent)
 
@@ -232,4 +232,20 @@ A note for #312: a TestFlight build is signed for distribution, so its tokens ar
 
 ## Decision
 
-Empty while in draft.
+Accepted on 5 December 2026 by Chris Barlow and Richard Fortune, in PR #395.
+
+The open questions, each settled as recommended:
+
+1. `POST /radio/push` with a JSON body, `kind`, and `"token":null` to clear.
+2. One token per Radio, for one Channel. A phone that wants another Channel registers again.
+3. No Talker's name in the push. The payload is only `ref`; the Radio shows the Channel name, then the Talker's name from `replay`. Revisit if the first family beta finds the Channel name on the lock screen confusing.
+4. The last Turn is kept 10 seconds after `end`, in memory only. This changes #314's "nothing is kept after `end`" to "nothing is kept 10 seconds after `end`". If #311's video often measures a wake over 5 s, make it 15.
+5. The `replay` message, with `frames: 0` when nothing is kept.
+6. A press while playing a replay is client behaviour: the press cuts off what is left of the replay, and the Floor is asked for as usual.
+7. Replay on a Private Channel: yes. Private stays about Transcripts.
+8. The limits as proposed: 10 registrations a minute per key, one push per Radio per Turn, 20 a minute. The service may tune them.
+9. `overline.v1`, with the third Versioning exception's note that a query parameter may change what its own sender gets on its connection.
+
+#312 proves that APNs over HTTP/2 from a Worker works before anything depends on it, and its TestFlight check uses `production` tokens.
+
+The wire is in `docs/protocol.md` (Waking a Radio, the `replay` message, the join's `replay` parameter, the Signed requests table and Versioning), and what a Radio shows is in `docs/client-behaviour.md` (Waking for a Turn). RFC 0008 (Account closed) is still a draft, so its 423 `Account closed` answer and "never while the Account is closed" for `/radio/push` and pushes are left for its fold-in.
