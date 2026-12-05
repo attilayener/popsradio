@@ -87,6 +87,21 @@ final class ServiceSignerTests: XCTestCase {
         XCTAssertEqual(http.sent.count, 2)
     }
 
+    func testA401ClockWhoseDateDoesNotMoveTheClockIsNotRetried() async throws {
+        for date in [nil, Self.ourDate] {
+            let http = FakeHTTP([answer(401, #"{"error":"Clock"}"#, date: date), answer(200)])
+            let a = try await signer(http).send(method: "GET", url: "https://s.example/radio/channels")
+            XCTAssertEqual(a.status, 401, "a second try would fail the same way")
+            XCTAssertEqual(http.sent.count, 1)
+        }
+    }
+
+    func testTheMethodGoesOutInCapitalsAsSigned() async throws {
+        let http = FakeHTTP([answer(200)])
+        _ = try await signer(http).send(method: "post", url: "https://s.example/radio/pair")
+        XCTAssertEqual(http.sent[0].method, "POST")
+    }
+
     func testOther401sAreNotRetried() async throws {
         for words in [#"{"error":"Bad signature"}"#, #"{"error":"Replayed"}"#] {
             let http = FakeHTTP([answer(401, words, date: Self.tenMinutesLater), answer(200)])

@@ -68,12 +68,16 @@ public struct ServiceClock: Equatable, Sendable {
 
     /// An HTTP date (Section 5.6.7 of RFC 9110), as in `Wed, 03 Dec 2025 20:00:00 GMT`.
     static func httpDate(_ text: String) -> Date? {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(identifier: "GMT")
-        f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
-        return f.date(from: text.trimmingCharacters(in: .whitespaces))
+        httpDateFormat.date(from: text.trimmingCharacters(in: .whitespaces))
     }
+
+    private static let httpDateFormat: DateFormatter = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(identifier: "GMT")
+        format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        return format
+    }()
 
     private static func ms(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded()) }
 }
@@ -83,7 +87,8 @@ public struct ServiceClock: Equatable, Sendable {
 ///
 /// - signs with the Radio key, by the service's clock as the last `Date` gave it;
 /// - **401 `Clock`:** takes the service's time from that answer's `Date` and tries once
-///   more, with a new `ts` and `nonce`;
+///   more, with a new `ts` and `nonce`. If that `Date` didn't move the clock (none, or
+///   the same), a second try would fail the same way, so it doesn't;
 /// - **410 `Removed`:** forgets the key and makes a new one. The caller still gets the
 ///   410, to show the pairing screen.
 public final class ServiceSigner: @unchecked Sendable {
@@ -109,10 +114,15 @@ public final class ServiceSigner: @unchecked Sendable {
         return try RequestSigner.sign(method: method, url: url, body: body, key: try keys.key(), ts: ts).url
     }
 
-    /// Sets the clock from an answer's `Date`, from any request, the WebSocket's refusals included.
-    public func learn(date: String?) {
-        let t = now()
-        lock.withLock { _ = clock.learn(date: date, now: t) }
+    /// Sets the clock from an answer's `Date`, from any request, the WebSocket's refusals
+    /// included. True if the clock moved.
+    @discardableResult
+    public func learn(date: String?) -> Bool {
+        let ours = now()
+        return lock.withLock {
+            let before = clock.offsetMs
+            return clock.learn(date: date, now: ours) && clock.offsetMs != before
+        }
     }
 
     /// The service answered 410 somewhere else, such as the join: make a new key.
@@ -123,18 +133,21 @@ public final class ServiceSigner: @unchecked Sendable {
     /// Signs and sends a request, and brings back the service's answer.
     public func send(method: String, url: String, body: Data? = nil,
                      headers: [String: String] = [:]) async throws -> HTTPAnswer {
-        var answer = try await sendOnce(method: method, url: url, body: body, headers: headers)
-        if answer.status == 401 && answer.errorWords == "clock" {
-            answer = try await sendOnce(method: method, url: url, body: body, headers: headers)
+        // The method goes out in capitals, as the signed text has it.
+        let request = HTTPRequest(method: method.uppercased(), url: url, body: body, headers: headers)
+        var (answer, clockMoved) = try await sendOnce(request)
+        if answer.status == 401 && answer.errorWords == "clock" && clockMoved {
+            (answer, _) = try await sendOnce(request)
         }
         if answer.status == 410 { try keys.renew() }
         return answer
     }
 
-    private func sendOnce(method: String, url: String, body: Data?, headers: [String: String]) async throws -> HTTPAnswer {
-        let signed = try signedURL(method: method, url: url, body: body)
-        let answer = try await http.send(HTTPRequest(method: method, url: signed, body: body, headers: headers))
-        learn(date: answer.headers["date"])
-        return answer
+    /// Signs `request` afresh and sends it; whether the answer's `Date` moved the clock.
+    private func sendOnce(_ request: HTTPRequest) async throws -> (HTTPAnswer, Bool) {
+        var signed = request
+        signed.url = try signedURL(method: request.method, url: request.url, body: request.body)
+        let answer = try await http.send(signed)
+        return (answer, learn(date: answer.headers["date"]))
     }
 }

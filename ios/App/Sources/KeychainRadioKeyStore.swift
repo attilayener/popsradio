@@ -26,14 +26,7 @@ final class KeychainRadioKeyStore: RadioKeyStore {
     }
 
     func read() throws -> Data? {
-        var query = base
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess else { throw KeychainError(status: status) }
-        return item as? Data
+        try copyMatching(kSecReturnData) as? Data
     }
 
     func write(_ seed: Data) throws {
@@ -58,14 +51,20 @@ final class KeychainRadioKeyStore: RadioKeyStore {
 
     /// The kept item's attributes, for the tests to check its access class.
     func attributes() throws -> [String: Any]? {
+        try copyMatching(kSecReturnAttributes) as? [String: Any]
+    }
+
+    /// The kept item's data or attributes (`what` is kSecReturnData or kSecReturnAttributes),
+    /// or nil if there is none. Throws, rather than say none, if the Keychain can't be read.
+    private func copyMatching(_ what: CFString) throws -> CFTypeRef? {
         var query = base
-        query[kSecReturnAttributes as String] = true
+        query[what as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess else { throw KeychainError(status: status) }
-        return item as? [String: Any]
+        return item
     }
 
     /// What finds this item: a generic password, this device's only, never synchronized.

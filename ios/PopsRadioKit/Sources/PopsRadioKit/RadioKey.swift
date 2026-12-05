@@ -19,15 +19,17 @@ public protocol RadioKeyStore: AnyObject {
 /// A RadioKeyStore in memory: for tests and previews. Forgotten when the app ends.
 public final class InMemoryRadioKeyStore: RadioKeyStore, @unchecked Sendable {
     private var seed: Data?
+    private var deleteCount = 0
     private let lock = NSLock()
-    /// How many times `delete` was called.
-    public private(set) var deletes = 0
+
+    /// How many times `delete` was called: a test checks the old key is deleted, not overwritten.
+    public var deletes: Int { lock.withLock { deleteCount } }
 
     public init(seed: Data? = nil) { self.seed = seed }
 
     public func read() throws -> Data? { lock.withLock { seed } }
     public func write(_ seed: Data) throws { lock.withLock { self.seed = seed } }
-    public func delete() throws { lock.withLock { seed = nil; deletes += 1 } }
+    public func delete() throws { lock.withLock { seed = nil; deleteCount += 1 } }
 }
 
 /// The Radio's Ed25519 key pair, kept in a RadioKeyStore. Made the first time it is asked

@@ -17,9 +17,9 @@ public enum Base64URL {
 
     /// The bytes of `text`, or nil if it isn't base64url.
     public static func decode(_ text: String) -> Data? {
-        var s = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        s += String(repeating: "=", count: (4 - s.count % 4) % 4)
-        return Data(base64Encoded: s)
+        var base64 = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
+        return Data(base64Encoded: base64)
     }
 }
 
@@ -64,14 +64,14 @@ public enum RequestSigner {
 
     /// 16 random bytes, new for every request.
     public static func newNonce() -> Data {
-        var g = SystemRandomNumberGenerator()
-        return Data((0..<16).map { _ in UInt8.random(in: .min ... .max, using: &g) })
+        var random = SystemRandomNumberGenerator()
+        return Data((0..<16).map { _ in UInt8.random(in: .min ... .max, using: &random) })
     }
 
     /// The URL before the `?`, and the query after it (nil if there's no `?`).
     private static func split(_ url: String) -> (String, String?) {
-        guard let q = url.firstIndex(of: "?") else { return (url, nil) }
-        return (String(url[..<q]), String(url[url.index(after: q)...]))
+        guard let mark = url.firstIndex(of: "?") else { return (url, nil) }
+        return (String(url[..<mark]), String(url[url.index(after: mark)...]))
     }
 
     /// The path of `scheme://host[:port]/path`, exactly as sent; nil if there is none.
