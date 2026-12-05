@@ -110,10 +110,14 @@ test("APNs' answer comes back as its status and reason; a failed fetch as status
   const error = console.error;
   console.error = (...a) => logged.push(a.join(" "));
   try {
-    const broken = async () => {
-      throw new TypeError("Server returned invalid HTTP response");
+    // A runtime may name the URL, device token and all, in its error: it is scrubbed.
+    const broken = async (url) => {
+      throw new TypeError(`Server returned invalid HTTP response for ${url}`);
     };
-    assert.deepEqual(await apnsSender(config(key), broken).send({ token: DEVICE, env: "production", payload: { ref: "r" } }), { status: 0, reason: "Server returned invalid HTTP response" });
+    assert.deepEqual(await apnsSender(config(key), broken).send({ token: DEVICE, env: "production", payload: { ref: "r" } }), {
+      status: 0,
+      reason: "Server returned invalid HTTP response for https://api.push.apple.com/3/device/<token>",
+    });
   } finally {
     console.error = error;
   }

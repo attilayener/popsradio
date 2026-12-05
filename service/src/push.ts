@@ -18,7 +18,7 @@
 // Account for the tokens to push to and hands each to the APNs sender (src/apns.ts). It
 // never retries, and never logs a token.
 
-import { senderOf } from "./apns.ts";
+import { senderOf, type ApnsEnv } from "./apns.ts";
 import { byKey, identify } from "./identity.ts";
 import type { PushToken } from "./radios.ts";
 import { allowedOrigin } from "./transcribe.ts";
@@ -58,7 +58,7 @@ export function parsePush(body: Uint8Array): PushToken | null | undefined {
   if (token === null) return null;
   if (typeof token !== "string" || !APNS_TOKEN_RE.test(token)) return undefined;
   if (typeof env !== "string" || !ENVS.has(env) || typeof ref !== "string") return undefined;
-  return { kind, token, env: env as PushToken["env"], ref };
+  return { kind, token, env: env as ApnsEnv, ref };
 }
 
 /** POST /radio/push: the signed Radio registers or clears its Push token. */
@@ -90,9 +90,9 @@ const deadToken = (status: number, reason?: string) => status === 410 || (status
  */
 export async function wake(env: Env, account: string, ref: string, on: string[]): Promise<void> {
   const reg = registerOf(env, account);
-  const targets = await reg.toWake(ref, on);
-  if (targets.length === 0) return;
   const sender = senderOf(env);
+  const targets = await reg.toWake(ref, on, sender !== null);
+  if (targets.length === 0) return;
   if (sender === null) {
     console.log(`push: skipped ${targets.length}, no APNs key (APNS_KEY_P8, APNS_KEY_ID, APPLE_TEAM_ID unset)`);
     return;

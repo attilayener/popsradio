@@ -6,6 +6,7 @@
 // steps that need state: what the key is (unknown, waiting, paired or removed), whether
 // its nonce was seen, the limits, and the Admin's claim.
 
+import type { ApnsEnv } from "./apns.ts";
 import { validName } from "./params.ts";
 
 export const CODE_MS = 10 * 60 * 1000; // a Pairing code lasts ten minutes
@@ -107,7 +108,7 @@ export interface MemberEntry {
 export interface PushToken {
   kind: "apns-ptt";
   token: string;
-  env: "production" | "sandbox";
+  env: ApnsEnv;
   ref: string;
 }
 
@@ -125,7 +126,7 @@ interface PushRow {
   [k: string]: SqlStorageValue;
 }
 
-const asPush = (r: PushRow): KeptPush => ({ radio: r.radio, kind: r.kind as "apns-ptt", token: r.token, env: r.env as KeptPush["env"], ref: r.ref });
+const asPush = (r: PushRow): KeptPush => ({ radio: r.radio, kind: r.kind as "apns-ptt", token: r.token, env: r.env as ApnsEnv, ref: r.ref });
 
 interface Row {
   ref: string;

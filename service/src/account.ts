@@ -266,7 +266,7 @@ function overLimit(times: Map<string, number[]>, who: string, limit: number, now
   return null;
 }
 
-const entry = (r: Row): ChannelEntry =>({ ref: r.ref, name: r.name, position: r.position, archived: r.archived !== IN_USE });
+const entry = (r: Row): ChannelEntry => ({ ref: r.ref, name: r.name, position: r.position, archived: r.archived !== IN_USE });
 
 export class Account extends DurableObject<Env> {
   private sql: SqlStorage;
@@ -487,11 +487,13 @@ export class Account extends DurableObject<Env> {
   /**
    * The Push tokens to push to for a Turn granted on the Channel `channel` (#312): each one
    * registered for it, but not those of the Radios `on` it now, nor of a Radio pushed to 20
-   * times in the last minute, whose push is dropped.
+   * times in the last minute, whose push is dropped. `count`: false while there is no way to
+   * send, so pushes that never went don't use up a Radio's 20.
    */
-  toWake(channel: string, on: string[]): KeptPush[] {
+  toWake(channel: string, on: string[], count = true): KeptPush[] {
     const now = Date.now();
-    return this.radios.pushFor(channel, on).filter((t) => overLimit(this.pushes, t.radio, PUSH_LIMIT, now) === null);
+    const all = this.radios.pushFor(channel, on);
+    return count ? all.filter((t) => overLimit(this.pushes, t.radio, PUSH_LIMIT, now) === null) : all;
   }
 
   /** Forgets the Radio `radio`'s Push token if it is still `token`: APNs said it is no good. */
@@ -986,6 +988,8 @@ export class Account extends DurableObject<Env> {
     for (const t of tables) this.sql.exec(`DELETE FROM "${t}"`);
     this.sql.exec("INSERT INTO settings (key, value) VALUES ('erased', ?)", String(now));
     this.lastList.clear();
+    this.registrations.clear();
+    this.pushes.clear();
     console.log("account erased");
     return true;
   }

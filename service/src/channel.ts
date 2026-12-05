@@ -396,10 +396,7 @@ export class Channel extends DurableObject<Env> {
     try {
       const home = this.home ?? (await this.ctx.storage.get<Home>(HOME_KEY));
       if (!home) return;
-      const on = this.openSockets()
-        .map((ws) => attachmentOf(ws)?.radio)
-        .filter((r): r is string => r !== undefined);
-      await wake(this.env, home.account, home.ref, on);
+      await wake(this.env, home.account, home.ref, await this.radiosOn());
     } catch (e) {
       console.error("push: not sent", e);
     }

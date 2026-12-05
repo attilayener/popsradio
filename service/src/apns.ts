@@ -25,10 +25,13 @@ const HOSTS = { production: "https://api.push.apple.com", sandbox: "https://api.
 /** How long a JWT is reused: under Apple's hour, over its 20 minutes. */
 const JWT_MS = 50 * 60 * 1000;
 
+/** The APNs environment an app was signed for: a TestFlight or App Store build is `production`. */
+export type ApnsEnv = "production" | "sandbox";
+
 /** One push: the device's token, its APNs environment, and the payload. */
 export interface Push {
   token: string;
-  env: "production" | "sandbox";
+  env: ApnsEnv;
   payload: { ref: string };
 }
 
@@ -90,7 +93,8 @@ export function apnsSender(config: ApnsConfig, fetchFn: Fetch = (u, i) => fetch(
         if (r.status === 403 && /ProviderToken/.test(reason ?? "")) jwts.delete(id); // expired or refused: a new one next time
         return reason === undefined ? { status: r.status } : { status: r.status, reason };
       } catch (e) {
-        const reason = e instanceof Error ? e.message : String(e);
+        // A runtime may put the URL, and so the device token, in the message: never logged.
+        const reason = (e instanceof Error ? e.message : String(e)).split(push.token).join("<token>");
         console.error(`push: APNs unreachable (${push.env}): ${reason}`);
         return { status: 0, reason };
       }
