@@ -55,13 +55,16 @@ final class RadioModel: ObservableObject {
     private let testTurn: TestTurn?
 
     init() {
-        settings = SettingsStore.load()
+        let loaded = SettingsStore.load()
+        let service = ChannelAddress.service(override: loaded.service)
+        let signer = ServiceSigner(keys: RadioKeys(store: KeychainRadioKeyStore()), http: URLSessionServiceHTTP())
+        settings = loaded
         testTurn = TestTurn.fromEnvironment()
-        service = ChannelAddress.service(override: settings.service)
-        signer = ServiceSigner(keys: RadioKeys(store: KeychainRadioKeyStore()), http: URLSessionServiceHTTP())
+        self.service = service
+        self.signer = signer
         pairing = PairingModel(signer: signer, service: service)
+        route = loaded.isComplete ? .byName : .channels
         pairing.onPaired = { [weak self] _ in self?.channelsController?.paired() }
-        route = settings.isComplete ? .byName : .channels
     }
 
     /// The Channel's name to show.
