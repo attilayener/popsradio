@@ -16,6 +16,7 @@ import { testRadio } from "./pair-radio.mjs";
 const { ROUTES } = await import("../src/index.ts");
 
 const B = "id(bea)";
+const B_INVITE = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1";
 const MAX = Number.MAX_SAFE_INTEGER;
 /** Every method a route might answer. */
 const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
@@ -97,6 +98,8 @@ async function twoAccounts() {
   const shedCode = "BCDFGH";
   w.stores.get(B).exec("UPDATE radios SET code = ?, expires = ? WHERE ref = ?", shedCode, Date.now() + 600000, shedRadio);
   assert.equal((await b.peekCode(shedCode)).name, "Shed R1");
+  // B's pending Invite (#338), for Bex, with a Channel of B's.
+  await w.env.DIRECTORY.get().makeInvite({ id: B_INVITE, hash: "b-invite-token-hash", account: B, email: "bex@example.com", role: "none", channels: [garden.ref], by: "bea@example.com" }, Date.now());
 
   return {
     w,
@@ -116,8 +119,11 @@ async function twoAccounts() {
     /** B's Persons as A might aim at them, by email, and a Person in no Account. */
     people: [{ who: "bea@example.com" }, { who: "bo@example.com" }],
     nobody: { who: "nobody@example.com" },
+    /** B's Invites as A might aim at them, by id, and an Invite in no Account. */
+    invites: [{ ref: B_INVITE, name: "B's Invite" }],
+    noInvite: { ref: "fedcba9876543210fedcba9876543210" },
     /** What only B has, none of which an answer to A may contain. */
-    secrets: ["garden", "shed", "secret in", "bea@example.com", "bo@example.com", garden.ref, shed.ref, B, gardenRadio, shedRadio, shedCode, "Garden R1", "Shed R1"],
+    secrets: ["garden", "shed", "secret in", "bea@example.com", "bo@example.com", "bex@example.com", B_INVITE, garden.ref, shed.ref, B, gardenRadio, shedRadio, shedCode, "Garden R1", "Shed R1"],
   };
 }
 
@@ -132,7 +138,8 @@ function state(w) {
   return {
     A: account(FIRST),
     B: account(B),
-    directory: { accounts: table("accounts"), persons: table("persons"), radio_keys: table("radio_keys") },
+    directory: { accounts: table("accounts"), persons: table("persons"), radio_keys: table("radio_keys"), invites: table("invites") },
+    sent: w.outbox.sent.length,
     transcripts: [...w.transcripts].sort(),
     channelCalls: w.channelCalls.length,
   };
@@ -142,7 +149,8 @@ function state(w) {
  * What every route answers to A aimed at B's things, by `${method} ${path}`.
  *
  * `aimed(t, ctx)` gives the requests aimed at Channel `t` ({ref, name}): B's, or one in no
- * Account. With `on: "people"`, `t` is a Person ({who}) instead: B's, or one in no Account. `refused[credential]` is the answer's status, the same for both: 404 where
+ * Account. With `on: "people"`, `t` is a Person ({who}) instead, and with `on: "invites"`
+ * an Invite ({ref}, its id): B's, or one in no Account. `refused[credential]` is the answer's status, the same for both: 404 where
  * the route looks a reference up, the protocol's 400 `No such Channel` where a Radio
  * names a Channel (docs/protocol.md), 400 for an order naming a ref not in the Account,
  * and 401 (or the local-only route's 404) for a credential the route doesn't take at all.
@@ -252,6 +260,23 @@ export const CASES = {
   },
   // Removing someone else is #339: today it is refused to everyone, before any register is asked.
   "DELETE /portal/api/people/:who": { on: "people", aimed: (t) => [{ path: `/portal/api/people/${encodeURIComponent(t.who)}`, method: "DELETE" }], refused: portalOnly(403) },
+  // Adding a Person or making an Invite (#338) with one of B's Channels: no such Channel in A.
+  "POST /portal/api/people": {
+    aimed: (t) => [{ path: "/portal/api/people", method: "POST", body: { who: "nan@example.com", role: "none", channels: [t.ref] } }],
+    refused: portalOnly(400),
+  },
+  "GET /portal/api/invites": { implicit: () => [{ path: "/portal/api/invites" }] },
+  "POST /portal/api/invites": {
+    aimed: (t) => [{ path: "/portal/api/invites", method: "POST", body: { email: "nan@example.com", role: "none", channels: [t.ref] } }],
+    refused: portalOnly(400),
+  },
+  "DELETE /portal/api/invites/:invite": { on: "invites", aimed: (t) => [{ path: `/portal/api/invites/${t.ref}`, method: "DELETE" }], refused: portalOnly(404) },
+  // Accepting names no Account, so needs no role: B's Invite's id is no token, for anyone.
+  "POST /portal/api/invites/accept": {
+    on: "invites",
+    aimed: (t) => [{ path: "/portal/api/invites/accept", method: "POST", body: { token: t.ref } }],
+    refused: { ...portalOnly(404), person: 404 },
+  },
 };
 
 /** `${method} ${path}` for every method of every route in `routes` that `cases` has no case for. */
@@ -297,7 +322,7 @@ for (const [route, c] of Object.entries(CASES)) {
       const { w } = ctx;
       if (c.aimed) {
         const before = state(w);
-        const [targets, nowhere] = { people: [ctx.people, ctx.nobody], radios: [ctx.radios, ctx.nowhereRadio] }[c.on] ?? [ctx.targets, ctx.nowhere];
+        const [targets, nowhere] = { people: [ctx.people, ctx.nobody], invites: [ctx.invites, ctx.noInvite], radios: [ctx.radios, ctx.nowhereRadio] }[c.on] ?? [ctx.targets, ctx.nowhere];
         for (const target of targets) {
           target.name ??= target.who;
           for (const [i, req] of c.aimed(target, ctx).entries()) {
@@ -340,7 +365,7 @@ for (const route of ROUTES) {
     for (const method of METHODS.filter((m) => !route.methods.includes(m))) {
       const ctx = await twoAccounts();
       const { credential, ref, name, radio } = owned(route.path, ctx);
-      const path = route.path.replace(":reference", ref).replace(":ref", ref).replace(":radio", radio).replace(":channel", name).replace(":who", encodeURIComponent(credential.as ?? "x")).replace(":code", "BCDFGH");
+      const path = route.path.replace(":reference", ref).replace(":ref", ref).replace(":radio", radio).replace(":channel", name).replace(":who", encodeURIComponent(credential.as ?? "x")).replace(":invite", B_INVITE).replace(":code", "BCDFGH");
       const before = state(ctx.w);
       const r = await ctx.w.call(`${path}?channel=${name}&who=1&spurt=1&before=${MAX}&name=Pop`, {
         method,
@@ -355,19 +380,23 @@ for (const route of ROUTES) {
   });
 }
 
+/** The Portal routes that name no Account, so have no role rule: any Person signed in may use them. */
+const NO_ACCOUNT = ["/portal/api/accounts", "/portal/api/invites/accept"];
+
 test("A's Persons naming B in the Pops-Account header get 404 No such Account on every Portal route, and nothing changes", async () => {
   const ctx = await twoAccounts();
   const before = state(ctx.w);
-  const sample = { ":ref": ctx.targets[0].ref, ":radio": ctx.radios[0].ref, ":who": encodeURIComponent("bea@example.com"), ":code": ctx.radios[0].code };
+  const sample = { ":ref": ctx.targets[0].ref, ":radio": ctx.radios[0].ref, ":who": encodeURIComponent("bea@example.com"), ":invite": B_INVITE, ":code": ctx.radios[0].code };
   for (const route of ROUTES.filter((r) => r.path.startsWith("/portal/api/"))) {
     const path = route.path.replace(/:\w+/g, (p) => sample[p]);
     for (const method of route.methods) {
       for (const kind of ["owner", "admin", "person", "service token"]) {
-        const req = { method, headers: { "Pops-Account": B }, ...(method !== "GET" && { body: { name: "mine", role: "owner", refs: [ctx.targets[0].ref], code: ctx.waitingCode, channels: [ctx.targets[0].ref] } }) };
+        const body = { name: "mine", role: "owner", refs: [ctx.targets[0].ref], who: "nan@example.com", email: "nan@example.com", token: B_INVITE, code: ctx.waitingCode, channels: [ctx.targets[0].ref] };
+        const req = { method, headers: { "Pops-Account": B }, ...(method !== "GET" && { body }) };
         const r = await ctx.w.call(path, { ...req, as: CREDENTIALS[kind].as });
         const text = await r.text();
-        if (route.path === "/portal/api/accounts") {
-          // Names no Account: the header is no use here, and the list is A's alone.
+        if (NO_ACCOUNT.includes(route.path)) {
+          // Names no Account: the header is no use here, and the answer holds nothing of B's.
           for (const s of ctx.secrets) assert.ok(!text.includes(s), `${method} ${route.path} as ${kind} answered with B's ${s}`);
         } else {
           assert.equal(`${r.status} ${text}`, '404 {"error":"No such Account"}', `${method} ${route.path} as ${kind}`);
@@ -380,8 +409,8 @@ test("A's Persons naming B in the Pops-Account header get 404 No such Account on
 
 test("the Worker's table and admin.ts's role table list the same Portal routes", async () => {
   const { ROUTES: RULES } = await import("../src/admin.ts");
-  const sample = { ":ref": "0123456789abcdef0123456789abcdef", ":radio": "fedcba9876543210fedcba9876543210", ":who": "pat%40example.com", ":code": "BCDFGH" };
-  const worker = ROUTES.filter((r) => r.path.startsWith("/portal/api/") && r.path !== "/portal/api/accounts") // /accounts names no Account, so has no role rule
+  const sample = { ":ref": "0123456789abcdef0123456789abcdef", ":radio": "fedcba9876543210fedcba9876543210", ":invite": "0123456789abcdef0123456789abcdef", ":who": "pat%40example.com", ":code": "BCDFGH" };
+  const worker = ROUTES.filter((r) => r.path.startsWith("/portal/api/") && !NO_ACCOUNT.includes(r.path)) // these name no Account, so have no role rule
     .flatMap((r) => r.methods.map((m) => ({ method: m, path: r.path.replace("/portal/api", "").replace(/:\w+/g, (p) => sample[p]) })));
   for (const rule of RULES) assert.ok(worker.some((w) => w.method === rule.method && rule.path.test(w.path)), `${rule.method} ${rule.path} has a role rule but no row in the Worker's ROUTES`);
   for (const w of worker) assert.ok(RULES.some((rule) => rule.method === w.method && rule.path.test(w.path)), `${w.method} ${w.path} is in the Worker's ROUTES but has no role rule`);

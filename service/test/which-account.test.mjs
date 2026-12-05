@@ -96,8 +96,8 @@ test("today's Account moves in: every Channel, Radio and Transcript is reachable
   const reg = w.register(FIRST);
   assert.equal(reg.region(), "oc");
   assert.deepEqual(reg.people(), [
-    { who: "chris@example.com", role: "owner" },
-    { who: "richard@example.com", role: "owner" },
+    { who: "chris@example.com", role: "owner", channels: [] },
+    { who: "richard@example.com", role: "owner", channels: [] },
   ]);
 
   // A Radio already on `family` before the deploy is a socket in family's object, which the

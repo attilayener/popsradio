@@ -65,7 +65,13 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
   };
   const registers = new Map();
   let dir = null;
+  /** The outbox's recording stand-in (#338): every email the service would send, in order. */
+  const outbox = { sent: [], up: true, send: async (email) => (outbox.up ? (outbox.sent.push(email), true) : false) };
+  /** The stand-in clock for Invites (#338): `clock.ahead` ms past the real time. Access tokens keep the real time. */
+  const clock = { ahead: 0 };
   const env = {
+    OUTBOX: outbox,
+    CLOCK: () => Date.now() + clock.ahead,
     ACCESS_AUD: AUD,
     ACCESS_TEAM_DOMAIN: TEAM,
     TEST_TOKEN: TOKEN,
@@ -128,6 +134,8 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
     stores,
     transcripts,
     channelCalls,
+    outbox,
+    clock,
     /** The register of Account `id`, as its object sees itself. */
     register: (id) => env.ACCOUNT.get(id),
     /** The directory's own storage, for setting up Accounts this ticket can't make yet. */

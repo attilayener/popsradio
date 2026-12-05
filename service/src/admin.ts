@@ -25,7 +25,27 @@
 //   PUT    /channels/order          {"refs": [every Channel's ref, each once]} → {"list"}       Owner, Admin
 //   DELETE /channels/<ref>          204; 409 unless archived. Removes its Transcripts           Owner, Admin
 //   GET    /changes?limit=N         {"list": [ChangeEntry, …]} newest first; N 1 to 500, def. 50 Owner, Admin
-//   GET    /people                  {"list": [{"who", "role"}, …]}                              Owner, Admin
+//   GET    /people                  {"list": [{"who", "role", "channels"}, …]}                  Owner, Admin
+//   POST   /people                  {"who", "role", "channels"} → 201 {"who", "role", "channels"}: Owner, Admin
+//                                   adds a Person by email (#338). 409 if they're in the Account
+//   GET    /invites                 {"list": [Invite, …]} the pending ones, oldest first         Owner, Admin
+//   POST   /invites                 {"email", "role", "channels"} → 201 Invite with "link" and    Owner, Admin
+//                                   "emailed": made, and emailed through the outbox. 409 if
+//                                   they're in the Account, or have a pending Invite to it
+//   DELETE /invites/<id>             204: revoked. 409 if used, revoked or expired already         Owner, Admin
+//
+// An Invite (#338, spec #327 "Invites") is {"id", "email", "role", "channels", "by",
+// "made", "expires"}: one use, for 7 days. Its link, /portal/?invite=<token>, is in the
+// answer that makes it and in its email, and nowhere else: the service keeps only the
+// token's SHA-256. "emailed" is false when the outbox couldn't send it (until #329, always),
+// and the Portal shows the link to copy.
+//
+// Accepting an Invite names no Account, like /accounts: any Person signed in may try.
+//
+//   POST   /invites/accept          {"token"} → {"account", "role", "channels"}: the Account is
+//                                   now among theirs. 403 if the Invite is for another email;
+//                                   404 for no such Invite; 410 if it has expired, been used or
+//                                   been revoked, saying which; 409 if they're in the Account
 //   PATCH  /people/<who>            {"role": "owner"|"admin"|"none"} → {"who", "role"}           Owner
 //   DELETE /people/<who>            204: the Person leaves the Account. Their own only, for now Anyone
 //
@@ -34,6 +54,10 @@
 // Person, 405 for a method a path doesn't have. <who> is the Person's email (or
 // `service:<client id>`), URL-encoded. An Account always has an Owner: making the last
 // Owner anything else, or the last Owner leaving, is 409.
+//
+// Giving a role (#338): an Owner gives any role; an Admin gives no role only, so a role
+// an Admin may not give is 403. "channels" is a list of the Account's Channel refs, each
+// once, for a Person with no role; an Owner or Admin has every Channel, so theirs is [].
 //
 // Each change above is recorded in the Account with who made it (#252, #337); see
 // ChangeEntry in src/account.ts. That's the email from Access's token, `service:<client
@@ -81,19 +105,22 @@
 // answers 404, as if there were no admin API. (Under `wrangler dev` the request's host is
 // the deployed domain, so the host can't tell this laptop from production.)
 
-import type { Account, Change, PersonRefusal, Role } from "./account.ts";
+import type { Account, AddRefusal, Change, PersonRefusal, Role } from "./account.ts";
 import type { Refused } from "./radios.ts";
 import { CHANNEL_RE } from "./params.ts";
 import { hasTestToken, identify } from "./identity.ts";
 import { ACCOUNT_HEADER, accountOf, directory, registerOf, seatOf } from "./which-account.ts";
 import { changed } from "./channel-list.ts";
+import type { Invite, InviteState } from "./directory.ts";
+import { INVITE_DAYS, now } from "./clock.ts";
+import { outboxOf } from "./outbox.ts";
 
 type Register = DurableObjectStub<Account>;
 
 const json = (body: object | null, status = 200) =>
   new Response(body === null ? null : JSON.stringify(body), { status, headers: body === null ? {} : { "Content-Type": "application/json" } });
 
-const REFUSED: Record<Exclude<Change, object> | PersonRefusal, [number, string]> = {
+const REFUSED: Record<Exclude<Change, object> | PersonRefusal | AddRefusal, [number, string]> = {
   taken: [409, "That name is taken in the Account"],
   unknown: [404, "No such Channel"],
   "not archived": [409, "Archive the Channel before deleting it"],
@@ -101,6 +128,8 @@ const REFUSED: Record<Exclude<Change, object> | PersonRefusal, [number, string]>
   deleting: [409, "The Channel is being deleted"],
   "no person": [404, "No such Person in the Account"],
   "last owner": [409, "An Account always has an Owner: make someone else an Owner first"],
+  "in already": [409, "They're already in the Account"],
+  "bad channels": [400, "Give channels: a list of the Account's Channel refs, each once"],
 };
 
 function answer(result: Change): Response {
@@ -124,6 +153,24 @@ async function body(request: Request): Promise<Record<string, unknown> | null> {
 const goodName = (n: unknown): n is string => typeof n === "string" && CHANNEL_RE.test(n);
 const ROLES: readonly Role[] = ["owner", "admin", "none"];
 const isRole = (r: unknown): r is Role => ROLES.includes(r as Role);
+const EMAIL_RE = /^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/;
+const isEmail = (e: unknown): e is string => typeof e === "string" && e.length <= 254 && EMAIL_RE.test(e);
+/** Whether someone with role `by` may give `role` (spec #327, "Roles"): Owners any, Admins none only. */
+const mayGive = (by: Role, role: Role) => by === "owner" || (by === "admin" && role === "none");
+
+/**
+ * The role and Channels a request gives a Person (#338), checked; or the answer refusing
+ * it. A role the caller may not give is 403; the rest is 400.
+ */
+function given(c: Ctx, b: Record<string, unknown> | null): { role: Role; channels: string[] } | Response {
+  if (!isRole(b?.role)) return json({ error: "Give a role: owner, admin or none" }, 400);
+  const channels = b.channels ?? [];
+  const refs = Array.isArray(channels) && channels.every((r) => typeof r === "string" && REF_RE.test(r)) ? (channels as string[]) : null;
+  if (refs === null || new Set(refs).size !== refs.length) return refused("bad channels");
+  if (b.role !== "none" && refs.length > 0) return json({ error: "Owners and Admins have every Channel: give channels only for a Person with no role" }, 400);
+  if (!mayGive(c.role, b.role)) return json({ error: "An Admin brings in Persons with no role only: an Owner can give a role" }, 403);
+  return { role: b.role, channels: refs };
+}
 
 /** A request in one Account, by someone with a role there. */
 export interface Ctx {
@@ -151,6 +198,7 @@ const OWNERS: readonly Role[] = ["owner"];
 const ADMINS: readonly Role[] = ["owner", "admin"];
 const ANYONE: readonly Role[] = ROLES;
 const REF = "([0-9a-f]{32})";
+const REF_RE = /^[0-9a-f]{32}$/;
 const CODE = "([^/]{1,32})";
 
 /** Every route in an Account, each with its role rule. */
@@ -162,6 +210,10 @@ export const ROUTES: readonly Route[] = [
   { method: "DELETE", path: new RegExp(`^/channels/${REF}$`), roles: ADMINS, run: deleteChannel },
   { method: "GET", path: /^\/changes$/, roles: ADMINS, run: changes },
   { method: "GET", path: /^\/people$/, roles: ADMINS, run: async (c) => json({ list: await c.reg.people() }) },
+  { method: "POST", path: /^\/people$/, roles: ADMINS, run: addPerson },
+  { method: "GET", path: /^\/invites$/, roles: ADMINS, run: async (c) => json({ list: (await directory(c.env).invitesOf(c.account, now(c.env))).map(shown) }) },
+  { method: "POST", path: /^\/invites$/, roles: ADMINS, run: makeInvite },
+  { method: "DELETE", path: new RegExp(`^/invites/${REF}$`), roles: ADMINS, run: revokeInvite },
   { method: "PATCH", path: /^\/people\/([^/]+)$/, roles: OWNERS, run: setRole },
   { method: "DELETE", path: /^\/people\/([^/]+)$/, roles: ANYONE, run: leave },
   { method: "GET", path: /^\/radios$/, roles: ADMINS, run: async (c) => json({ list: await c.reg.listRadios() }) },
@@ -192,6 +244,7 @@ export async function portalApi(request: Request, env: Env, url: URL, routes: re
   if (who.kind !== "person" && who.kind !== "steward") return json({ error: "Sign in through the Portal" }, 401);
   const path = url.pathname.replace(/^\/portal\/api/, "");
   if (path === "/accounts") return request.method === "GET" ? accounts(env, who.who) : json({ error: "Only GET" }, 405);
+  if (path === "/invites/accept") return request.method === "POST" ? accept(request, env, who.who) : json({ error: "Only POST" }, 405);
 
   const seat = await seatOf(who.who, request, env);
   if (seat === "unnamed") return json({ error: `You're in more than one Account: say which, in the ${ACCOUNT_HEADER} header` }, 400);
@@ -405,6 +458,139 @@ async function setRole(c: Ctx, [, encoded]: RegExpExecArray): Promise<Response> 
   if (typeof done === "string") return refused(done);
   await directory(c.env).index(who, c.account, done.role);
   return json(done);
+}
+
+/**
+ * An Owner or Admin adds a Person by email, with their role and Channels (#338): next
+ * time they sign in, the Account is among theirs. The register first (the truth, with its
+ * `added` entry), then the directory's index of it, as for a role change. A pending
+ * Invite of theirs to the Account is revoked, with its own entry.
+ */
+async function addPerson(c: Ctx): Promise<Response> {
+  const b = await body(c.request);
+  if (!isEmail(b?.who)) return json({ error: "Give who: the Person's email" }, 400);
+  const g = given(c, b);
+  if (g instanceof Response) return g;
+  const done = await c.reg.add(b.who, g.role, g.channels, c.by);
+  if (typeof done === "string") return refused(done);
+  const dir = directory(c.env);
+  await dir.index(done.who, c.account, done.role);
+  // They're in now, so a pending Invite of theirs to the Account is no use: revoked, with its entry.
+  for (const gone of await dir.revokeInvitesFor(c.account, done.who, now(c.env))) await c.reg.noteInvite(c.by, "invite revoked", gone.email, gone.role);
+  return json(done, 201);
+}
+
+/** An Invite as the Portal sees it: its target Account and state are the route's to say. */
+const shown = ({ id, email, role, channels, by, made, expires }: Invite) => ({ id, email, role, channels, by, made, expires });
+
+const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+
+/** An Invite's id, which the Portal revokes it by: 128 random bits as 32 hex digits, like a Channel's ref. */
+const newId = () => hex(crypto.getRandomValues(new Uint8Array(16)));
+
+/** 32 random bytes as base64url: an Invite link's token. */
+function newToken(): string {
+  const b = crypto.getRandomValues(new Uint8Array(32));
+  return btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** The SHA-256 of an Invite's token, as hex: what the directory keeps. */
+async function hashOf(token: string): Promise<string> {
+  return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))));
+}
+
+const ROLE_WORDS: Record<Role, string> = { owner: "an Owner", admin: "an Admin", none: "a Person with their Channels" };
+
+/** The Invite's email: who sent it, what it gives, and its link. */
+function inviteEmail(i: Invite, link: string) {
+  return {
+    to: i.email,
+    subject: "You're invited to Pop's Radio",
+    text: [
+      `${i.by} has invited you into their Account on Pop's Radio, as ${ROLE_WORDS[i.role]}.`,
+      "",
+      `To accept, open this link and sign in as ${i.email}. It works once, within ${INVITE_DAYS} days:`,
+      link,
+      "",
+      "If you weren't expecting this, you can ignore it.",
+    ].join("\n"),
+  };
+}
+
+/**
+ * An Owner or Admin makes an Invite (#338): one `invite made` entry, and, if the outbox
+ * sent its email, one `invite sent`. Refused, sending and writing nothing, for someone
+ * in the Account already or with a pending Invite to it.
+ */
+async function makeInvite(c: Ctx): Promise<Response> {
+  const b = await body(c.request);
+  if (!isEmail(b?.email)) return json({ error: "Give email: the Person's email" }, 400);
+  const g = given(c, b);
+  if (g instanceof Response) return g;
+  if ((await c.reg.roleOf(b.email)) !== null) return refused("in already");
+  if (g.channels.length !== (await c.reg.stillHere(g.channels)).length) return refused("bad channels");
+  const token = newToken();
+  const made = await directory(c.env).makeInvite(
+    { id: newId(), hash: await hashOf(token), account: c.account, email: b.email, role: g.role, channels: g.channels, by: c.by },
+    now(c.env),
+  );
+  if (made === "pending") return json({ error: "They have a pending Invite already: revoke it to make another" }, 409);
+  await c.reg.noteInvite(c.by, "invite made", made.email, made.role);
+  const link = new URL(`/portal/?invite=${token}`, c.url.origin).href;
+  // An outbox that fails outright is one that didn't send: the link is still there to copy.
+  const emailed = await outboxOf(c.env).send(inviteEmail(made, link)).catch(() => false);
+  if (emailed) await c.reg.noteInvite(c.by, "invite sent", made.email, made.role);
+  return json({ ...shown(made), link, emailed }, 201);
+}
+
+const SPENT: Record<Exclude<InviteState, "pending">, string> = {
+  used: "This Invite has been used already",
+  revoked: "This Invite was revoked",
+  expired: "This Invite has expired",
+};
+
+/** An Owner or Admin revokes a pending Invite (#338): one `invite revoked` entry. An Admin only one for a Person with no role. */
+async function revokeInvite(c: Ctx, [, id]: RegExpExecArray): Promise<Response> {
+  const done = await directory(c.env).revokeInvite(c.account, id, now(c.env), c.role === "owner" ? [...ROLES] : ["none"]);
+  if (done === "unknown") return json({ error: "No such Invite" }, 404);
+  if (done === "not yours") return json({ error: "An Admin revokes Invites for Persons with no role only" }, 403);
+  if (typeof done === "string") return json({ error: SPENT[done] }, 409);
+  await c.reg.noteInvite(c.by, "invite revoked", done.email, done.role);
+  return json(null, 204);
+}
+
+const ASK = ". Ask whoever sent it for a new one.";
+
+/**
+ * `who` accepts an Invite (#338) by its link's token: it must be for them. The directory
+ * uses it up first, once only; then the register adds them, with its `invite used`
+ * entry; then the directory's index of that. A refused accept changes nothing: one the
+ * register refuses after the directory used the Invite up hands it back.
+ */
+async function accept(request: Request, env: Env, who: string): Promise<Response> {
+  const b = await body(request);
+  if (typeof b?.token !== "string" || b.token.length === 0 || b.token.length > 100) return json({ error: "Give token: the one in the Invite's link" }, 400);
+  const hash = await hashOf(b.token);
+  const t = now(env);
+  const dir = directory(env);
+  const found = await dir.inviteByHash(hash, t);
+  // TEMPORARY(#333): an Invite to start a new Account isn't made yet, nor accepted here.
+  if (!found || found.account === null) return json({ error: "No such Invite. Check the link, or ask for a new one" }, 404);
+  // Whose it is before what became of it: only the invited Person learns that.
+  if (found.email !== who.toLowerCase()) return json({ error: "This Invite is for someone else. Sign in with the email it was sent to" }, 403);
+  if (found.state !== "pending") return json({ error: SPENT[found.state] + ASK }, 410);
+  const reg = registerOf(env, found.account);
+  if ((await reg.roleOf(who)) !== null) return refused("in already");
+  const used = await dir.useInvite(hash, who, t);
+  if (typeof used === "string") return used === "unknown" ? json({ error: "No such Invite" }, 404) : json({ error: SPENT[used] + ASK }, 410);
+  const done = await reg.add(who, used.role, await reg.stillHere(used.channels), who.toLowerCase(), "invite used");
+  if (typeof done === "string") {
+    // Added meanwhile, or a Channel went between the two calls: hand the Invite back unused.
+    await dir.releaseInvite(hash);
+    return refused(done);
+  }
+  await dir.index(done.who, found.account, done.role);
+  return json({ account: found.account, role: done.role, channels: done.channels });
 }
 
 /**
