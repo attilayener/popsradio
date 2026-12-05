@@ -75,6 +75,39 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(output.pull(1000), [Float](repeating: 0, count: 1000))
     }
 
+    func testASoundPlaysAtOnceThenSilence() throws {
+        try playback.start()
+        playback.play([0.25, -0.25, 0.5])
+        XCTAssertEqual(output.pull(5), [0.25, -0.25, 0.5, 0, 0])
+    }
+
+    func testASoundIsMixedOverATurnAcrossBuffers() throws {
+        try playback.start()
+        playback.heard(frame(seq: 0, sample: 8192)) // 0.25
+        _ = output.pull(steps: 3) // the 80 ms playout delay
+        playback.play([Float](repeating: 0.5, count: Playback.stepSamples + 10))
+        let heard = output.pull(steps: 2, chunk: 100)
+        XCTAssertEqual(Array(heard[0..<Playback.stepSamples]), [Float](repeating: 0.75, count: Playback.stepSamples))
+        XCTAssertEqual(Array(heard[Playback.stepSamples..<(Playback.stepSamples + 10)]), [Float](repeating: 0.5, count: 10))
+        XCTAssertEqual(heard.last, 0)
+    }
+
+    func testANewSoundReplacesOneStillPlaying() throws {
+        try playback.start()
+        playback.play([0.1, 0.1, 0.1])
+        _ = output.pull(1)
+        playback.play([0.2])
+        XCTAssertEqual(output.pull(3), [0.2, 0, 0])
+    }
+
+    func testStoppingForgetsTheSound() throws {
+        try playback.start()
+        playback.play([0.1, 0.1])
+        playback.stop()
+        try playback.start()
+        XCTAssertEqual(output.pull(2), [0, 0])
+    }
+
     func testAFramePlaysAsFloatsAfter80ms() throws {
         try playback.start()
         playback.heard(frame(seq: 0, sample: 0x0102))
