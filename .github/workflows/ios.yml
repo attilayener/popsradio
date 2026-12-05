@@ -1,0 +1,110 @@
+# CI for the iOS Radio (issue #297), lane:ios's one file outside ios/.
+#   kit: `swift test` for PopsRadioKit on Linux, as an agent on a Linux laptop runs it
+#   app: XcodeGen, then `xcodebuild test` on an iPhone simulator, and a screenshot
+# Nothing is signed for a device and no secret is used.
+name: iOS
+
+on:
+  pull_request:
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  kit:
+    name: PopsRadioKit on Linux
+    runs-on: ubuntu-latest
+    container: swift:6.4-noble
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ios/PopsRadioKit
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: swift test
+
+  app:
+    name: App on the iOS simulator
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode and Swift
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: PopsRadioKit on macOS
+        working-directory: ios/PopsRadioKit
+        run: swift test
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate the project
+        run: xcodegen generate
+
+      - name: Pick and boot an iPhone simulator
+        run: |
+          # The first iPhone on the newest iOS runtime installed (keys look like
+          # com.apple.CoreSimulator.SimRuntime.iOS-18-5), so the pick is stable.
+          udid=$(xcrun simctl list devices available --json \
+            | jq -r '[.devices | to_entries[]
+                | select(.key | test("SimRuntime\\.iOS-"))
+                | select([.value[] | select(.name | startswith("iPhone"))] | length > 0)
+                | {v: (.key | capture("iOS-(?<v>[0-9-]+)$").v | split("-") | map(tonumber)), d: .value}]
+              | sort_by(.v) | last | .d
+              | map(select(.name | startswith("iPhone"))) | sort_by(.name) | first | .udid')
+          if [ -z "$udid" ] || [ "$udid" = "null" ]; then
+            xcrun simctl list devices available; echo "No iPhone simulator"; exit 1
+          fi
+          xcrun simctl list devices available | grep "$udid"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid"
+          echo "SIM_UDID=$udid" >> "$GITHUB_ENV"
+
+      - name: xcodebuild test
+        run: |
+          mkdir -p build
+          xcodebuild test \
+            -project PopsRadio.xcodeproj \
+            -scheme PopsRadio \
+            -destination "id=$SIM_UDID" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee build/xcodebuild-test.log | grep -E "^(Test |\*\*|.*error:)" || true
+          grep -q '\*\* TEST SUCCEEDED \*\*' build/xcodebuild-test.log
+
+      - name: Screenshot the app
+        run: |
+          app=build/DerivedData/Build/Products/Debug-iphonesimulator/PopsRadio.app
+          xcrun simctl install "$SIM_UDID" "$app"
+          xcrun simctl launch "$SIM_UDID" nz.chrisbarlow.popsradio
+          sleep 10
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-simulator.png
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-simulator
+          path: |
+            ios/build/pops-radio-simulator.png
+            ios/build/xcodebuild-test.log
+          if-no-files-found: warn
