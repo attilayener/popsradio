@@ -46,7 +46,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { DELETE_MS } from "./clock.ts";
 import { DAY_MS, dayOf, DEFAULT_MINUTES, nextMidnight, type Quota } from "./quota.ts";
-import { Radios, type CodeEntry, type MemberEntry, type PairAnswer, type PairedRadio, type RadioAction, type RadioEdit, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
+import { Radios, type KeptPush, type PushToken, type CodeEntry, type MemberEntry, type PairAnswer, type PairedRadio, type RadioAction, type RadioEdit, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
 
 export interface ChannelEntry {
   ref: string;
@@ -246,6 +246,26 @@ interface Row {
   [key: string]: SqlStorageValue;
 }
 
+/** RFC 0005's limits: 10 Push token registrations a minute from a key, and 20 pushes a minute to a Radio. */
+const REGISTER_LIMIT = 10;
+const PUSH_LIMIT = 20;
+const MINUTE = 60_000;
+
+/**
+ * Counts one more for `who` in `times` (the last minute's, by who) if it is under `limit`,
+ * and returns null; otherwise the seconds until it would be, and counts nothing.
+ */
+function overLimit(times: Map<string, number[]>, who: string, limit: number, now: number): number | null {
+  const recent = (times.get(who) ?? []).filter((t) => now - t < MINUTE);
+  if (recent.length >= limit) {
+    times.set(who, recent);
+    return Math.max(1, Math.ceil((recent[0] + MINUTE - now) / 1000));
+  }
+  recent.push(now);
+  times.set(who, recent);
+  return null;
+}
+
 const entry = (r: Row): ChannelEntry => ({ ref: r.ref, name: r.name, position: r.position, archived: r.archived !== IN_USE });
 
 export class Account extends DurableObject<Env> {
@@ -253,6 +273,10 @@ export class Account extends DurableObject<Env> {
   private radios: Radios;
   /** When each key last had its Channel list (#207). */
   private lastList = new Map<string, number>();
+  /** When each key registered a Push token, in the last minute (#312). */
+  private registrations = new Map<string, number[]>();
+  /** When each Radio was pushed to, in the last minute (#312). */
+  private pushes = new Map<string, number[]>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -441,6 +465,45 @@ export class Account extends DurableObject<Env> {
     if (now - (this.lastList.get(key) ?? -Infinity) < ms) return false;
     this.lastList.set(key, now);
     return true;
+  }
+
+  /**
+   * POST /radio/push from the paired Radio `radio`, signed with `key` (#312, RFC 0005): its
+   * Push token registered, replacing any it had, or cleared with null. "no channel" if the
+   * token's Channel isn't on its list; `retryAfter` (seconds) past 10 a minute from the key.
+   * The limit is kept in memory, as allowList()'s is.
+   */
+  registerPush(radio: string, key: string, push: PushToken | null): "registered" | "cleared" | "no channel" | "unknown" | { retryAfter: number } {
+    const wait = overLimit(this.registrations, key, REGISTER_LIMIT, Date.now());
+    if (wait !== null) return { retryAfter: wait };
+    return this.radios.setPush(radio, push);
+  }
+
+  /** Every Push token the Account keeps, by Radio. */
+  pushTokens(): KeptPush[] {
+    return this.radios.pushTokens();
+  }
+
+  /**
+   * The Push tokens to push to for a Turn granted on the Channel `channel` (#312): each one
+   * registered for it, but not those of the Radios `on` it now, nor of a Radio pushed to 20
+   * times in the last minute, whose push is dropped. `count`: false while there is no way to
+   * send, so pushes that never went don't use up a Radio's 20.
+   */
+  toWake(channel: string, on: string[], count = true): KeptPush[] {
+    const now = Date.now();
+    const all = this.radios.pushFor(channel, on);
+    return count ? all.filter((t) => overLimit(this.pushes, t.radio, PUSH_LIMIT, now) === null) : all;
+  }
+
+  /** Forgets the Radio `radio`'s Push token if it is still `token`: APNs said it is no good. */
+  forgetPush(radio: string, token: string): void {
+    this.radios.forgetPush(radio, token);
+  }
+
+  /** Forgets the Push tokens whose Channel has left their Radio's list, after an Admin's change (#312). */
+  prunePush(): void {
+    this.radios.prunePush();
   }
 
   /** The objects of the Channels in use, for telling their Members something (#207). */
@@ -928,6 +991,8 @@ export class Account extends DurableObject<Env> {
     for (const t of tables) this.sql.exec(`DELETE FROM "${t}"`);
     this.sql.exec("INSERT INTO settings (key, value) VALUES ('erased', ?)", String(now));
     this.lastList.clear();
+    this.registrations.clear();
+    this.pushes.clear();
     console.log("account erased");
     return true;
   }

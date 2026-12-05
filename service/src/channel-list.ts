@@ -89,11 +89,14 @@ async function etags(env: Env, account: string): Promise<Map<string, string>> {
  * whose answer it altered: on every one of the Account's Channels in use, each connection
  * that Radio joined by reference hears {"t":"channels"}. Every Channel, not only those on
  * its lists, so a Radio just taken off one hears it there. An archived Channel has closed
- * its Members already. Returns the change's answer.
+ * its Members already. It also forgets each Push token whose Channel the change took off
+ * its Radio's list (#312). Returns the change's answer.
  */
 export async function changed(env: Env, account: string, change: () => Promise<Response>): Promise<Response> {
   const before = await etags(env, account);
   const answer = await change();
+  // A Channel that left a Radio's list takes its Push token with it (#312, RFC 0005).
+  await registerOf(env, account).prunePush();
   const after = await etags(env, account);
   const radios = [...new Set([...before.keys(), ...after.keys()])].filter((r) => before.get(r) !== after.get(r));
   if (radios.length === 0) return answer;

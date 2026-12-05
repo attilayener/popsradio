@@ -6,6 +6,7 @@
 // steps that need state: what the key is (unknown, waiting, paired or removed), whether
 // its nonce was seen, the limits, and the Admin's claim.
 
+import type { ApnsEnv } from "./apns.ts";
 import { validName } from "./params.ts";
 
 export const CODE_MS = 10 * 60 * 1000; // a Pairing code lasts ten minutes
@@ -103,6 +104,30 @@ export interface MemberEntry {
   person: string | null; // the Person whose Channels it follows (#340), or null
 }
 
+/** A Radio's Push token (#312, RFC 0005): an APNs Push to Talk token, its APNs environment, and the Channel it is to be woken for. */
+export interface PushToken {
+  kind: "apns-ptt";
+  token: string;
+  env: ApnsEnv;
+  ref: string;
+}
+
+/** A Push token as the Account keeps it: with its Radio's reference. */
+export interface KeptPush extends PushToken {
+  radio: string;
+}
+
+interface PushRow {
+  radio: string;
+  kind: string;
+  token: string;
+  env: string;
+  ref: string;
+  [k: string]: SqlStorageValue;
+}
+
+const asPush = (r: PushRow): KeptPush => ({ radio: r.radio, kind: r.kind as "apns-ptt", token: r.token, env: r.env as ApnsEnv, ref: r.ref });
+
 interface Row {
   ref: string;
   key: string;
@@ -160,6 +185,8 @@ export class Radios {
     // The Person a Radio is linked to (#339): added to a store made before it.
     if (!sql.exec<{ name: string }>("PRAGMA table_info(radios)").toArray().some((c) => c.name === "person")) sql.exec("ALTER TABLE radios ADD COLUMN person TEXT");
     sql.exec("CREATE TABLE IF NOT EXISTS nonces (key TEXT NOT NULL, nonce TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (key, nonce))");
+    // Each paired Radio's Push token (#312, RFC 0005): at most one, for one of its Channels.
+    sql.exec("CREATE TABLE IF NOT EXISTS push_tokens (radio TEXT PRIMARY KEY, kind TEXT NOT NULL, token TEXT NOT NULL, env TEXT NOT NULL, ref TEXT NOT NULL)");
     // A hash of the address, not the address, and only for the hour the limit needs.
     sql.exec("CREATE TABLE IF NOT EXISTS registrations (ip TEXT NOT NULL, at INTEGER NOT NULL)");
   }
@@ -243,7 +270,10 @@ export class Radios {
           gone ? null : (radio.person?.toLowerCase() ?? null),
           radio.ref,
         );
-        if (gone) this.sql.exec("DELETE FROM nonces WHERE key = ?", radio.key);
+        if (gone) {
+          this.sql.exec("DELETE FROM nonces WHERE key = ?", radio.key);
+          this.sql.exec("DELETE FROM push_tokens WHERE radio = ?", radio.ref);
+        }
       },
       paired: () => this.sql.exec<Row>("SELECT * FROM radios WHERE state = ? ORDER BY name", PAIRED).toArray().map((r) => this.asRecord(r)),
     };
@@ -438,6 +468,7 @@ export class Radios {
   private drop(row: Row, by: string, action: "removed Radio" | "signed out Radio"): void {
     this.sql.exec("UPDATE radios SET state = ?, name = NULL, channels = '[]', code = NULL, expires = NULL, person = NULL WHERE ref = ?", REMOVED, row.ref);
     this.sql.exec("DELETE FROM nonces WHERE key = ?", row.key);
+    this.sql.exec("DELETE FROM push_tokens WHERE radio = ?", row.ref);
     this.record(by, action, { ref: row.ref, name: row.name!, ...(row.person !== null && { person: row.person }) });
   }
 
@@ -521,13 +552,62 @@ export class Radios {
     return row && row.state === PAIRED ? this.liveChannels(row).map((c) => c.ref) : "unknown";
   }
 
+  /**
+   * The paired Radio `ref` registers its Push token (#312, RFC 0005), replacing any it had,
+   * whatever its kind, env or Channel; or, with null, clears it. "no channel" if the
+   * token's `ref` isn't on the Radio's list now; "unknown" for no such paired Radio.
+   */
+  setPush(ref: string, push: PushToken | null): "registered" | "cleared" | "no channel" | "unknown" {
+    const row = this.byRef(ref);
+    if (!row || row.state !== PAIRED) return "unknown";
+    if (push === null) {
+      this.sql.exec("DELETE FROM push_tokens WHERE radio = ?", ref);
+      return "cleared";
+    }
+    if (!this.liveChannels(row).some((c) => c.ref === push.ref)) return "no channel";
+    this.sql.exec("INSERT OR REPLACE INTO push_tokens (radio, kind, token, env, ref) VALUES (?, ?, ?, ?, ?)", ref, push.kind, push.token, push.env, push.ref);
+    return "registered";
+  }
+
+  /** Every Push token kept, by Radio. */
+  pushTokens(): KeptPush[] {
+    this.prunePush();
+    return this.sql.exec<PushRow>("SELECT * FROM push_tokens ORDER BY radio").toArray().map(asPush);
+  }
+
+  /** The Push tokens registered for the Channel `channelRef`, but not those of the Radios `except` (on it now). */
+  pushFor(channelRef: string, except: string[]): KeptPush[] {
+    this.prunePush();
+    const on = new Set(except);
+    return this.sql.exec<PushRow>("SELECT * FROM push_tokens WHERE ref = ? ORDER BY radio", channelRef).toArray().filter((r) => !on.has(r.radio)).map(asPush);
+  }
+
+  /** Forgets the Radio `ref`'s Push token if it is still `token`: APNs refused it, and a new one registered since is kept. */
+  forgetPush(ref: string, token: string): void {
+    this.sql.exec("DELETE FROM push_tokens WHERE radio = ? AND token = ?", ref, token);
+  }
+
+  /**
+   * Forgets every Push token whose Channel has left its Radio's list (taken off it,
+   * unlinked, archived or deleted), or whose Radio is no longer paired (RFC 0005). The
+   * Account calls it after each change an Admin makes, so a Channel that comes back
+   * doesn't bring the token back with it.
+   */
+  prunePush(): void {
+    for (const t of this.sql.exec<PushRow>("SELECT * FROM push_tokens").toArray()) {
+      const row = this.byRef(t.radio);
+      if (!row || row.state !== PAIRED || !this.liveChannels(row).some((c) => c.ref === t.ref)) this.sql.exec("DELETE FROM push_tokens WHERE radio = ?", t.radio);
+    }
+  }
+
   /** Forgets every waiting key, for an Admin who thinks someone is filling the list. How many it forgot. */
   forgetWaiting(): number {
     return this.sql.exec("DELETE FROM radios WHERE state = ? RETURNING ref", WAITING).toArray().length;
   }
 
-  /** Takes a deleted Channel off every Radio. */
+  /** Takes a deleted Channel off every Radio, and forgets the Push tokens for it. */
   dropChannel(channelRef: string): void {
+    this.sql.exec("DELETE FROM push_tokens WHERE ref = ?", channelRef);
     for (const r of this.sql.exec<Row>("SELECT * FROM radios WHERE channels LIKE ?", `%${channelRef}%`).toArray()) {
       const kept = (JSON.parse(r.channels) as string[]).filter((c) => c !== channelRef);
       this.sql.exec("UPDATE radios SET channels = ? WHERE ref = ?", JSON.stringify(kept), r.ref);

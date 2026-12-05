@@ -44,6 +44,8 @@ function envWith() {
         if (method === "roleOf") return "owner";
         // The paired Radios a change might tell (#207): none here.
         if (method === "pairedRadios") return [];
+        // Forgetting Push tokens whose Channel left a list, after each change (#312): none here.
+        if (method === "prunePush") return undefined;
         // Its region (#336): none here, so a new Channel's object isn't placed.
         if (method === "region") return null;
         // Not suspended by a Steward (#343).
