@@ -46,8 +46,8 @@ final class ControlMessageTests: XCTestCase {
     func testFindsAnExampleUnderEveryServiceHeading() throws {
         let examples = try serviceExamples()
         let headings = Set(examples.map(\.heading))
-        XCTAssertEqual(headings.count, 12, "one heading per message: \(headings.sorted())")
-        XCTAssertEqual(examples.count, 13, "paused has two examples")
+        XCTAssertEqual(headings.count, 13, "one heading per message: \(headings.sorted())")
+        XCTAssertEqual(examples.count, 16, "paused has two examples, and replay three")
     }
 
     func testEveryServiceExampleDecodesAndEncodesBackTheSame() throws {
@@ -82,6 +82,9 @@ final class ControlMessageTests: XCTestCase {
             .channels,
             .paused(resumes: 1796515200000),
             .paused(resumes: nil),
+            .replay(Replay(frames: 96, who: 1, name: "Pop", spurt: 7)),
+            .replay(Replay(frames: 61, who: 1, name: "Pop", spurt: 7, ended: .end)),
+            .replay(Replay(frames: 0)),
             .pong,
         ]
         XCTAssertEqual(Set(decoded.values), want)
@@ -121,7 +124,7 @@ final class ControlMessageTests: XCTestCase {
     // MARK: - What is ignored
 
     func testAnUnknownTypeIsIgnored() {
-        XCTAssertEqual(ServiceMessage.decode(#"{"t":"replay","who":1}"#), .ignored(.unknownType("replay")))
+        XCTAssertEqual(ServiceMessage.decode(#"{"t":"later","who":1}"#), .ignored(.unknownType("later")))
         XCTAssertEqual(RadioMessage.decode(#"{"t":"granted"}"#), nil)
     }
 
@@ -158,6 +161,8 @@ final class ControlMessageTests: XCTestCase {
             #"{"t":"private","who":3,"name":"Bob"}"#,
             #"{"t":"paused","on":true}"#,
             #"{"t":"paused"}"#,
+            #"{"t":"replay","who":1}"#,
+            #"{"t":"replay","frames":"3"}"#,
         ] {
             let type = (try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])?["t"] as? String
             XCTAssertEqual(ServiceMessage.decode(json), .ignored(.malformed(type!)), json)
