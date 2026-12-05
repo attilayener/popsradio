@@ -157,6 +157,46 @@ jobs:
           # The scripted Member heard the app come on: the app joined.
           grep -q '"t":"member","id":[0-9]*,"name":"Pop","present":true' build/second-member.log
 
+      # A Turn from the app (#300). The simulator has no microphone in CI, so the debug build's
+      # POPSRADIO_TEST_TURN holds the talk button for 3 s with a 440 Hz tone in place of it
+      # (ToneCapture), through the same TalkController, Pre-roll and Frames as the microphone.
+      # service/test/recorder.mjs saves the Turn as a WAV; Nana (second-member.mjs) counts its Frames.
+      - name: A Turn from the app reaches the other Members
+        shell: bash
+        run: |
+          xcrun simctl terminate "$SIM_UDID" nz.chrisbarlow.popsradio || true
+          (cd ../service && BASE=$POPSRADIO_LIVE_BASE TOKEN=$POPSRADIO_LIVE_TOKEN \
+            node test/recorder.mjs --channel "$POPSRADIO_LIVE_CHANNEL" --name Recorder --out ../ios/build/recordings --turns 1) \
+            > build/recorder.log 2>&1 &
+          rec=$!
+          sleep 3
+          SIMCTL_CHILD_OS_ACTIVITY_DT_MODE=enable \
+          SIMCTL_CHILD_POPSRADIO_TEST_TURN=3 \
+          SIMCTL_CHILD_POPSRADIO_SERVICE=$POPSRADIO_LIVE_BASE \
+          SIMCTL_CHILD_POPSRADIO_TOKEN=$POPSRADIO_LIVE_TOKEN \
+          SIMCTL_CHILD_POPSRADIO_CHANNEL=$POPSRADIO_LIVE_CHANNEL \
+          SIMCTL_CHILD_POPSRADIO_NAME=Pop \
+            xcrun simctl launch --stderr="$PWD/build/app-turn.log" "$SIM_UDID" nz.chrisbarlow.popsradio
+          # TALKING, red, while the Turn is on.
+          for i in $(seq 1 40); do grep -q "Pop is talking" build/recorder.log && break; sleep 0.5; done
+          sleep 1
+          xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-talking.png
+          for i in $(seq 1 60); do kill -0 $rec 2>/dev/null || break; sleep 1; done
+          kill $rec 2>/dev/null || true
+          status=0; wait $rec || status=$?
+          sleep 1
+          echo "--- recorder"; cat build/recorder.log
+          echo "--- Nana"; grep "heard a Turn" build/second-member.log || true
+          echo "--- the app"; grep "PopsRadio:" build/app-turn.log || \
+            xcrun simctl spawn "$SIM_UDID" log show --last 3m --style compact --predicate 'eventMessage CONTAINS "PopsRadio:"' || true
+          if [ "$status" != 0 ]; then echo "The recorder didn't get a Turn (exit $status)"; exit 1; fi
+          # 3 s held, less the tone's 0.1 s start-up: about 2.9 s, in one piece.
+          line=$(grep -E "^Pop, spurt 0: [0-9]+ Frames, no gaps, " build/recorder.log) || { echo "No whole Turn from Pop"; exit 1; }
+          seconds=$(echo "$line" | sed -E 's/.*no gaps, ([0-9.]+) s,.*/\1/')
+          echo "Pop's Turn: $seconds s"
+          awk -v s="$seconds" 'BEGIN { exit !(s >= 2.6 && s <= 3.1) }' || { echo "Expected 2.6 to 3.1 s"; exit 1; }
+          grep -q "Nana heard a Turn from id [0-9]*, spurt 0: [0-9]* Frames, seq 0 to [0-9]*, codec 0" build/second-member.log
+
       - name: wrangler dev log
         if: always()
         run: cat ../service/wrangler-dev.log || true
@@ -169,5 +209,9 @@ jobs:
             ios/build/pops-radio-simulator.png
             ios/build/xcodebuild-test.log
             ios/build/second-member.log
+            ios/build/pops-radio-talking.png
+            ios/build/recorder.log
+            ios/build/app-turn.log
+            ios/build/recordings/
             ios/swift-test-macos.log
           if-no-files-found: warn
