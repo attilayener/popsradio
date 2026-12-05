@@ -77,6 +77,9 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     /** Goes up whenever it goes off the Channel or the service changes, so an answer from before is dropped. */
     private var gen = 0
     private val listBackoff = ChannelPlan.Backoff()
+    /** Whether the Account is closed, and when it may check again (RFC 0008, #465). */
+    private val closed = WhileClosed()
+    val isClosed get() = closed.isClosed
     /** Showing the pairing screen, asking every 5 s whether an Admin has added this Radio. */
     var pairing = false
         private set
@@ -106,6 +109,9 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
 
     /** The Talker's name, for LISTENING and WAIT. */
     val talkerName get() = talker?.let { known[it] ?: "Someone" }
+
+    /** The steady line where the newest Transcript sits: the Account closed, else Transcripts paused, else none. */
+    fun steadyLine(): String? = closed.line(client?.let { it.paused.line(it.serviceNow()) })
 
     /** What the [RadioService]'s notification says now. */
     fun notification() = RadioNotification.of(channel, shown, talkerName, whosOn.lines().size)
@@ -153,7 +159,9 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         }
         if (i == null) return changed
         if (changed) {
+            closed.forget() // another service's Accounts
             offChannel()
+            RadioService.clearClosed(app)
             channels = emptyList(); ref = null // another service's Channels
             refresh()
             fetchList("the Channel service changed")
@@ -168,6 +176,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     fun leave() {
         Log.i(TAG, "Leaving #$channel")
         offChannel()
+        RadioService.clearClosed(app) // a closed Account's notification goes too
         screen?.left()
     }
 
@@ -177,6 +186,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         client?.stop()
         client = null
         onChannel.restarted(); whosOn.clear(); you = 0
+        if (closed.isClosed) onChannel.accountClosed() // still CLOSED when the screen comes back
         letGo()
         RadioService.stop(app)
         focus.want(false)
@@ -228,7 +238,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
                 work()
             } catch (e: Exception) {
                 Log.w(TAG, "Couldn't ask the Channel service: ${e.message}")
-                main.post { if (asked == gen) { main.removeCallbacks(listTick); main.postDelayed(listTick, listBackoff.next()) } }
+                main.post { if (asked == gen) { main.removeCallbacks(listTick); main.postDelayed(listTick, closed.afterProblem(listBackoff.next())) } }
                 return@execute
             }
             main.post { if (asked == gen) then(answer) }
@@ -236,14 +246,25 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     }
 
     private fun fetchList(why: String) {
-        Log.i(TAG, "Fetching the Channel list: $why")
         main.removeCallbacks(listTick)
+        // While the Account is closed, never sooner than Retry-After, whatever asks (RFC 0008, #465).
+        val wait = closed.fetchWait(SystemClock.elapsedRealtime())
+        if (wait > 0) {
+            Log.i(TAG, "Not fetching the Channel list yet ($why): the Account is closed, so in ${wait / 1_000} s")
+            main.postDelayed(listTick, wait)
+            return
+        }
+        Log.i(TAG, "Fetching the Channel list: $why")
         ask({ link.channels() }) { got -> onList(got) }
     }
 
     private val listTick = Runnable { fetchList("checking again") }
 
     private fun onList(got: RadioLink.Listed) {
+        val wasClosed = closed.isClosed
+        val closedFor = closed.listed(SystemClock.elapsedRealtime(), got)
+        // Open again (RFC 0008): back to its Channel quietly, as after any reconnect, and the line goes.
+        if (wasClosed && !closed.isClosed) { Log.i(TAG, "The Account is open again"); screen?.transcripts(smooth = null) }
         when (got) {
             is RadioLink.Listed.Got -> {
                 listBackoff.reset()
@@ -257,11 +278,12 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
             }
             RadioLink.Listed.Pairing, RadioLink.Listed.Removed -> showPairing()
             is RadioLink.Listed.Busy -> main.postDelayed(listTick, got.ms)
-            is RadioLink.Listed.Closed -> accountClosed(got.ms)
+            is RadioLink.Listed.Closed -> accountClosed(closedFor ?: got.ms, "the Channel list answered 423")
             is RadioLink.Listed.Problem -> {
                 Log.w(TAG, "Channel list: ${got.why}")
                 if (client?.live != true) { dropNote = got.why; refresh() }
-                main.postDelayed(listTick, listBackoff.next())
+                // Still closed as far as it knows: no sooner than a closed Account's wait (RFC 0008).
+                main.postDelayed(listTick, closed.afterProblem(listBackoff.next()))
             }
         }
     }
@@ -270,6 +292,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     private fun showPairing() {
         if (client != null) Log.i(TAG, "No Channels: the pairing screen")
         channels = emptyList(); ref = null
+        RadioService.clearClosed(app) // after erasure: a closed Account's notification goes
         // With the screen away, nobody is there to pair it: off, until the screen comes back
         // and fetches the Channel list. So a pairing never joins a Channel in the background.
         if (screen == null) { offChannel(); refresh(); return }
@@ -308,7 +331,8 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
     /** Leave this Channel and join the one [by] along the Channel list. Says whether it moved. */
     fun changeChannel(by: Int, how: String): Boolean {
         val from = ref ?: return false
-        if (buttonDown) return false
+        // Every Channel is closed with the Account, and a join would ask before Retry-After.
+        if (buttonDown || closed.isClosed) return false
         val to = ChannelPlan.wheel(channels, from, by)
         if (to == from) return false
         Log.i(TAG, "$how: #$channel -> #${ChannelPlan.nameOf(channels, to)}")
@@ -319,7 +343,7 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
 
     /** Leave this Channel and join [to], picked from the Channel list. */
     fun pick(to: String) {
-        if (to == ref || buttonDown) return
+        if (to == ref || buttonDown || closed.isClosed) return
         Log.i(TAG, "Picked: #$channel -> #${ChannelPlan.nameOf(channels, to)}")
         moveTo(to)
     }
@@ -339,6 +363,8 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         // A press off the Channel: the low double buzz, and NOT CONNECTED while it's held (#114).
         if (onChannel.pressed()) {
             cues.play(CuePlayer.Cue.BUZZ)
+            // Closed (RFC 0008): a press checks again too, at most once a minute, for someone just told it's open.
+            if (closed.pressChecks(SystemClock.elapsedRealtime())) fetchList("the talk button, while the Account is closed")
             refresh()
             return
         }
@@ -492,24 +518,31 @@ class PhoneRadio private constructor(private val app: Context) : ChannelClient.E
         }
     }
 
-    override fun onAccountClosed(retryMs: Long, why: String) = accountClosed(retryMs)
+    // The Account is closed (RFC 0008): closed with `closed`, or a 423 on the join or a Transcript.
+    override fun onAccountClosed(retryMs: Long, why: String) = accountClosed(retryMs, why)
 
     /**
-     * The Account is closed (RFC 0008): CLOSED, keeping the list and the Channel, and the list
-     * again after [retryMs]. The R1's line, its press check and its gate on every fetch are a
-     * follow-up here. Off the Channel, so the service stops; with the screen away, it's off
-     * altogether until the screen comes back, so reopening never joins in the background.
+     * The Account is closed (RFC 0008, docs/client-behaviour.md "Account closed", #465): off the
+     * Channel, keeping the key, the Channel list and the Channel, and CLOSED with its line,
+     * silently. The list is fetched again after [retryMs], and never sooner.
+     *
+     * Off the Channel for what may be days, so the foreground service lets go: no microphone,
+     * wake lock or media session. Its notification stays behind, saying CLOSED. With the screen
+     * away, it's off altogether until the screen comes back, so reopening never joins in the
+     * background.
      */
-    private fun accountClosed(retryMs: Long) {
-        Log.i(TAG, "The Account is closed: checking again in ${retryMs / 1_000} s")
-        if (screen == null) { offChannel(); onChannel.accountClosed(); refresh(); return }
+    private fun accountClosed(retryMs: Long, why: String) {
+        val wait = closed.closed(SystemClock.elapsedRealtime(), retryMs)
+        Log.i(TAG, "The Account is closed ($why): checking again in ${wait / 1_000} s")
         client?.stop(); client = null
-        RadioService.stop(app)
-        onChannel.accountClosed(); whosOn.clear(); you = 0
+        onChannel.accountClosed(); whosOn.clear(); you = 0; dropNote = null
         letGo()
-        main.removeCallbacks(listTick)
-        main.postDelayed(listTick, retryMs)
-        refresh()
+        main.removeCallbacks(listTick); main.removeCallbacks(graceOver)
+        refresh() // CLOSED: the service sees it and lets go, leaving its notification saying so
+        screen?.transcripts(smooth = null) // the line
+        if (screen == null) { offChannel(); return }
+        RadioService.stop(app)
+        main.postDelayed(listTick, wait)
     }
 
     /** Counts each heard Turn's Frames for the log. Sink calls come on the network thread. */
