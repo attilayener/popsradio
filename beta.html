@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en-NZ">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pop's Radio: join the beta</title>
+<meta name="description" content="Apply to try Pop's Radio with your family, team or friends. The beta is free. Tell us about your group and we'll be in touch.">
+<link rel="icon" type="image/svg+xml" href="images/favicon.svg">
+<link rel="apple-touch-icon" href="images/apple-touch-icon.png">
+<link rel="canonical" href="https://popsradio.chrisbarlow.nz/beta.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Pop's Radio">
+<meta property="og:title" content="Pop's Radio: join the beta">
+<meta property="og:description" content="Apply to try Pop's Radio with your family, team or friends. The beta is free.">
+<meta property="og:url" content="https://popsradio.chrisbarlow.nz/beta.html">
+<meta property="og:image" content="https://popsradio.chrisbarlow.nz/images/social-preview.jpg">
+<meta property="og:locale" content="en_NZ">
+<script>
+/* Apply saved look before the page draws, so it doesn't flash. */
+(function () {
+  var r = document.documentElement;
+  try {
+    var t = localStorage.getItem("wt-theme"), z = localStorage.getItem("wt-size");
+    if (t) r.dataset.theme = t;
+    if (z) r.dataset.size = z;
+  } catch (e) {}
+})();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Fraunces:ital,opsz,wght@0,9..144,600;0,9..144,800;1,9..144,600&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
+<!-- The beta page (#331). It posts to the Channel service (pops-api), which checks
+     Turnstile and keeps the Application. ?base=http://127.0.0.1:8787 sends it to a local
+     `wrangler dev` instead. ?v=: bump when beta.css or the scripts change. -->
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="beta/beta.css?v=331-apply">
+<script type="module" src="beta/page.js?v=331-apply"></script>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="mark" href="./"><svg viewBox="0 0 64 64" aria-hidden="true"><g class="cap"><path d="M13 44V20a4 4 0 0 1 4-4h30a4 4 0 0 1 4 4v24z" fill="#ea6a1f"/><path d="M13 36h38v8H13z" fill="#b84d10"/></g><rect x="4" y="42" width="56" height="14" rx="2" fill="#1d1d1d"/></svg>Pop's Radio</a>
+    <div class="controls">
+      <div class="seg" role="group" aria-label="Light or dark">
+        <button type="button" id="themeBtn" aria-label="Switch to dark"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path id="themeIcon" d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg> <span id="themeLbl">Dark</span></button>
+      </div>
+      <div class="seg" role="group" aria-label="Text size">
+        <button type="button" data-set-size="0" aria-label="Normal text">A</button>
+        <button type="button" data-set-size="1" aria-label="Large text" class="a2">A</button>
+        <button type="button" data-set-size="2" aria-label="Largest text" class="a3">A</button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="wrap beta">
+
+<div id="intro">
+  <span class="tag">Beta</span>
+  <h1>Try Pop's Radio with your people.</h1>
+  <p class="lede">Pop's Radio is hold to talk, let go to listen, between the people you choose. We built it for Pop, who finds his phone too fiddly. Now we'd like a few more families, teams and groups of friends to try it, and tell us what works.</p>
+
+  <section class="asks" aria-labelledby="asks-title">
+    <h2 id="asks-title">What the beta is</h2>
+    <dl>
+      <dt>It's free</dt>
+      <dd>No cost, and no card. We may stop the beta, or change it, as we learn.</dd>
+      <dt>What you'd use</dt>
+      <dd>Today a Radio is a web browser (on a computer, tablet or phone), a Rabbit R1, or a small puck you can build. Phone apps and the radio we're building for Pop come later.</dd>
+      <dt>Transcripts</dt>
+      <dd>The service writes down what is said on a Channel and keeps those Transcripts, so a Radio can show the words. Words only, never the audio. Anyone on the Channel can set it to Private, which stops them.</dd>
+      <dt>What we can see</dt>
+      <dd>Talk is protected on its way to our service, but the service can read it, to write the Transcripts. Sealing it so we can't is designed, not built yet.</dd>
+      <dt>What we ask of you</dt>
+      <dd>Use it, and tell us what's good and what isn't. A short call, if you're happy to.</dd>
+      <dt>Not an alarm</dt>
+      <dd>Pop's Radio is not an emergency alarm. In an emergency, call 111, or your own country's number.</dd>
+    </dl>
+  </section>
+
+  <section class="asks" aria-labelledby="data-title">
+    <h2 id="data-title">Your application</h2>
+    <ul>
+      <li>Chris and Richard, who run the beta, read it, to choose who joins. We don't share it or sell it.</li>
+      <li>We use your email to reply to you, and to invite you if you join.</li>
+      <li>If we decline it, or you withdraw it, we erase it 90 days later.</li>
+      <li>If you join, we keep only what your group's Account needs.</li>
+      <li>You can withdraw at any time, with the link we give you when you apply.</li>
+      <li>A check from Cloudflare stops bots. There's no puzzle to solve.</li>
+    </ul>
+  </section>
+
+  <form id="apply" class="apply" novalidate aria-labelledby="form-title">
+    <h2 id="form-title">Apply</h2>
+    <p class="muted">It takes about five minutes. Every question needs an answer, except the two ticks about feedback.</p>
+    <div id="problems" class="problems" role="alert" tabindex="-1" hidden></div>
+
+    <fieldset>
+      <legend>About you</legend>
+      <div class="field">
+        <label for="name">Your name</label>
+        <input id="name" name="name" maxlength="100" autocomplete="name" required aria-describedby="name-problem">
+        <p id="name-problem" class="problem" hidden></p>
+      </div>
+      <div class="field">
+        <label for="email">Your email</label>
+        <input id="email" name="email" type="email" maxlength="254" autocomplete="email" spellcheck="false" required aria-describedby="email-problem">
+        <p id="email-problem" class="problem" hidden></p>
+      </div>
+      <div class="field two">
+        <div>
+          <label for="country">Country</label>
+          <select id="country" name="country" required aria-describedby="country-problem"><option value="">Choose…</option></select>
+          <p id="country-problem" class="problem" hidden></p>
+        </div>
+        <div>
+          <label for="city">Town or city</label>
+          <input id="city" name="city" maxlength="100" autocomplete="address-level2" required aria-describedby="city-problem">
+          <p id="city-problem" class="problem" hidden></p>
+        </div>
+      </div>
+      <div class="field">
+        <label for="heard">How did you hear of Pop's Radio?</label>
+        <input id="heard" name="heard" maxlength="200" required aria-describedby="heard-problem">
+        <p id="heard-problem" class="problem" hidden></p>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>About your group</legend>
+      <div class="field" role="group" aria-labelledby="group-label" aria-describedby="group-problem">
+        <p id="group-label" class="label">What kind of group are you?</p>
+        <div id="group" class="choices"></div>
+        <p id="group-problem" class="problem" hidden></p>
+      </div>
+      <div class="field two">
+        <div>
+          <label for="size">How many people?</label>
+          <input id="size" name="size" inputmode="numeric" maxlength="3" required aria-describedby="size-hint size-problem">
+          <p id="size-hint" class="small muted">Everyone who'd talk, from 2 to 500.</p>
+          <p id="size-problem" class="problem" hidden></p>
+        </div>
+        <div>
+          <label for="ages">Roughly, their ages</label>
+          <input id="ages" name="ages" maxlength="100" required aria-describedby="ages-hint ages-problem">
+          <p id="ages-hint" class="small muted">Such as "8 to 90".</p>
+          <p id="ages-problem" class="problem" hidden></p>
+        </div>
+      </div>
+      <div class="field">
+        <label for="languages">The languages you speak together</label>
+        <input id="languages" name="languages" maxlength="200" required aria-describedby="languages-problem">
+        <p id="languages-problem" class="problem" hidden></p>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>What you'd use</legend>
+      <div class="field" role="group" aria-labelledby="radios-label" aria-describedby="radios-problem">
+        <p id="radios-label" class="label">Which Radios would you use? Tick all that fit.</p>
+        <div id="radios" class="choices"></div>
+        <p id="radios-problem" class="problem" hidden></p>
+      </div>
+      <div class="field" role="group" aria-labelledby="wifi-label" aria-describedby="wifi-problem">
+        <p id="wifi-label" class="label">Is there Wi-Fi at the older person's home?</p>
+        <div id="wifi" class="choices row-choices"></div>
+        <p id="wifi-problem" class="problem" hidden></p>
+      </div>
+      <div class="field">
+        <label for="hopes">What do you hope Pop's Radio solves for you?</label>
+        <textarea id="hopes" name="hopes" maxlength="2000" rows="5" required aria-describedby="hopes-problem"></textarea>
+        <p id="hopes-problem" class="problem" hidden></p>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Helping us</legend>
+      <label class="tick"><input type="checkbox" id="feedback" name="feedback"> I'll tell you how it goes</label>
+      <label class="tick"><input type="checkbox" id="call" name="call"> I'd join a short video call</label>
+    </fieldset>
+
+    <div class="field consent">
+      <label class="tick"><input type="checkbox" id="consent" name="consent" required aria-describedby="consent-problem"> I've read what the beta is and how my application is used, and I agree.</label>
+      <p id="consent-problem" class="problem" hidden></p>
+    </div>
+
+    <div id="turnstile" class="turnstile"></div>
+    <p id="sending" class="status" role="status" aria-live="polite" hidden></p>
+    <button id="send" class="btn primary" type="submit">Send my application</button>
+  </form>
+</div>
+
+<!-- The confirmation (#331): shown in place of the form once the Application has arrived. -->
+<section id="done" class="done" hidden aria-labelledby="done-title" tabindex="-1">
+  <span class="tag">Beta</span>
+  <h1 id="done-title">Thanks. Your application has arrived.</h1>
+  <h2>What happens next</h2>
+  <ol>
+    <li>Chris or Richard reads it. We're letting groups in a few at a time, so it may be a few weeks.</li>
+    <li>If it's a fit, we email you an Invite. It sets up your group's Account, where you add your Channels and Radios.</li>
+    <li>If it isn't a fit yet, we'll say so, and erase your application 90 days later.</li>
+  </ol>
+  <h2>Changed your mind?</h2>
+  <p>This link withdraws your application. Keep it somewhere safe: it's the only way to withdraw, and we can't show it again.</p>
+  <div class="row">
+    <input id="withdraw-link" readonly aria-label="Your withdraw link">
+    <button id="copy" class="btn" type="button">Copy link</button>
+  </div>
+  <p><a href="./">Back to Pop's Radio</a></p>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>A family project in New Zealand. Free to build for your own family.</p>
+    <p>This page doesn't count visits. What you type goes only to Pop's Radio's service, with Cloudflare's check that you're a person.</p>
+  </div>
+</footer>
+</body>
+</html>

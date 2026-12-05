@@ -1,15 +1,15 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=320-signin";
-import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=320-signin";
-import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=320-signin";
-import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=320-signin";
-import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=320-signin";
-import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=320-signin";
-import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=320-signin";
-import { inviteFromUrl, withoutInvite, acceptedText, roleSetText } from "./portal.js?v=320-signin";
-import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=320-signin";
-import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=320-signin";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=331-apply";
+import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=331-apply";
+import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=331-apply";
+import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=331-apply";
+import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=331-apply";
+import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=331-apply";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=331-apply";
+import { inviteFromUrl, withoutInvite, acceptedText, roleSetText } from "./portal.js?v=331-apply";
+import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=331-apply";
+import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=331-apply";
 
 let accounts = []; // the Person's Accounts, with their role in each (#337)
 let current = null; // the chosen Account's id, which every call names
@@ -813,6 +813,7 @@ async function start(choose = null) {
     const mine = await api.accounts();
     accounts = mine.list;
     who = mine.who;
+    $("beta-link").hidden = mine.steward !== true; // the Beta area, for Stewards only (#331)
   } catch (e) {
     return say(e.message, true);
   }

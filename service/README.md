@@ -19,6 +19,8 @@ The shared test token isn't in the repo. Ask Chris for it.
 | `src/by-reference.ts` | Joining by reference, `/ref/<ref>/ws` (RFC 0004), looked up in the Radio's own Account |
 | `src/admin.ts` | The admin API for an Account: its Channels (list, create, rename, reorder, archive and delete), its record of changes, its Persons' roles, adding Persons and Invites (#338), its Radios, each route with its role rule, and the Accounts a Person is in. Deployed only behind Cloudflare Access, under `/portal/api` |
 | `src/outbox.ts` | The outbox seam (#338): send an email. TEMPORARY(#329): sends nothing until email sending is set up. See [Bringing people in](#bringing-people-in-338) |
+| `src/beta.ts` | The beta (#331): applying from the site's beta page, and the Steward routes of the Portal's Beta area. See [The beta](#the-beta-331-spec-327) |
+| `src/turnstile.ts` | The check that a beta Application came from a person: Cloudflare Turnstile's siteverify. TEMPORARY(#329): Cloudflare's test keys |
 | `src/clock.ts` | The time, for what lasts a while (an Invite's 7 days), with a stand-in for tests |
 | `src/radios.ts` | A store of Radios (#206): each one's public key, its Pairing code while it waits, and its name and Channels once an Admin adds it. Also the nonces and the limits. Keys waiting for an Admin are in the directory's; paired Radios in their Account's. See [Pairing a Radio](#pairing-a-radio-206) |
 | `src/radio.ts` | `POST /radio/pair`, the Radio-facing route ([RFC 0003](../docs/rfcs/0003-radio-keys-and-pairing.md)), and `pairing(env)`, the check of a signed request that the identity seam asks: the directory says which Account has the key, and that Account's register knows the Radio |
@@ -255,6 +257,18 @@ A signed-in Radio is a paired Radio with its own key, as RFC 0003 has it, linked
 **Removal reaches it.** Removing the Person (#339) removes their signed-in Radios in that Account with them. Signing out does the same: in the Portal (`DELETE /me/radios/<ref>`) or from the Radio (`signOut`). Either way the Radio gets 410 `removed` on its next signed request, and is closed on every Channel in use. A removed key stays refused, so a Radio signing in again makes a new key.
 
 `test/signed-in-radio.test.mjs` runs these through the Worker with real Channel objects, the Radios' requests signed with their own keys. `test/isolation.test.mjs` has a signed-in Radio among B's Radios that every route aims at, and checks that signing in never reaches another Account or moves a key between Accounts.
+
+## The beta (#331, spec #327)
+
+Anyone applies to the beta from the site's beta page, `beta.html`, and Stewards review the Applications in the Portal's Beta area, `/portal/beta/`. `src/beta.ts` has the routes and their shapes. Applications live in the directory, outside every Account (ADR 0002). Each Application made, and every Steward action, writes one entry in the **Steward record**, which names Applications by id only and is separate from every Account's record of changes.
+
+**Applying.** `POST /beta/apply` at `pops-api.chrisbarlow.nz`, with CORS for the site. The service checks the answers (400 `{"error", "field"}`), then the rate limit (5 tries an hour from one IP address, counting every try with good answers, refused or not: 429 with `Retry-After`; the address is kept only as a hash with a random salt that changes every hour, when the tries go too), then Turnstile (403 if it says no, 503 if it couldn't be asked), and only then keeps the Application, status `new`, and answers 201 `{"withdraw": token}`. The token is for the applicant's withdraw link; the directory keeps only its SHA-256. A refused Application keeps nothing of the applicant's and writes no entry; a counted try stays for the hour, by that salted hash.
+
+**Turnstile.** The page shows Cloudflare's Turnstile widget with the site key from `GET /beta/turnstile`, which is the `TURNSTILE_SITE_KEY` var; the service checks the token at Cloudflare's siteverify with the `TURNSTILE_SECRET` secret (`src/turnstile.ts`). `TEMPORARY(#329):` until #329 makes the live widget, the var is Cloudflare's test site key `1x00000000000000000000AA` (always passes), and with it and no secret set the service uses Cloudflare's test secret. #329 then swaps the var and runs `npx wrangler secret put TURNSTILE_SECRET`. With any other site key and no secret, every check fails closed (503). Tests give the Worker a stand-in, `TURNSTILE`.
+
+**Stewards** are the `STEWARDS` var (see [Who is asking](#who-is-asking-330)). The Steward routes, `/portal/api/beta/…`, answer 404 `Not found` to anyone else (an Account's Owner, a Radio, nobody), as for a path in no route. `GET /portal/api/accounts` says `"steward": true` for a Steward, so the Portal shows the Beta link. `TEMPORARY(hack day):` `/admin/beta/…` is the local-only twin, behind `ADMIN_PLACEHOLDER` and the test token, as the Steward `local`; the smoke checks list through it.
+
+`test/beta.test.mjs` covers applying, the refusals, the rate limit and who may list, through the Worker with Turnstile's stand-in. The smoke checks apply against `wrangler dev` with the real test keys, and list as a Steward.
 
 ## The Account's Channels (#203)
 

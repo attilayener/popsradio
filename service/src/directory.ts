@@ -14,11 +14,23 @@
 //   invites     every Invite (#338): its target Account, the email it is for, the role
 //               and Channels (by ref) it gives, who made it, and when it was made,
 //               expires, and was used or revoked
+//   applications
+//               every beta Application (#331, spec #327 "Beta Applications"): its id, when
+//               it was made, its status and when that last changed, its country (to filter
+//               by), its withdraw link's token as SHA-256 only, and what the applicant said
+//   steward_record
+//               the Steward record (#331, ADR 0002): who did what to which Application, and
+//               when. By an Application's id only, so it keeps nothing of an applicant's
+//               once their Application is erased. Separate from every Account's record
+//   beta_tries, beta_salt
+//               when each sender tried to apply, for the rate limit, by their IP address's
+//               SHA-256 with a random salt that changes every hour, when the tries go too.
+//               The only thing a refused Application leaves (#331)
 //
 // It never holds Channels, Transcripts or a paired Radio's details: those stay in the
 // Account's own register (src/account.ts). An Invite names its Channels by ref only.
-// Stewards and Applications join it with their tickets; the Stewards are the STEWARDS
-// var until then (src/identity.ts).
+// Applications are here, outside every Account (#331). The Stewards are the STEWARDS var
+// (src/identity.ts).
 //
 // A key waits here until an Admin types its code in the Portal; then the directory hands
 // it to the Account the Admin is acting in, which keeps the Radio's name and Channels,
@@ -45,6 +57,8 @@ import { DurableObject } from "cloudflare:workers";
 import type { Role } from "./account.ts";
 import { Radios, newRef, type CodeEntry, type PairAnswer, type Waiting } from "./radios.ts";
 import { INVITE_MS } from "./clock.ts";
+import { hashOf, newToken } from "./random.ts";
+import type { Answers, Application, RecordEntry, Status, Summary } from "./beta.ts";
 
 /** Where an Invite is: waiting to be used, or used, revoked or expired. */
 export type InviteState = "pending" | "used" | "revoked" | "expired";
@@ -91,6 +105,27 @@ const inviteOf = (r: InviteRow, now: number): Invite => ({
   expires: new Date(r.expires).toISOString(),
   state: r.used !== null ? "used" : r.revoked !== null ? "revoked" : r.expires <= now ? "expired" : "pending",
 });
+
+const HOUR_MS = 60 * 60 * 1000;
+
+interface ApplicationRow {
+  id: string;
+  made: number;
+  status: string;
+  status_at: number;
+  answers: string;
+  [key: string]: SqlStorageValue;
+}
+
+const applicationOf = (r: ApplicationRow): Application => ({
+  id: r.id,
+  made: new Date(r.made).toISOString(),
+  status: r.status as Status,
+  changed: new Date(r.status_at).toISOString(),
+  ...(JSON.parse(r.answers) as Answers),
+});
+
+const summaryOf = ({ id, made, status, changed, name, email, country, city, group, size }: Application): Summary => ({ id, made, status, changed, name, email, country, city, group, size });
 
 /** An Account a Person is in, by its id, and their role in it. */
 export interface Membership {
@@ -149,7 +184,75 @@ export class Directory extends DurableObject<Env> {
       revoked INTEGER)`);
     // The first Account's Owners from the config already added, each once only.
     this.sql.exec("CREATE TABLE IF NOT EXISTS seeded (who TEXT PRIMARY KEY)");
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS applications (
+      id TEXT PRIMARY KEY,
+      made INTEGER NOT NULL,
+      status TEXT NOT NULL,
+      status_at INTEGER NOT NULL,
+      country TEXT NOT NULL,
+      hash TEXT NOT NULL UNIQUE,
+      answers TEXT NOT NULL)`);
+    this.sql.exec("CREATE TABLE IF NOT EXISTS steward_record (at INTEGER NOT NULL, by TEXT NOT NULL, action TEXT NOT NULL, application TEXT NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS beta_tries (sender TEXT NOT NULL, at INTEGER NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS beta_salt (salt TEXT NOT NULL, made INTEGER NOT NULL)");
     this.waiting = new Radios(this.sql, () => {});
+  }
+
+  /**
+   * One more try to apply from the IP address `ip`, at `now`: false, writing nothing, if
+   * it has tried `limit` times in the hour before. The address is kept only as its
+   * SHA-256 with a random salt that changes every hour, when every try is forgotten, so
+   * nothing kept can be turned back into an address.
+   */
+  async tryToApply(ip: string, now: number, limit: number): Promise<boolean> {
+    let salt = this.sql.exec<{ salt: string; made: number }>("SELECT salt, made FROM beta_salt").toArray()[0];
+    if (!salt || salt.made <= now - HOUR_MS) {
+      salt = { salt: newToken(), made: now };
+      this.sql.exec("DELETE FROM beta_salt");
+      this.sql.exec("DELETE FROM beta_tries");
+      this.sql.exec("INSERT INTO beta_salt (salt, made) VALUES (?, ?)", salt.salt, salt.made);
+    }
+    const sender = await hashOf(`${salt.salt}:${ip}`);
+    this.sql.exec("DELETE FROM beta_tries WHERE at <= ?", now - HOUR_MS);
+    const n = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM beta_tries WHERE sender = ?", sender).one().n;
+    if (n >= limit) return false;
+    this.sql.exec("INSERT INTO beta_tries (sender, at) VALUES (?, ?)", sender, now);
+    return true;
+  }
+
+  /** Keeps a new Application, status new, with its `applied` entry in the Steward record. */
+  async apply(id: string, hash: string, answers: Answers, now: number): Promise<Application> {
+    this.sql.exec(
+      "INSERT INTO applications (id, made, status, status_at, country, hash, answers) VALUES (?, ?, 'new', ?, ?, ?, ?)",
+      id, now, now, answers.country, hash, JSON.stringify(answers),
+    );
+    this.record(now, "applicant", "applied", id);
+    return this.application(id)!;
+  }
+
+  /** Every Application, newest first, as the Beta list shows it. */
+  async applications(): Promise<Summary[]> {
+    return this.sql
+      .exec<ApplicationRow>("SELECT * FROM applications ORDER BY made DESC, rowid DESC")
+      .toArray()
+      .map((r) => summaryOf(applicationOf(r)));
+  }
+
+  /** The Steward record, newest first: `limit` entries. */
+  async stewardRecord(limit: number): Promise<RecordEntry[]> {
+    return this.sql
+      .exec<{ at: number; by: string; action: string; application: string }>("SELECT * FROM steward_record ORDER BY rowid DESC LIMIT ?", limit)
+      .toArray()
+      .map((r) => ({ at: new Date(r.at).toISOString(), by: r.by, action: r.action as RecordEntry["action"], application: r.application }));
+  }
+
+  private record(now: number, by: string, action: RecordEntry["action"], application: string): void {
+    this.sql.exec("INSERT INTO steward_record (at, by, action, application) VALUES (?, ?, ?, ?)", now, by, action, application);
+  }
+
+  private application(id: string): Application | null {
+    const row = this.sql.exec<ApplicationRow>("SELECT * FROM applications WHERE id = ?", id).toArray()[0];
+    return row ? applicationOf(row) : null;
   }
 
   /** TEMPORARY(hack day): the first Account's id, which the shared test token acts for. */

@@ -162,3 +162,9 @@ dialog .row { justify-content: flex-end; }
 /* Linking a Radio to a Person (#340). */
 .link-person { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .link-confirm { margin-top: 4px; }
+
+/* The Beta area (#331): a Steward's way in from the Portal, and the Applications. */
+.portal-nav { display: flex; align-items: center; gap: 14px; font-weight: 700; }
+.portal-nav a { color: var(--ink); }
+.applications p { margin: 0; overflow-wrap: anywhere; }
+.applications .email { font: 500 0.9rem "IBM Plex Mono", monospace; }
