@@ -1,6 +1,6 @@
 # RFC 0006: A signed-in Person's Radio
 
-Status: accepted; folded into the spec by #PRNUM
+Status: accepted; folded into the spec by #369
 Issue: #317
 Authors: Chris Barlow (drafted by Chris's agent)
 

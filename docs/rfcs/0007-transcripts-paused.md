@@ -1,6 +1,6 @@
 # RFC 0007: Telling a Radio its Account's Transcripts are paused
 
-Status: accepted; folded into the spec by #PRNUM
+Status: accepted; folded into the spec by #369
 Issue: #341
 Authors: Chris Barlow (drafted by Chris's agent)
 
