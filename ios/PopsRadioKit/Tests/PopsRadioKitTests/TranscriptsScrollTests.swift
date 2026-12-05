@@ -41,6 +41,10 @@ final class TranscriptsScrollTests: XCTestCase {
         XCTAssertEqual(TranscriptsScroll.after(["7", "8"], were: ["1", "2"], atBottom: false), .bottom)
     }
 
+    func testANewListWhilePausedStartsAtTheBottomThoughThePausedLineStays() {
+        XCTAssertEqual(TranscriptsScroll.after(["7", "8", paused], were: ["1", "2", paused], atBottom: false), .bottom)
+    }
+
     func testTheLineGoingOrNothingChangingDoesNotScroll() {
         XCTAssertNil(TranscriptsScroll.after(["1", "2"], were: ["1", "2", paused], atBottom: true))
         XCTAssertNil(TranscriptsScroll.after(["1", "2"], were: ["1", "2"], atBottom: true))
