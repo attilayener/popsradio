@@ -66,8 +66,8 @@ public final class TranscriptsController {
             list = oldestFirst.reversed()
             hasOlder = true
         case .transcript(let t):
-            onLog?("Transcript heard: \(t.name ?? "Someone"), spurt \(t.spurt): \(t.text)")
             guard !list.contains(where: { Self.same($0, t) }) else { return }
+            onLog?("Transcript heard: \(t.name ?? "Someone"), spurt \(t.spurt): \(t.text)")
             list.insert(t, at: 0)
         case .paused(let resumes):
             setPaused(resumes)
@@ -76,6 +76,14 @@ public final class TranscriptsController {
         default:
             return
         }
+        onChange?()
+    }
+
+    /// The Radio is going to another Channel: the last one's Transcripts don't belong on it.
+    public func changedChannel() {
+        generation += 1
+        list = []
+        hasOlder = true
         onChange?()
     }
 
@@ -95,8 +103,8 @@ public final class TranscriptsController {
         }
         let done = keepAlive("Transcript")
         return Task { [weak self] in
-            let answer = await service.transcribe(turn)
             defer { done() }
+            let answer = await service.transcribe(turn)
             guard let self else { return }
             switch answer {
             case .transcribed(let text):

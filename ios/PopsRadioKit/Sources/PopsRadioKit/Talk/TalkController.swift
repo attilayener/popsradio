@@ -196,7 +196,7 @@ public final class TalkController {
         // The Turn's audio as captured, for its Transcript: the PCM the Frame was made from.
         turnWho = you
         var i = payload.startIndex
-        while i + 1 < payload.endIndex {
+        while i + 1 < payload.endIndex && turnSamples.count < OwnTurn.maxSeconds * OwnTurn.sampleRate {
             turnSamples.append(Int16(bitPattern: UInt16(payload[i]) | UInt16(payload[i + 1]) << 8))
             i += 2
         }

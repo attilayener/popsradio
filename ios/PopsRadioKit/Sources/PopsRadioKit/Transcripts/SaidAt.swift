@@ -14,7 +14,7 @@ public enum SaidAt {
         case -1: return "Yesterday \(time)"
         default:
             let c = cal.dateComponents([.weekday, .day, .month], from: d)
-            return "\(days[c.weekday! - 1]) \(c.day!) \(months[c.month! - 1]) \(time)"
+            return "\(weekdays[c.weekday! - 1]) \(c.day!) \(months[c.month! - 1]) \(time)"
         }
     }
 
@@ -53,6 +53,6 @@ public enum SaidAt {
     private static func date(_ ms: Int64) -> Date { Date(timeIntervalSince1970: Double(ms) / 1000) }
 
     // Spelled out rather than from a Locale, whose short months vary ("Sep", "Sept").
-    private static let days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    private static let weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
     private static let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 }

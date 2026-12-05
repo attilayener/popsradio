@@ -259,22 +259,25 @@ jobs:
             status=$(curl -s -o build/nana-transcribe.json -w '%{http_code}' -X POST -H 'Content-Type: audio/wav' --data-binary @build/second.wav \
               "$POPSRADIO_LIVE_BASE/transcribe?token=$POPSRADIO_LIVE_TOKEN&channel=$POPSRADIO_LIVE_CHANNEL&who=$nana&spurt=$spurt")
             echo "Nana's Turn $spurt to /transcribe: HTTP $status $(cat build/nana-transcribe.json)"
+            if [ "$status" != 200 ]; then exit 1; fi
             sleep 1
           done
           for i in $(seq 1 20); do [ "$(grep -c "^PopsRadio: Transcript heard: Nana" build/app-turn.log)" -ge 2 ] && break; sleep 0.5; done
-          grep "^PopsRadio: Transcript heard: Nana" build/app-turn.log
+          grep "^PopsRadio: Transcript heard: Nana" build/app-turn.log || true
+          if [ "$(grep -c "^PopsRadio: Transcript heard: Nana" build/app-turn.log)" -lt 2 ]; then echo "The app didn't hear Nana's two Transcripts"; exit 1; fi
           sleep 1
           xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-transcripts.png
 
           quota() {
             curl -s -X PUT -H 'Content-Type: application/json' --data "{\"minutes\":$1}" \
-              "$POPSRADIO_LIVE_BASE/admin/beta/accounts/first/quota?token=$POPSRADIO_LIVE_TOKEN"; echo
+              "$POPSRADIO_LIVE_BASE/admin/beta/accounts/first/quota?token=$POPSRADIO_LIVE_TOKEN"
           }
-          quota 0
+          # Back to the default 15 minutes (service/README.md) whatever happens below.
+          trap 'quota 15; echo' EXIT
+          quota 0; echo
           for i in $(seq 1 20); do grep -q "^PopsRadio: Transcripts paused until " build/app-turn.log && break; sleep 0.5; done
           sleep 1
           xcrun simctl io "$SIM_UDID" screenshot build/pops-radio-paused.png
-          quota 15
           grep "^PopsRadio: Transcripts paused until " build/app-turn.log || { echo "The app didn't show Transcripts paused"; exit 1; }
 
       # The pairing screen (#307): the app again with no hack day settings, so it shows its

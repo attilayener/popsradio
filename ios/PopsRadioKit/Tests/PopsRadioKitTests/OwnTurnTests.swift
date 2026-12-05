@@ -112,6 +112,15 @@ final class OwnTurnTests: XCTestCase {
         XCTAssertEqual(turns.map(values), [[10], [11]])
     }
 
+    func testALongTurnKeepsOnly62Seconds() {
+        let t = linked()
+        t.press()
+        t.heard(.granted)
+        capture.feedFrames(63 * 50)
+        t.release()
+        XCTAssertEqual(turns.first?.seconds, 62)
+    }
+
     func testDeniedHandsOverNothing() {
         let t = linked()
         t.press()

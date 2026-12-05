@@ -22,7 +22,7 @@ final class RadioModel: ObservableObject {
     private var talkController: TalkController?
     private var inForeground = false
     private lazy var playback: Playback = makePlayback()
-    private lazy var words: TranscriptsController = makeTranscripts()
+    private lazy var transcriptsController: TranscriptsController = makeTranscripts()
     /// Debug builds in CI: hold the button once on the Channel, with a tone for the microphone.
     private let testTurn: TestTurn?
 
@@ -50,6 +50,7 @@ final class RadioModel: ObservableObject {
     /// New settings: save them, leave the Channel, and join again with them.
     func update(_ new: RadioSettings) {
         SettingsStore.save(new)
+        if new.channel != settings.channel || new.service != settings.service { transcriptsController.changedChannel() }
         settings = new
         talkController?.release()
         session?.stop()
@@ -80,9 +81,9 @@ final class RadioModel: ObservableObject {
             let t = TalkController(capture: capture, sink: s, now: now)
             t.onLog = { NSLog("PopsRadio: %@", $0) }
             // TEMPORARY(hack day): by Channel name with the shared test token; by reference, signed, with #308.
-            words.service = TranscriptsService(service: settings.address.base, channel: .name(settings.channel),
+            transcriptsController.service = TranscriptsService(service: settings.address.base, channel: .name(settings.channel),
                                                token: settings.token, http: URLSessionServiceHTTP())
-            t.onTurn = { [weak self] turn in MainActor.assumeIsolated { _ = self?.words.turnEnded(turn) } }
+            t.onTurn = { [weak self] turn in MainActor.assumeIsolated { _ = self?.transcriptsController.turnEnded(turn) } }
             // The connector, the clocks and the capture all deliver on the main queue.
             t.onChange = { [weak self] in MainActor.assumeIsolated { self?.refresh() } }
             s.onChange = { [weak self, weak s, weak t] in
@@ -95,7 +96,7 @@ final class RadioModel: ObservableObject {
                 MainActor.assumeIsolated {
                     t?.heard(message)
                     self?.playback.heard(message)
-                    self?.words.heard(message)
+                    self?.transcriptsController.heard(message)
                     if case .joined = message {
                         self?.testTurn?.begin(press: { self?.press() }, release: { self?.release() })
                     }
@@ -116,7 +117,7 @@ final class RadioModel: ObservableObject {
 
     /// The list has been scrolled to its end: fetch the Transcripts before the oldest.
     func loadOlderTranscripts() {
-        words.loadOlder()
+        transcriptsController.loadOlder()
     }
 
     private func makeTranscripts() -> TranscriptsController {
@@ -147,11 +148,11 @@ final class RadioModel: ObservableObject {
         members = session?.members ?? []
         talk = talkController?.screen
         listeningTo = screen == .ready ? playback.talker.map(name(of:)) : nil
-        transcripts = words.list.map { t in
+        transcripts = transcriptsController.list.map { t in
             TranscriptRow(id: t.at.map { "\($0)" } ?? "\(t.who)-\(t.spurt)", name: t.name ?? name(of: t.who),
-                          time: words.said(t), text: t.text.isEmpty ? "(nothing heard)" : t.text)
+                          time: transcriptsController.said(t), text: t.text.isEmpty ? "(nothing heard)" : t.text)
         }
-        let line = words.pausedLine()
+        let line = transcriptsController.pausedLine()
         if line != pausedLine, let line { AppLog.line(line) }
         pausedLine = line
     }

@@ -98,6 +98,16 @@ final class TranscriptsControllerTests: XCTestCase {
         XCTAssertEqual(c.list.count, 1)
     }
 
+    func testChangingChannelClearsTheListAndThrowsAwayAFetchOnItsWay() async {
+        let c = controller()
+        c.heard(.transcripts([tr(5, "Five", at: 500)]))
+        http.queue(TranscriptsFakeHTTP.json(200, #"{"list":[{"who":1,"spurt":3,"text":"Three","at":300}]}"#))
+        let fetch = c.loadOlder()
+        c.changedChannel()
+        await fetch?.value
+        XCTAssertEqual(c.list, [])
+    }
+
     // MARK: - Older ones
 
     func testScrollingBackFetchesOlderOnesBeforeTheOldestUntilAnEmptyList() async throws {
