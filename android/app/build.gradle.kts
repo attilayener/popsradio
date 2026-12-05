@@ -28,12 +28,12 @@ android {
     // One codebase, two flavours (#427, #428). Both keep the same application id, so
     // installed R1s keep their Radio keys. Shared code is in src/main; each flavour's own
     // screens and service are in src/r1 or src/phone.
-    flavorDimensions += "device"
+    flavorDimensions += "hardware"
     productFlavors {
         // The R1: its wheel, side button, home screen and 480×640 radio face.
-        create("r1") { dimension = "device" }
+        create("r1") { dimension = "hardware" }
         // An ordinary Android phone.
-        create("phone") { dimension = "device" }
+        create("phone") { dimension = "hardware" }
     }
 
     buildFeatures {

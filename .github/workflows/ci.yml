@@ -154,8 +154,8 @@ jobs:
             adb install -r app-phone-debug.apk
             adb shell am start -W -n nz.chrisbarlow.popsradio/.MainActivity
             sleep 3
-            adb shell dumpsys activity activities | grep -E "(topResumedActivity|mResumedActivity).*nz.chrisbarlow.popsradio/.MainActivity"
             adb exec-out screencap -p > phone-placeholder.png
+            adb shell dumpsys activity activities | grep -E "(topResumedActivity|mResumedActivity).*nz.chrisbarlow.popsradio/.MainActivity"
 
       - uses: actions/upload-artifact@v4
         if: always()
