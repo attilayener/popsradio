@@ -1,16 +1,16 @@
 // The Portal page (#205): draws the Account's Channels and wires the Admin's actions to
 // the admin API. The logic is in portal.js, where the tests can reach it.
-import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=333-invite";
-import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=333-invite";
-import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=333-invite";
-import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=333-invite";
-import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=333-invite";
-import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=333-invite";
-import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=333-invite";
-import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=333-invite";
-import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=333-invite";
-import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=333-invite";
-import { quotaText } from "./portal.js?v=333-invite";
+import { portalApi, asName, nameProblem, talkLink, inOrder, moved, deleteWarning } from "./portal.js?v=345-delete";
+import { changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js?v=345-delete";
+import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js?v=345-delete";
+import { ACCOUNT_KEY, chooseAccount, switcherOptions, accountLabel, roleText, canManage, noRoleNote } from "./portal.js?v=345-delete";
+import { asCode, codeProblem, radioNameProblem, foundText, tickedInOrder, radioChannelsText, removeWarning } from "./portal.js?v=345-delete";
+import { notMembers, membersText, channelsEditorNote } from "./portal.js?v=345-delete";
+import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning } from "./portal.js?v=345-delete";
+import { inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js?v=345-delete";
+import { mayRemove, removePersonWarning, myAccounts, myChannelsNote, myRadiosNote, signOutWarning } from "./portal.js?v=345-delete";
+import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js?v=345-delete";
+import { quotaText, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js?v=345-delete";
 
 let accounts = []; // the Person's Accounts, with their role in each (#337)
 let current = null; // the chosen Account's id, which every call names
@@ -748,6 +748,8 @@ function openAccount() {
   $("no-role").hidden = true;
   $("quota").hidden = true;
   $("mine").hidden = true;
+  $("deleting").hidden = true;
+  $("delete-account").hidden = true;
   mine = null;
   channels = [];
   people = [];
@@ -769,6 +771,21 @@ function openAccount() {
   $("account-only").textContent = accountLabel(a, i);
   $("role").textContent = roleText(a.role);
   $("role").dataset.role = a.role;
+  // Being deleted (#345): when it goes, for everyone; an Owner can cancel. Nothing else in it opens.
+  if (a.deleting) {
+    $("deleting-text").textContent = deletingText(a.deleting, a.role, navigator.language || "en-NZ");
+    $("cancel-deletion").hidden = a.role !== "owner";
+    $("cancel-deletion").disabled = false;
+    $("deleting").hidden = false;
+    return say("");
+  }
+  if (a.role === "owner") {
+    $("delete-account-warning").textContent = deleteAccountWarning(accountLabel(a, i));
+    $("delete-confirm-label").textContent = deletionConfirmLabel(a);
+    $("delete-confirm").value = "";
+    fieldProblem($("delete-confirm"), $("delete-confirm-problem"), null);
+    $("delete-account").hidden = false;
+  }
   if (!canManage(a.role)) {
     $("no-role").textContent = noRoleNote(accountLabel(a, i));
     $("no-role").hidden = false;
@@ -795,6 +812,34 @@ async function loadQuota() {
     // Only a line: the rest of the page says what's wrong, if anything.
   }
 }
+
+// Deleting the Account (#345): the Owner types its name (or id), and it closes for 30 days.
+$("delete-account-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const a = accounts.find((x) => x.account === current);
+  const input = $("delete-confirm");
+  const problem = deletionProblem(input.value, a);
+  fieldProblem(input, $("delete-confirm-problem"), problem);
+  if (problem) return input.focus();
+  try {
+    await api.startDeletion(input.value.trim());
+  } catch (err) {
+    return fieldProblem(input, $("delete-confirm-problem"), err.message);
+  }
+  await start(current);
+};
+
+$("cancel-deletion").onclick = async () => {
+  $("cancel-deletion").disabled = true;
+  try {
+    await api.cancelDeletion();
+  } catch (err) {
+    $("cancel-deletion").disabled = false;
+    return say(err.message, true);
+  }
+  await start(current);
+  say("Cancelled. The Account is open again, as it was.");
+};
 
 $("account").onchange = (e) => {
   current = e.target.value;

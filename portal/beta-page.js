@@ -2,17 +2,18 @@
 // full with its notes, the Accounts with their usage counts, and the Steward record, and
 // wires a Steward's notes, decisions, quotas and suspensions. The logic is in beta.js,
 // where the tests can reach it.
-import { betaApi, statusText, placeText, groupText, emptyText, recordText } from "./beta.js?v=343-accounts";
-import { filtered, statusChoices, countryChoices, answerRows, decisions, decisionText, decidedText, noteProblem, idFromHash } from "./beta.js?v=343-accounts";
-import { inviteActions, inviteActionText, inviteStateText, invitedText, revokedText, revokeInviteWarning, INVITED_NOTE } from "./beta.js?v=343-accounts";
-import { accountTitle, usageRows, accountStatus, quotaProblem, quotaMinutes, accountActions, suspendWarning, suspendedText, restoredText, quotaSetText, MAX_QUOTA } from "./beta.js?v=343-accounts";
-import { whenText } from "./portal.js?v=333-invite";
+import { betaApi, statusText, placeText, groupText, emptyText, recordText } from "./beta.js?v=345-delete";
+import { filtered, statusChoices, countryChoices, answerRows, decisions, decisionText, decidedText, noteProblem, idFromHash } from "./beta.js?v=345-delete";
+import { inviteActions, inviteActionText, inviteStateText, invitedText, revokedText, revokeInviteWarning, INVITED_NOTE } from "./beta.js?v=345-delete";
+import { accountTitle, usageRows, accountStatus, quotaProblem, quotaMinutes, accountActions, suspendWarning, suspendedText, restoredText, quotaSetText, MAX_QUOTA, deletionText, erasedText } from "./beta.js?v=345-delete";
+import { whenText } from "./portal.js?v=345-delete";
 
 const api = betaApi();
 const $ = (id) => document.getElementById(id);
 const locale = navigator.language || "en-NZ";
 let all = []; // every Application, newest first
 let accounts = []; // every Account's usage counts, oldest first (#343)
+let erased = []; // every Account its Owner deleted and the service erased (#345): id and dates only
 let open = null; // the Application open in full, with its notes
 let busy = false;
 let sent = null; // the Invite just sent or resent (#333): {id, text, link}, its Application's, shown while that's open
@@ -118,9 +119,11 @@ function accountItem(a) {
     };
     return b;
   });
+  const deleting = deletionText(a, locale);
   return el("li", {},
     el("div", { className: "head" }, el("span", { className: "radio-name account-id", textContent: accountTitle(a) }), badgeEl),
     el("p", { className: "small muted" }, "Since ", time(a.created)),
+    ...(deleting ? [el("p", { className: "small deleting", textContent: deleting })] : []),
     el("dl", { className: "usage" }, ...usageRows(a).flatMap(([k, v]) => [el("dt", { textContent: k }), el("dd", { textContent: v })])),
     form,
     el("div", { className: "actions" }, ...actions));
@@ -128,11 +131,13 @@ function accountItem(a) {
 
 function drawAccounts() {
   $("accounts").replaceChildren(...accounts.map(accountItem));
+  $("erased").replaceChildren(...erased.map((e) => el("li", { textContent: erasedText(e, locale) })));
+  $("erased-part").hidden = erased.length === 0;
 }
 
 async function loadAccounts() {
   try {
-    accounts = await api.accounts();
+    ({ list: accounts, erased } = await api.accounts());
     drawAccounts();
     setNote("accounts-note", accounts.length ? "" : "No Accounts yet.");
   } catch (e) {

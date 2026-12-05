@@ -192,6 +192,17 @@ dialog .row { justify-content: flex-end; }
 .accounts .role[data-status="paused"] { border-color: var(--accent); color: var(--accent); }
 .accounts .role[data-status="open"] { border-color: var(--good); color: var(--good); }
 .accounts p { margin: 0; }
+/* Deleting an Account (#345): the Steward sees it, and the dates of an erased one. */
+.accounts .role[data-status="deleting"] { border-color: var(--bad); color: var(--bad); }
+.accounts p.deleting { color: var(--bad); font-weight: 700; margin-top: 4px; }
+.erased li { font-family: "IBM Plex Mono", monospace; font-size: 0.9rem; }
+/* An Owner deleting the Account (#345), and what everyone in it sees while it's being deleted. */
+.delete-account { margin-top: 32px; border-color: var(--bad); }
+.delete-account h2 { margin: 0 0 8px; color: var(--bad); }
+.delete-account label { font-weight: 700; display: block; margin: 12px 0 4px; }
+.delete-account input { font: 1rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel); border: 1.5px solid var(--line); border-radius: 12px; padding: 8px 12px; min-height: 44px; flex: 1 1 14rem; }
+.deleting-note { border: 1.5px solid var(--bad); border-style: solid; }
+.deleting-note p { margin: 0 0 12px; font-weight: 700; }
 .usage { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 10px 0; }
 .usage dt { font-weight: 700; }
 .usage dd { margin: 0; }

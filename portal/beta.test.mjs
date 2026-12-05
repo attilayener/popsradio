@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { betaApi, BetaError, NOT_STEWARD, SIGNED_OUT, statusText, placeText, groupText, emptyText, recordText, shortId } from "./beta.js";
 import { filtered, statusChoices, countryChoices, answerRows, decisions, decisionText, decidedText, noteProblem, idFromHash, STATUSES } from "./beta.js";
 import { inviteActions, inviteActionText, inviteStateText, invitedText, revokedText, revokeInviteWarning, INVITED_NOTE } from "./beta.js";
-import { accountTitle, usageRows, accountStatus, quotaProblem, quotaMinutes, accountActions, suspendWarning, suspendedText, restoredText as accountRestoredText, quotaSetText } from "./beta.js";
+import { accountTitle, usageRows, accountStatus, quotaProblem, quotaMinutes, accountActions, suspendWarning, suspendedText, restoredText as accountRestoredText, quotaSetText, deletionText, erasedText } from "./beta.js";
 
 const A = { id: "0123456789abcdef0123456789abcdef", made: "2026-12-05T01:00:00.000Z", changed: "2026-12-05T01:00:00.000Z", status: "new", name: "Pat", email: "pat@example.com", country: "NZ", city: "Dunedin", group: "family", size: 6 };
 
@@ -209,9 +209,9 @@ const ACCOUNT = {
 };
 
 test("the Accounts view asks for the Accounts, sets a quota, and suspends and restores by the Account's id", async () => {
-  const { f, calls } = fake((url) => ({ body: url.endsWith("/accounts") ? { list: [ACCOUNT] } : ACCOUNT }));
+  const { f, calls } = fake((url) => ({ body: url.endsWith("/accounts") ? { list: [ACCOUNT], erased: [] } : ACCOUNT }));
   const api = betaApi(f);
-  assert.deepEqual(await api.accounts(), [ACCOUNT]);
+  assert.deepEqual(await api.accounts(), { list: [ACCOUNT], erased: [] });
   await api.setQuota("id(a b)", 30);
   await api.suspend("id(a b)");
   await api.restore("id(a b)");
@@ -271,4 +271,20 @@ test("the Steward record says what was done to an Account, by its short id", () 
   assert.equal(recordText({ ...base, action: "set quota", minutes: 30, from: 15 }), "stew@example.com set the quota from 15 to 30 minutes: Account 9f2c4e1a");
   assert.equal(recordText({ ...base, action: "suspended" }), "stew@example.com suspended: Account 9f2c4e1a");
   assert.equal(recordText({ ...base, action: "restored" }), "stew@example.com restored: Account 9f2c4e1a");
+  // An Account an Owner deleted, erased 30 days on (#345), by the service.
+  assert.equal(recordText({ ...base, by: "service", action: "erased" }), "The service erased: Account 9f2c4e1a");
+});
+
+test("an Account an Owner is deleting (#345) says so, and when it's erased: dates only", () => {
+  const deleting = { ...ACCOUNT, deleting: { started: "2026-12-05T21:14:00.000Z", erases: "2027-01-04T21:14:00.000Z" } };
+  assert.deepEqual(accountStatus(deleting), { key: "deleting", text: "Being deleted" });
+  assert.deepEqual(accountStatus({ ...deleting, suspended: true }), { key: "suspended", text: "Suspended" }, "a Steward's suspension still shows");
+  assert.equal(deletionText(ACCOUNT), null);
+  assert.equal(deletionText(deleting, "en-NZ", "UTC"), "Its Owner is deleting it: it's erased on 4 January 2027, unless they cancel first.");
+  assert.equal(deletionText({ ...deleting, suspended: true }, "en-NZ", "UTC"), "Its Owner is deleting it: it's erased on 4 January 2027, unless they cancel first. Restoring it leaves it closed until then.");
+});
+
+test("an erased Account is all the directory keeps: its id, when it began, was deleted and was erased", () => {
+  const e = { account: ACCOUNT.account, created: "2026-11-29T01:00:00.000Z", deletionStarted: "2026-12-05T21:14:00.000Z", erased: "2027-01-04T21:14:00.000Z" };
+  assert.equal(erasedText(e, "en-NZ", "UTC"), "Account 9f2c4e1a: began 29 November 2026, deleted 5 December 2026, erased 4 January 2027.");
 });

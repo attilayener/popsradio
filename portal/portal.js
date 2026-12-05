@@ -17,6 +17,7 @@ export const ACCOUNT_HEADER = "Pops-Account";
 const RADIOS = "/portal/api/radios"; // the Account's Radios (#206)
 const ME = "/portal/api/me"; // a Person's own view: My Channels, and signing their Radios out (#339)
 const QUOTA = "/portal/api/quota"; // today's use of the daily quota of transcribed minutes (#342)
+const DELETION = "/portal/api/account/deletion"; // deleting the Account, and cancelling that (#345)
 const NAME_RE = /^[a-z0-9-]{1,32}$/;
 
 /** What the Admin is told when Access's sign-in has run out. */
@@ -99,7 +100,49 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account
     setPersonChannels: (who, channels) => call("PUT", `/${encodeURIComponent(who)}/channels`, { channels }, PEOPLE),
     // Today's use of the quota (#342): {minutes, usedSeconds, paused, resumes}.
     quota: () => call("GET", "", undefined, QUOTA),
+    // Deleting the Account, Owners only (#345): {started, erases}; and cancelling that.
+    startDeletion: (confirm) => call("POST", "", { confirm }, DELETION),
+    cancelDeletion: () => call("DELETE", "", undefined, DELETION),
   };
+}
+
+// Deleting the Account (#345, spec #327 "Deleting an Account"): an Owner types its name, or
+// its id while it has none; it closes for 30 days, when an Owner can cancel, and is then
+// erased. GET /portal/api/accounts gives each Account's "deleting": {started, erases} meanwhile.
+
+/** What an Owner types to delete Account `a`: its name, or its id while it has none. */
+export function deletionTarget(a) {
+  return a.name ?? a.account;
+}
+
+/** The typed confirmation's label. */
+export function deletionConfirmLabel(a) {
+  return `Type the Account's ${a.name ? "name" : "id"}, ${deletionTarget(a)}, to confirm`;
+}
+
+/** Why the typed confirmation won't do, or null if it will. The service checks it the same way. */
+export function deletionProblem(typed, a) {
+  const want = deletionTarget(a);
+  const t = typed.trim();
+  if (t === want) return null;
+  return t ? `That isn't it. Type ${want} exactly.` : `Type ${want} to confirm.`;
+}
+
+/** The warning above it: what goes, when, and that it can be undone until then. */
+export function deleteAccountWarning(label) {
+  return `Deleting ${label} closes it at once: its Radios are disconnected, and no one can use it in the Portal. After 30 days its Channels, Transcripts, Radios and people are erased for good. Until then an Owner can cancel, and everything comes back as it was.`;
+}
+
+/**
+ * What everyone in an Account being deleted sees in place of it: when it is erased, in the
+ * browser's own time, and who can cancel. `timeZone` is for the tests.
+ */
+export function deletingText(deleting, role, locale = "en-NZ", timeZone = undefined) {
+  const t = new Date(deleting.erases);
+  const day = t.toLocaleDateString(locale, { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone }).replace(",", "");
+  const time = t.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit", hour12: true, timeZone }).replace(/\s?([ap])\.?m\.?/i, (_, x) => ` ${x.toLowerCase()}m`);
+  const who = role === "owner" ? "You can" : "An Owner can";
+  return `This Account is being deleted. On ${day} at ${time}, its Channels, Transcripts, Radios and people are erased for good. ${who} cancel that until then.`;
 }
 
 const minutesText = (n) => `${n} minute${n === 1 ? "" : "s"}`;
@@ -401,6 +444,10 @@ export function changeParts(e) {
       return ["joined with an Invite", ...(ROLE_GIVEN[e.role] ? [" as", ROLE_GIVEN[e.role]] : [])];
     case "moved in":
       return ["moved the Account in"];
+    case "deletion started": // by an Owner (#345)
+      return ["started deleting the Account"];
+    case "deletion cancelled":
+      return ["cancelled deleting the Account"];
     case "quota changed": // by a Steward (#342)
       return [`set the daily Transcripts quota from ${e.from} to ${minutesText(e.minutes)}`];
     case "renamed":

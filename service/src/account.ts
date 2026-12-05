@@ -867,7 +867,7 @@ export class Account extends DurableObject<Env> {
   erase(now: number): boolean {
     if (!this.dueForErasure(now)) return false;
     const tables = this.sql
-      .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'")
+      .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) <> 'sqlite_' AND substr(name, 1, 4) <> '_cf_'")
       .toArray()
       .map((t) => t.name);
     for (const t of tables) this.sql.exec(`DELETE FROM "${t}"`);

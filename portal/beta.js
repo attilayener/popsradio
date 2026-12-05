@@ -4,7 +4,7 @@
 // this origin, behind the same Access sign-in as the rest of the Portal. Anyone but a
 // Steward gets 404 there, as if it weren't.
 import { countryName, RADIOS, WIFI } from "../beta/form.js?v=332-review";
-import { expiresText, inviteMadeText } from "./portal.js?v=333-invite";
+import { expiresText, inviteMadeText } from "./portal.js?v=345-delete";
 
 const API = "/portal/api/beta";
 
@@ -55,7 +55,11 @@ export function betaApi(fetchImpl = globalThis.fetch.bind(globalThis)) {
     resend: (id) => call("POST", `/applications/${id}/invite/resend`),
     revokeInvite: (id) => call("DELETE", `/applications/${id}/invite`),
     // The Accounts view (#343): each Account's usage counts; its quota; suspending and restoring it.
-    accounts: async () => (await call("GET", "/accounts")).list,
+    // And the Accounts its Owners deleted and the service erased (#345): {list, erased}.
+    accounts: async () => {
+      const { list, erased = [] } = await call("GET", "/accounts");
+      return { list, erased };
+    },
     setQuota: (account, minutes) => call("PUT", `/accounts/${encodeURIComponent(account)}/quota`, { minutes }),
     suspend: (account) => call("POST", `/accounts/${encodeURIComponent(account)}/suspend`),
     restore: (account) => call("POST", `/accounts/${encodeURIComponent(account)}/restore`),
@@ -259,11 +263,31 @@ export function usageRows(a) {
   ];
 }
 
-/** Where an Account is: suspended (which wins), its Transcripts paused for the day, or open. */
+/** Where an Account is: suspended (which wins), being deleted by its Owner (#345), its Transcripts paused for the day, or open. */
 export function accountStatus(a) {
   if (a.suspended) return { key: "suspended", text: "Suspended" };
+  if (a.deleting) return { key: "deleting", text: "Being deleted" };
   if (a.quota.paused) return { key: "paused", text: "Transcripts paused" };
   return { key: "open", text: "Open" };
+}
+
+/** A day as the Accounts view says it, such as "4 January 2027". `timeZone` is for the tests. */
+const dayText = (iso, locale, timeZone) => new Date(iso).toLocaleDateString(locale, { day: "numeric", month: "long", year: "numeric", timeZone });
+
+/**
+ * While its Owner is deleting an Account (#345): when it's erased, and, while a Steward has
+ * it suspended too, that restoring it doesn't open it. Null otherwise. Dates only: never who.
+ */
+export function deletionText(a, locale = "en-NZ", timeZone = undefined) {
+  if (!a.deleting) return null;
+  const text = `Its Owner is deleting it: it's erased on ${dayText(a.deleting.erases, locale, timeZone)}, unless they cancel first.`;
+  return a.suspended ? `${text} Restoring it leaves it closed until then.` : text;
+}
+
+/** An erased Account (#345), as the directory keeps it: its id and three dates. */
+export function erasedText(e, locale = "en-NZ", timeZone = undefined) {
+  const day = (iso) => dayText(iso, locale, timeZone);
+  return `${accountTitle(e)}: began ${day(e.created)}, deleted ${day(e.deletionStarted)}, erased ${day(e.erased)}.`;
 }
 
 /** The most a quota may be: every minute of the day. */
