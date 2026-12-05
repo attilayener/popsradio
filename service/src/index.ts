@@ -83,6 +83,9 @@ export const ROUTES: Route[] = [
   { path: "/portal/api/invites/open", methods: ["POST"], handle: portalApi },
   { path: "/portal/api/invites/:invite", methods: ["DELETE"], handle: portalApi },
   { path: "/portal/api/quota", methods: ["GET"], handle: portalApi },
+  // An Owner deletes the Account, or cancels that (#345).
+  { path: "/portal/api/account/deletion", methods: ["POST", "DELETE"], handle: portalApi },
+  { path: "/admin/account/deletion", methods: ["POST", "DELETE"], handle: admin },
   // The beta (#331): applying from the site, and the Steward area, which names no Account.
   { path: "/beta/turnstile", methods: ["GET", "OPTIONS"], handle: betaPublic },
   { path: "/beta/apply", methods: ["POST", "OPTIONS"], handle: betaPublic },

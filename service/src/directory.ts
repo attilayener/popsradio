@@ -2,7 +2,9 @@
 // Account that says which Account a request is for. One Durable Object, `Directory`
 // from the name "directory", with SQLite tables:
 //
-//   accounts    every Account's id
+//   accounts    every Account's id, and when the directory first had it. While an Owner is
+//               deleting it (#345), when that started and who started it; once it is erased,
+//               when. An erased Account's row is all that is left of it
 //   persons     a Person (email, lower case; or `service:<client id>`) → each Account they're in, and their role
 //   radio_keys  a paired Radio's key → its Account, and the Person it belongs to, if any.
 //               An Admin adding a Radio writes it (#206), as does a Person signing in on
@@ -60,11 +62,19 @@
 // register has taken its region and Owners (Account.moveIn, once only, which writes the
 // one `moved in` entry). Owners named in the config later are added once each, so one
 // an Owner removes later (#337) stays removed.
+//
+// An Account an Owner deleted (#345, spec #327 "Deleting an Account") is erased 30 days on:
+// every Channel's object erases its Transcripts and state, then the register erases
+// everything it holds, then the directory forgets its Persons, Radio keys and Invites, and
+// keeps only the row in `accounts`, with one `erased` entry by `service` in the Steward
+// record. Its Radios' keys are then in no Account, so they get the protocol's 403 `Not
+// paired` and may register again. An alarm erases it on time; every lookup here erases any
+// that is due first too, so none is reached after its time if the alarm is late.
 
 import { DurableObject } from "cloudflare:workers";
 import type { Role } from "./account.ts";
 import { Radios, newRef, type CodeEntry, type PairAnswer, type Waiting } from "./radios.ts";
-import { INVITE_MS, ERASE_MS, now } from "./clock.ts";
+import { INVITE_MS, ERASE_MS, DELETE_MS, now } from "./clock.ts";
 import { hashOf, newToken } from "./random.ts";
 import type { Answers, Application, ApplicationAction, Note, RecordEntry, Status, Summary } from "./beta.ts";
 
@@ -166,6 +176,8 @@ export function firstOwners(env: Env): string[] {
 export class Directory extends DurableObject<Env> {
   private sql: SqlStorage;
   private settled: Promise<string> | null = null;
+  /** The Accounts being erased now (#345), so two lookups at once erase each once. */
+  private erasing = new Map<string, Promise<void>>();
   /** Keys waiting for an Admin. They have no Account yet, so nothing is recorded for them. */
   private waiting: Radios;
 
@@ -173,6 +185,12 @@ export class Directory extends DurableObject<Env> {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.sql.exec("CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, created INTEGER NOT NULL)");
+    // An Account's deletion (#345): added to a directory made before it.
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(accounts)").toArray().some((c) => c.name === "erased")) {
+      this.sql.exec("ALTER TABLE accounts ADD COLUMN deletion_started INTEGER");
+      this.sql.exec("ALTER TABLE accounts ADD COLUMN deleted_by TEXT");
+      this.sql.exec("ALTER TABLE accounts ADD COLUMN erased INTEGER");
+    }
     this.sql.exec(`CREATE TABLE IF NOT EXISTS persons (
       who TEXT NOT NULL,
       account TEXT NOT NULL,
@@ -354,18 +372,98 @@ export class Directory extends DurableObject<Env> {
     return due.length;
   }
 
-  /** The alarm: erases what is due, then waits for the next one (#332). */
+  /**
+   * The alarm: erases the Applications (#332) and Accounts (#345) that are due, then waits
+   * for the next one. An Account that couldn't be erased (a Channel's object didn't answer)
+   * is tried again a minute later; it stays closed meanwhile.
+   */
   async alarm(): Promise<void> {
-    this.sweep(now(this.env));
+    const t = now(this.env);
+    this.sweep(t);
+    try {
+      await this.sweepAccounts(t);
+    } catch (e) {
+      console.error("an Account wasn't erased; trying again", e);
+    }
     await this.schedule();
   }
 
-  /** Sets the alarm for when the next declined or withdrawn Application is due to be erased, if any is. */
+  /** Sets the alarm for the next erasure due: a declined or withdrawn Application's, or a deleted Account's; a minute on, if one is overdue. */
   private async schedule(): Promise<void> {
-    const next = this.sql
+    const app = this.sql
       .exec<{ at: number | null }>("SELECT MIN(status_at) AS at FROM applications WHERE status IN ('declined', 'withdrawn')")
       .one().at;
-    if (next !== null) await this.ctx.storage.setAlarm(next + ERASE_MS);
+    const account = this.sql.exec<{ at: number | null }>("SELECT MIN(deletion_started) AS at FROM accounts WHERE deletion_started IS NOT NULL AND erased IS NULL").one().at;
+    const due = [app === null ? null : app + ERASE_MS, account === null ? null : account + DELETE_MS].filter((t): t is number => t !== null);
+    if (due.length === 0) return;
+    const next = Math.min(...due);
+    const t = now(this.env);
+    await this.ctx.storage.setAlarm(next > t ? next : t + 60_000);
+  }
+
+  /**
+   * An Owner started deleting Account `account` at `started` (#345), as its register has
+   * it: kept, so it is erased 30 days on. The register first, then this, so a retry puts
+   * it right; the same again changes nothing.
+   */
+  async startDeletion(account: string, started: number, by: string): Promise<void> {
+    this.sql.exec("UPDATE accounts SET deletion_started = ?, deleted_by = ? WHERE id = ? AND erased IS NULL", started, by.toLowerCase(), account);
+    await this.schedule();
+  }
+
+  /** An Owner cancelled deleting Account `account` (#345), as its register has it: it won't be erased. */
+  async cancelDeletion(account: string): Promise<void> {
+    this.sql.exec("UPDATE accounts SET deletion_started = NULL, deleted_by = NULL WHERE id = ? AND erased IS NULL", account);
+    await this.schedule();
+  }
+
+  /** Erases every Account whose 30 days were up by `now` (#345). Each is erased once, however many ask at once. */
+  private async sweepAccounts(now: number): Promise<void> {
+    const due = this.sql
+      .exec<{ id: string }>("SELECT id FROM accounts WHERE deletion_started IS NOT NULL AND erased IS NULL AND deletion_started <= ?", now - DELETE_MS)
+      .toArray();
+    for (const { id } of due) {
+      let erasing = this.erasing.get(id);
+      if (!erasing) {
+        erasing = this.eraseAccount(id, now).finally(() => this.erasing.delete(id));
+        this.erasing.set(id, erasing);
+      }
+      await erasing;
+    }
+  }
+
+  /**
+   * Erases Account `id` (#345): every Channel's object first, then the register, which
+   * checks for itself that its deletion is due (so a cancel can't cross it), then the
+   * directory's Persons, Radio keys and Invites of it, keeping only its row, with one
+   * `erased` entry. If a step fails, the next try starts again: each is safe to repeat.
+   */
+  private async eraseAccount(id: string, now: number): Promise<void> {
+    const reg = this.env.ACCOUNT.get(this.env.ACCOUNT.idFromString(id));
+    if (!(await reg.dueForErasure(now))) return;
+    for (const object of await reg.channelObjects()) await this.env.CHANNEL.get(this.env.CHANNEL.idFromName(object)).erase();
+    if (!(await reg.erase(now))) return;
+    if (this.sql.exec("SELECT 1 FROM accounts WHERE id = ? AND erased IS NULL", id).toArray().length === 0) return;
+    this.sql.exec("DELETE FROM persons WHERE account = ?", id);
+    this.sql.exec("DELETE FROM radio_keys WHERE account = ?", id);
+    this.sql.exec("DELETE FROM invites WHERE account = ?", id);
+    this.sql.exec("UPDATE accounts SET erased = ? WHERE id = ?", now, id);
+    this.sql.exec("INSERT INTO steward_record (at, by, action, application, account) VALUES (?, 'service', 'erased', '', ?)", now, id);
+  }
+
+  /**
+   * The first Account settled, and every deleted Account that is due erased: what every
+   * lookup waits for, so no Account is reached after its time. An erasure that fails here
+   * is left to the alarm: the Account stays closed meanwhile, and the lookup goes on.
+   */
+  private async ready(): Promise<string> {
+    const first = await this.settle();
+    try {
+      await this.sweepAccounts(now(this.env));
+    } catch (e) {
+      console.error("an Account wasn't erased; the alarm tries again", e);
+    }
+    return first;
   }
 
   /**
@@ -445,6 +543,7 @@ export class Directory extends DurableObject<Env> {
         const at = new Date(r.at).toISOString();
         if (r.action === "set quota") return { at, by: r.by, action: "set quota", account: r.account!, minutes: r.minutes!, from: r.from_minutes! };
         if (r.action === "suspended" || r.action === "restored") return { at, by: r.by, action: r.action, account: r.account! };
+        if (r.action === "erased" && r.account) return { at, by: "service", action: "erased", account: r.account };
         return { at, by: r.by, action: r.action as ApplicationAction, application: r.application };
       });
   }
@@ -462,16 +561,26 @@ export class Directory extends DurableObject<Env> {
     this.sql.exec("INSERT INTO steward_record (at, by, action, application, account) VALUES (?, ?, ?, '', ?)", now, by, on ? "suspended" : "restored", account);
   }
 
-  /** Every Account's id and when the directory first had it, oldest first (#343: the Steward's Accounts view). */
+  /** Every Account's id and when the directory first had it, oldest first (#343: the Steward's Accounts view). Not an erased one (#345). */
   async accounts(): Promise<{ id: string; created: number }[]> {
-    await this.settle();
-    return this.sql.exec<{ id: string; created: number }>("SELECT id, created FROM accounts ORDER BY created, rowid").toArray();
+    await this.ready();
+    return this.sql.exec<{ id: string; created: number }>("SELECT id, created FROM accounts WHERE erased IS NULL ORDER BY created, rowid").toArray();
   }
 
-  /** Whether `id` is an Account's (#342: a Steward names one by its id). */
+  /** Every erased Account (#345), oldest first: what the directory keeps of it, but who deleted it, which stays here. */
+  async erasedAccounts(): Promise<{ id: string; created: number; deletionStarted: number; erased: number }[]> {
+    await this.ready();
+    return this.sql
+      .exec<{ id: string; created: number; deletionStarted: number; erased: number }>(
+        "SELECT id, created, deletion_started AS deletionStarted, erased FROM accounts WHERE erased IS NOT NULL ORDER BY created, rowid",
+      )
+      .toArray();
+  }
+
+  /** Whether `id` is an Account's (#342: a Steward names one by its id). An erased one isn't (#345). */
   async hasAccount(id: string): Promise<boolean> {
-    await this.settle();
-    return this.sql.exec("SELECT 1 FROM accounts WHERE id = ?", id).toArray().length > 0;
+    await this.ready();
+    return this.sql.exec("SELECT 1 FROM accounts WHERE id = ? AND erased IS NULL", id).toArray().length > 0;
   }
 
   private record(now: number, by: string, action: ApplicationAction, application: string): void {
@@ -490,7 +599,7 @@ export class Directory extends DurableObject<Env> {
 
   /** Every Account `who` is in, with their role, oldest first. */
   async accountsOf(who: string): Promise<Membership[]> {
-    await this.settle();
+    await this.ready();
     return this.sql
       .exec<{ account: string; role: string }>("SELECT account, role FROM persons WHERE who = ? ORDER BY rowid", who.toLowerCase())
       .toArray()
@@ -499,13 +608,13 @@ export class Directory extends DurableObject<Env> {
 
   /** The Account a Radio key is in, or null. */
   async accountOfKey(key: string): Promise<string | null> {
-    await this.settle();
+    await this.ready();
     return this.sql.exec<{ account: string }>("SELECT account FROM radio_keys WHERE key = ?", key).toArray()[0]?.account ?? null;
   }
 
   /** The Account a Radio key is in, and the Person its Radio belongs to (#320), or null for a key in no Account. */
   async radioOfKey(key: string): Promise<{ account: string; person: string | null } | null> {
-    await this.settle();
+    await this.ready();
     const row = this.sql.exec<{ account: string; person: string | null }>("SELECT account, person FROM radio_keys WHERE key = ?", key).toArray()[0];
     return row ? { account: row.account, person: row.person } : null;
   }
@@ -691,7 +800,8 @@ export class Directory extends DurableObject<Env> {
       for (const who of owners) this.seat(who, id);
       // Radios paired before the directory (#206 on main) are today's Account's.
       for (const key of await register.radioKeys()) this.sql.exec("INSERT OR IGNORE INTO radio_keys (key, account) VALUES (?, ?)", key, id);
-    } else {
+    } else if (this.sql.exec("SELECT 1 FROM accounts WHERE id = ? AND erased IS NOT NULL", id).toArray().length === 0) {
+      // Not once the first Account is erased (#345): no one is added to an Account that is gone.
       const seeded = new Set(this.sql.exec<{ who: string }>("SELECT who FROM seeded").toArray().map((r) => r.who));
       for (const who of owners.filter((w) => !seeded.has(w))) {
         await register.addPerson(who, "owner");

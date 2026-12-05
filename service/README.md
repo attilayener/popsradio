@@ -185,6 +185,7 @@ Each Person has a role in each Account they're in, kept in the Account's own reg
 | `DELETE /people/<who>`: removing someone else (#339): an Admin, a plain Person only | yes | yes | 403 |
 | `GET /me`, `DELETE /me/radios/<ref>` (#339): your own view and your own Radios | yes | yes | yes |
 | `PUT`/`DELETE /radios/<ref>/person`, `PUT /people/<who>/channels` (#340) | yes | yes | 403 |
+| `POST`/`DELETE /account/deletion` (#345): deleting the Account, and cancelling that | yes | 403 | 403 |
 
 - **`GET /portal/api/accounts`** answers `{"who", "list": [{"account", "name", "role"}, …]}`: every Account the Person is in, oldest first, with their role in each. `name` is null until naming an Account arrives with its Invite. It acts in no Account, so a Person in none gets an empty list.
 - **Every other route acts in one Account**: the one named in the **`Pops-Account`** header (its `account` id from the list), or, with none named, the one Account the Person is in. In several and naming none: **400**. Naming one they aren't in, or one that doesn't exist: **404 `No such Account`**, the same as an Account that isn't there.
@@ -257,6 +258,25 @@ A signed-in Radio is a paired Radio with its own key, as RFC 0003 has it, linked
 **Removal reaches it.** Removing the Person (#339) removes their signed-in Radios in that Account with them. Signing out does the same: in the Portal (`DELETE /me/radios/<ref>`) or from the Radio (`signOut`). Either way the Radio gets 410 `Removed` on its next signed request, and is closed on every Channel in use. A removed key stays refused, so a Radio signing in again makes a new key.
 
 `test/signed-in-radio.test.mjs` runs these through the Worker with real Channel objects, the Radios' requests signed with their own keys. `test/isolation.test.mjs` has a signed-in Radio among B's Radios that every route aims at, and checks that signing in never reaches another Account or moves a key between Accounts.
+
+### Deleting an Account (#345)
+
+An Owner deletes the Account (spec #327, "Deleting an Account"). For **30 days** it is closed and an Owner can cancel; then everything in it is erased.
+
+| Request (under `/portal/api`) | Who | Does |
+|---|---|---|
+| `POST /account/deletion` `{"confirm"}` | Owner | Starts it: 200 `{"started", "erases"}` (ISO times, 30 days apart), and one `deletion started` entry. `confirm` is the Account's name, or its id if it has none, exactly (spaces round it forgiven): 400 otherwise, saying which to type. 409 if it is being deleted already |
+| `DELETE /account/deletion` | Owner | Cancels it: 200 `{"cancelled": true}`, and one `deletion cancelled` entry. 409 if it isn't being deleted; 410 once the 30 days are up |
+
+- **While it is being deleted** every other Portal route in it is **403** for every role, `{"error", "deleting": {"started", "erases"}}`: the error says the day it is erased and that an Owner can cancel. `GET /accounts` adds `"deleting"` to every role's entry. Its Invites can't be used (409); they work again if it is cancelled. Nothing in it can change, so the last-Owner rules hold.
+- **Its Radios** see what a suspended Account's see (#343), as the protocol has no answer for a closed Account: every connection closed with 1000 `archived`, joins and Transcripts refused as archived (400 by name, 404 by reference), a Turn with no Channel 404 `No such Account`. `/radio/channels` still lists the Channels.
+- **Apart from a Steward's suspension.** The register keeps the two apart (`suspended` and `deleting` in `settings`), and the Account is closed while either holds. A Steward restoring a deleting Account leaves it closed; an Owner cancelling a suspended one leaves it suspended. The deletion routes stay open while suspended, so an Owner can always delete or cancel. Each Channel object is told only whether the Account is closed.
+- **Erasing.** The directory keeps `deletion_started` and `deleted_by` on the Account's row and sets its Durable Object alarm (shared with the Applications' 90 days) for the end of the 30 days. Then it erases, in this order, each step safe to repeat: every Channel's object (its Transcripts and state, closed for good as a deleted Channel's); the register, every table emptied (Channels, Radios, Persons, settings, usage, record of changes), which checks for itself that the 30 days are up, so a cancel can't cross it; and in the directory, the Account's Persons, Radio keys and Invites. The row keeps only `id`, `created`, `deletion_started`, `deleted_by` and `erased`, with one `erased` entry by `service` in the Steward record. **Every directory lookup erases any Account that is due first**, so a late or failed alarm never lets one be reached after its time; a failed erasure is tried again a minute later, and the Account stays closed meanwhile.
+- **After erasure** its Radios' keys are in no Account, so every signed request gets **403 `Not paired`** (docs/protocol.md, "Unknown and Removed Keys": an unknown key), and the Radio shows its pairing screen and may register again. Not 410 `Removed`: that needs the key kept, and the directory keeps nothing of the Account but its row. Its Persons no longer have it in `GET /accounts`.
+- **Stewards** see `"deleting"` (dates only) on the Account in `GET /portal/api/beta/accounts`, and erased Accounts in its `"erased"` list: `{"account", "created", "deletionStarted", "erased"}`. Who deleted it stays in the directory. An erased Account is 404 to the routes that name one.
+- `TEMPORARY(hack day):` `/admin/account/deletion` is the local-only twin, as the local Owner of the first Account.
+
+`test/delete-account.test.mjs` runs these through the Worker with Radios paired for real, real Channel objects and a stand-in clock: the typed confirmation, the roles, cancelling, keeping a suspension apart, the alarm and the lazy erasure, and what the Steward sees.
 
 ## The beta (#331, spec #327)
 

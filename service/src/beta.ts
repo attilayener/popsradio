@@ -65,7 +65,7 @@
 //
 // The Accounts view (#343, ADR 0002): every Account's usage counts, and nothing else of it.
 //
-//   GET  /beta/accounts               {"list": [AccountUsage, …]}, oldest first
+//   GET  /beta/accounts               {"list": [AccountUsage, …], "erased": [Erased, …]}, oldest first
 //   POST /beta/accounts/<id>/suspend  → AccountUsage: suspended. 409 if it is already
 //   POST /beta/accounts/<id>/restore  → AccountUsage: open again. 409 unless it's suspended
 //
@@ -74,14 +74,23 @@
 // its id, when the directory first had it, and counts only (src/account.ts, usage()).
 // `turns` are the Turns transcribed (with a Channel or without), the only Turns the
 // service counts; `week` is the last 7 UTC days, today's included. Never a Channel's or
-// a Radio's name, a Person's email, the Account's name, or a Transcript.
+// a Radio's name, a Person's email, the Account's name, or a Transcript. "deleting" is
+// {"started", "erases"} while an Owner is deleting it (#345), or null: dates only, never who.
+// An Erased is {"account", "created", "deletionStarted", "erased"}: an Account an Owner
+// deleted, erased 30 days on (#345), of which the directory keeps only that, and who
+// deleted it, which no Steward answer gives. An erased Account is no Account to the routes
+// that name one: 404.
 //
 // Suspended (#343), every Channel of the Account is closed to its Radios as if archived:
 // their connections are closed with 1000 `archived`, and joins, /transcribe and
 // /transcripts get the protocol's `The Channel is archived` answers, until a Steward
 // restores it. The Portal refuses its Persons, 403 (src/admin.ts). Suspending or restoring
 // writes one entry in the Steward record and one in the Account's record of changes; a
-// refused one writes none.
+// refused one writes none. It is apart from an Owner deleting the Account (#345): restoring
+// one being deleted leaves it closed until the Owner cancels, and the other way round.
+//
+// Erasing a deleted Account (#345) writes an `erased` entry by `service` in the Steward
+// record, with "account" in place of "application".
 //
 // An Invite here (#333, spec #327 "Invites") is {"id", "email", "role", "by", "made",
 // "expires", "state"}: one use, 7 days, to start a new Account as its Owner; "state" is
@@ -102,6 +111,7 @@
 import { identify, hasTestToken } from "./identity.ts";
 import { allowedOrigin } from "./transcribe.ts";
 import { directory, registerOf } from "./which-account.ts";
+import { closeChannels } from "./admin.ts";
 import { goodMinutes, MAX_MINUTES, tellPaused } from "./quota.ts";
 import type { Usage } from "./account.ts";
 import { INVITE_DAYS, now } from "./clock.ts";
@@ -157,7 +167,8 @@ export type ApplicationAction = "applied" | "noted" | "approved" | "declined" | 
 export type RecordEntry =
   | { at: string; by: string; action: ApplicationAction; application: string }
   | { at: string; by: string; action: "set quota"; account: string; minutes: number; from: number }
-  | { at: string; by: string; action: "suspended" | "restored"; account: string };
+  | { at: string; by: string; action: "suspended" | "restored"; account: string }
+  | { at: string; by: "service"; action: "erased"; account: string };
 
 /** A Steward's private note on an Application: who wrote it, when, and what. */
 export interface Note {
@@ -457,7 +468,11 @@ async function listAccounts(c: StewardCtx): Promise<Response> {
     const first = await dir.firstAccount();
     all = all.filter((a) => a.id === first);
   }
-  return json({ list: await Promise.all(all.map((a) => usageOf(c.env, a.id, a.created))) });
+  const iso = (t: number) => new Date(t).toISOString();
+  const erased = c.local
+    ? []
+    : (await dir.erasedAccounts()).map((a) => ({ account: a.id, created: iso(a.created), deletionStarted: iso(a.deletionStarted), erased: iso(a.erased) }));
+  return json({ list: await Promise.all(all.map((a) => usageOf(c.env, a.id, a.created))), erased });
 }
 
 /**
@@ -472,16 +487,8 @@ async function suspend(c: StewardCtx, [, encoded]: RegExpExecArray, on: boolean)
   const done = await registerOf(c.env, account).setSuspended(on, c.by);
   const dir = directory(c.env);
   if (done.changed) await dir.noteSuspended(now(c.env), c.by, account, on);
-  await Promise.all(
-    done.objects.map(async (object) => {
-      try {
-        await c.env.CHANNEL.get(c.env.CHANNEL.idFromName(object)).suspend(on);
-      } catch (e) {
-        // The register refuses its joins all the same; only a connection open now stays on.
-        console.error(on ? "not suspended" : "not restored", object, e);
-      }
-    }),
-  );
+  // Restored, it opens only if no Owner is deleting it (#345).
+  await closeChannels(c.env, done.objects, done.closed);
   if (!done.changed) return json({ error: on ? "It's suspended already" : "It isn't suspended" }, 409);
   const created = (await dir.accounts()).find((a) => a.id === account)?.created ?? 0;
   return json(await usageOf(c.env, account, created));

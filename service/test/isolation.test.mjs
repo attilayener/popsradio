@@ -149,7 +149,7 @@ async function twoAccounts() {
 function state(w) {
   const account = (id) => {
     const r = w.register(id);
-    return { list: r.list(), changes: r.changes(500), people: r.people(), region: r.region(), radios: r.listRadios(), quota: r.quota(Date.now()), suspended: r.suspended() };
+    return { list: r.list(), changes: r.changes(500), people: r.people(), region: r.region(), radios: r.listRadios(), quota: r.quota(Date.now()), suspended: r.suspended(), deleting: r.deletion() };
   };
   const dir = w.directorySql();
   const table = (t) => dir.exec(`SELECT * FROM ${t} ORDER BY rowid`).toArray();
@@ -295,6 +295,11 @@ const stewardRoutes = (base) => ({
   ),
 });
 
+const deletionRoutes = (base) => ({
+  [`POST ${base}/account/deletion`]: { implicit: () => [B, "nowhere", FIRST].map((confirm) => ({ path: `${base}/account/deletion`, method: "POST", body: { confirm } })) },
+  [`DELETE ${base}/account/deletion`]: { implicit: () => [{ path: `${base}/account/deletion`, method: "DELETE" }] },
+});
+
 export const CASES = {
   "GET /": { implicit: () => [{ path: "/" }] },
   "HEAD /": { implicit: () => [{ path: "/", method: "HEAD" }] },
@@ -347,6 +352,11 @@ export const CASES = {
   "GET /portal/api/me": { implicit: () => [{ path: "/portal/api/me" }] },
   // Today's use of the quota (#342) names nothing: the credential's own Account's.
   "GET /portal/api/quota": { implicit: () => [{ path: "/portal/api/quota" }] },
+  // Deleting the Account (#345) names none: the credential's own. B's id, typed as the
+  // confirmation, is no confirmation for A; A's own starts deleting A, and only A. Only an
+  // Owner gets past the role rule.
+  ...deletionRoutes("/portal/api"),
+  ...deletionRoutes("/admin"),
   // Signing out a Radio (#339): B's Radio is no Radio of anyone's in A. Every role gets as far as that.
   "DELETE /portal/api/me/radios/:ref": { on: "radios", aimed: (t) => [{ path: `/portal/api/me/radios/${t.ref}`, method: "DELETE" }], refused: { ...portalOnly(404), person: 404 } },
   // Adding a Person or making an Invite (#338) with one of B's Channels: no such Channel in A.

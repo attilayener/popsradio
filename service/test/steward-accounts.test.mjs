@@ -79,6 +79,7 @@ test("a Steward lists every Account's usage counts: Radios, Channels, Persons, T
     account: FIRST,
     created: first.created,
     suspended: false,
+    deleting: null,
     radios: 1,
     channels: 5, // family, test and puck-test moved in, then kitchen and garden
     archived: 0,
@@ -88,7 +89,7 @@ test("a Steward lists every Account's usage counts: Radios, Channels, Persons, T
     quota: { minutes: 15, usedSeconds: 75, paused: false, resumes: MIDNIGHT },
   });
   assert.deepEqual({ ...row(r.list, B), created: undefined }, {
-    account: B, created: undefined, suspended: false, radios: 1, channels: 1, archived: 0, persons: 1,
+    account: B, created: undefined, suspended: false, deleting: null, radios: 1, channels: 1, archived: 0, persons: 1,
     today: { turns: 0, seconds: 0 }, week: { turns: 0, seconds: 0 }, quota: { minutes: 15, usedSeconds: 0, paused: false, resumes: MIDNIGHT },
   });
   // An archived Channel is counted apart.

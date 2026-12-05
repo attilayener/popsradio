@@ -257,9 +257,11 @@ export class Channel extends DurableObject<Env> {
   }
 
   /**
-   * Its Account is suspended (#343), or restored. Suspended, it closes every Member as an
-   * archived Channel does (the protocol has no answer of its own for a suspended Account)
-   * and refuses joins until restored. Its archived or deleted state is its own, and stays.
+   * Its Account is closed, or open again: suspended by a Steward (#343) or being deleted by
+   * an Owner (#345); the register says which, and tells it `on` only while either holds.
+   * Closed, it closes every Member as an archived Channel does (the protocol has no answer
+   * of its own for a closed Account) and refuses joins until opened. Its archived or
+   * deleted state is its own, and stays.
    */
   async suspend(on: boolean): Promise<void> {
     if (!on) return void (await this.ctx.storage.delete(SUSPENDED_KEY));
