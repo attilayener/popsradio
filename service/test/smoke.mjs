@@ -737,5 +737,27 @@ const laterJoined = await later.waitFor((m) => m.t === "joined");
 check(laterJoined?.members?.map((m) => m.name).join() === "Watcher,Later" && laterJoined.you === 2, "a later joined lists Watcher and Later, not Ghost (and reuses id 2)");
 check(watcher.ws.readyState === 1, "Watcher, who pings, is never dropped");
 for (const r of [watcher, later]) await r.close();
+
+// The Accounts view (#343), through /admin/beta as the Steward `local`, who reaches the first
+// Account only. Last, as suspending it closes every Radio in it.
+console.log("\nThe Accounts view: usage counts, suspend and restore");
+const accountsList = await stewardCall("/accounts").then((r) => r.json());
+const firstUsage = accountsList.list?.[0];
+check(accountsList.list?.length === 1 && firstUsage.suspended === false && firstUsage.channels > 0 && typeof firstUsage.today?.turns === "number", "a Steward lists the first Account's usage counts");
+check(!JSON.stringify(accountsList).includes(quiet), "and no Channel's name");
+const onQuiet = radio(quiet, "Suspended");
+await onQuiet.opened;
+await onQuiet.waitFor((m) => m.t === "joined");
+const suspended = await stewardCall("/accounts/first/suspend", "POST");
+check(suspended.status === 200 && (await suspended.json()).suspended === true, `it suspends the Account: 200 (${suspended.status})`);
+for (let i = 0; i < 50 && onQuiet.ws.readyState < 2; i++) await sleep(100);
+check(onQuiet.ws.readyState >= 2, "its Radio's connection is closed");
+const refusedJoin = await handshake(quiet, "Late", "overline.v1");
+check(refusedJoin.status === 400 && refusedJoin.body.trim() === "The Channel is archived", `and a join is refused as archived (${refusedJoin.status} ${refusedJoin.body?.trim()})`);
+check((await stewardCall("/accounts/first/suspend", "POST")).status === 409, "suspending it again is 409");
+check((await stewardCall("/accounts/first/restore", "POST")).status === 200, "a Steward restores it");
+check((await handshake(quiet, "Back", "overline.v1")).status === 101, "and a join works again");
+const accountRecord = await stewardCall("/record?limit=5").then((r) => r.json());
+check(accountRecord.list?.slice(0, 2).map((e) => e.action).join() === "restored,suspended", "the Steward record has one entry each");
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

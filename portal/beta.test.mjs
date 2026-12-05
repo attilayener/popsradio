@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { betaApi, BetaError, NOT_STEWARD, SIGNED_OUT, statusText, placeText, groupText, emptyText, recordText, shortId } from "./beta.js";
 import { filtered, statusChoices, countryChoices, answerRows, decisions, decisionText, decidedText, noteProblem, idFromHash, STATUSES } from "./beta.js";
 import { inviteActions, inviteActionText, inviteStateText, invitedText, revokedText, revokeInviteWarning, INVITED_NOTE } from "./beta.js";
+import { accountTitle, usageRows, accountStatus, quotaProblem, quotaMinutes, accountActions, suspendWarning, suspendedText, restoredText as accountRestoredText, quotaSetText } from "./beta.js";
 
 const A = { id: "0123456789abcdef0123456789abcdef", made: "2026-12-05T01:00:00.000Z", changed: "2026-12-05T01:00:00.000Z", status: "new", name: "Pat", email: "pat@example.com", country: "NZ", city: "Dunedin", group: "family", size: 6 };
 
@@ -190,4 +191,84 @@ test("the Steward record words the Invite's actions", () => {
   assert.equal(e("invited"), "steve@example.com sent an Invite: Pat's Application");
   assert.equal(e("resent"), "steve@example.com resent the Invite: Pat's Application");
   assert.equal(e("revoked"), "steve@example.com revoked the Invite: Pat's Application");
+});
+
+// The Accounts view (#343): usage counts only, the quota, and suspending and restoring.
+
+const ACCOUNT = {
+  account: "9f2c4e1a7b3d5f60819a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f70",
+  created: "2026-11-29T01:00:00.000Z",
+  suspended: false,
+  radios: 2,
+  channels: 4,
+  archived: 1,
+  persons: 5,
+  today: { turns: 3, seconds: 95 },
+  week: { turns: 12, seconds: 610 },
+  quota: { minutes: 15, usedSeconds: 95, paused: false, resumes: Date.parse("2026-12-06T00:00:00Z") },
+};
+
+test("the Accounts view asks for the Accounts, sets a quota, and suspends and restores by the Account's id", async () => {
+  const { f, calls } = fake((url) => ({ body: url.endsWith("/accounts") ? { list: [ACCOUNT] } : ACCOUNT }));
+  const api = betaApi(f);
+  assert.deepEqual(await api.accounts(), [ACCOUNT]);
+  await api.setQuota("id(a b)", 30);
+  await api.suspend("id(a b)");
+  await api.restore("id(a b)");
+  assert.deepEqual(calls, [
+    ["/portal/api/beta/accounts", "GET", undefined],
+    ["/portal/api/beta/accounts/id(a%20b)/quota", "PUT", { minutes: 30 }],
+    ["/portal/api/beta/accounts/id(a%20b)/suspend", "POST", undefined],
+    ["/portal/api/beta/accounts/id(a%20b)/restore", "POST", undefined],
+  ]);
+});
+
+test("an Account is named by its id, short, since the view shows nothing else of it", () => {
+  assert.equal(accountTitle(ACCOUNT), "Account 9f2c4e1a");
+});
+
+test("an Account's counts, as label and value: never a name or an email", () => {
+  assert.deepEqual(usageRows(ACCOUNT), [
+    ["Radios", "2"],
+    ["Channels", "4, and 1 archived"],
+    ["Persons", "5"],
+    ["Today", "3 Turns, 2 of 15 minutes"],
+    ["Last 7 days", "12 Turns, 10 minutes"],
+  ]);
+  const quiet = { ...ACCOUNT, radios: 1, channels: 1, archived: 0, persons: 1, today: { turns: 1, seconds: 20 }, week: { turns: 0, seconds: 0 }, quota: { ...ACCOUNT.quota, minutes: 1 } };
+  assert.deepEqual(usageRows(quiet).map(([, v]) => v), ["1", "1", "1", "1 Turn, under 1 of 1 minute", "No Turns"]);
+});
+
+test("an Account's status: open, Transcripts paused, or suspended, which wins", () => {
+  assert.deepEqual(accountStatus(ACCOUNT), { key: "open", text: "Open" });
+  const paused = { ...ACCOUNT, quota: { ...ACCOUNT.quota, paused: true } };
+  assert.deepEqual(accountStatus(paused), { key: "paused", text: "Transcripts paused" });
+  assert.deepEqual(accountStatus({ ...paused, suspended: true }), { key: "suspended", text: "Suspended" });
+});
+
+test("a quota as typed: a whole number of minutes, 0 to 1440", () => {
+  assert.equal(quotaProblem("30"), null);
+  assert.equal(quotaProblem(" 0 "), null);
+  assert.equal(quotaProblem("1440"), null);
+  for (const bad of ["", "1441", "-1", "1.5", "ten"]) assert.equal(quotaProblem(bad), "Give a whole number of minutes, 0 to 1440.", bad);
+  assert.equal(quotaMinutes(" 45 "), 45);
+});
+
+test("suspending asks first, and says what it does; restoring says it's open again", () => {
+  assert.deepEqual(accountActions(ACCOUNT), ["suspend"]);
+  assert.deepEqual(accountActions({ ...ACCOUNT, suspended: true }), ["restore"]);
+  assert.equal(
+    suspendWarning(ACCOUNT),
+    "Suspend Account 9f2c4e1a? Its Radios are disconnected and can't join its Channels, and its Persons can't use the Portal, until a Steward restores it.",
+  );
+  assert.equal(suspendedText(ACCOUNT), "Suspended Account 9f2c4e1a.");
+  assert.equal(accountRestoredText(ACCOUNT), "Restored Account 9f2c4e1a. Its Radios can join again.");
+  assert.equal(quotaSetText({ ...ACCOUNT, quota: { ...ACCOUNT.quota, minutes: 30 } }), "Account 9f2c4e1a's quota is now 30 minutes a day.");
+});
+
+test("the Steward record says what was done to an Account, by its short id", () => {
+  const base = { at: ACCOUNT.created, by: "stew@example.com", account: ACCOUNT.account };
+  assert.equal(recordText({ ...base, action: "set quota", minutes: 30, from: 15 }), "stew@example.com set the quota from 15 to 30 minutes: Account 9f2c4e1a");
+  assert.equal(recordText({ ...base, action: "suspended" }), "stew@example.com suspended: Account 9f2c4e1a");
+  assert.equal(recordText({ ...base, action: "restored" }), "stew@example.com restored: Account 9f2c4e1a");
 });
