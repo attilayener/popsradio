@@ -90,6 +90,9 @@ public final class TalkController {
     private var spurt: UInt16 = .max
     private var seq: UInt16 = 0
     private var sent = 0
+    /// The 16 kHz PCM captured for the current (or last) Turn, as fed to the encoder, kept for
+    /// the Transcript WAV (#303; transcription itself is a later ticket). Up to 60 s.
+    public private(set) var turnPCM: [Int16] = []
     /// The current Turn's codec, and its encoder if that's codec 1.
     private var turnCodec = Codec.pcm16
     private var encoder: Codec1Encoding?
@@ -144,6 +147,7 @@ public final class TalkController {
                 seq = 0
                 sent = 0
                 preRoll.clear()
+                turnPCM = []
                 startEncoder()
                 sink.send(.floor)
             case .startCapture: startCapture()
@@ -152,6 +156,7 @@ public final class TalkController {
                 while let payload = preRoll.pop() { send(payload) }
             case .discardPreRoll:
                 preRoll.clear()
+                turnPCM = []
                 encoder = nil
             case .sendEnd:
                 sink.send(.end)
@@ -193,14 +198,16 @@ public final class TalkController {
         pending.append(contentsOf: samples)
         while pending.count >= Self.samplesPerFrame {
             let pcm = pending[0..<Self.samplesPerFrame]
-            let payload = turnCodec == .opus ? encoder?.encode(pcm) : Self.littleEndian(pcm)
+            // A packet the encoder can't make goes as codec 0, so a Frame still goes every 20 ms
+            // while the button is held (the silence rule) and `seq` has no hole.
+            let payload = (turnCodec == .opus ? encoder?.encode(pcm) : nil) ?? Self.littleEndian(pcm)
+            if turnPCM.count < 60 * Codec1.sampleRate { turnPCM.append(contentsOf: pcm) }
             pending.removeFirst(Self.samplesPerFrame)
             if let at = pressedAt {
                 pressedAt = nil
                 micStartup = now() - at
                 onLog?("Microphone: first Frame \(Int((micStartup! * 1000).rounded())) ms after the button went down")
             }
-            guard let payload else { continue } // the encoder failed: no Frame, no seq
             switch floor.state {
             case .talking: send(payload)
             case .requesting: preRoll.push(payload)
@@ -211,8 +218,11 @@ public final class TalkController {
 
     private func send(_ payload: Data) {
         guard let you = sink.you else { return }
-        // TEMPORARY(hack day): codec 0, raw 16 kHz PCM, is still sent if settings say so.
-        sink.send(Frame(header: FrameHeader(codec: turnCodec, sender: you, spurt: spurt, seq: seq), payload: payload))
+        // Each Frame says its own codec. A codec 0 payload is always 640 bytes and a codec 1
+        // packet at 24 kbit/s is always 60, so the Pre-roll needn't keep which it was.
+        // TEMPORARY(hack day): codec 0, raw 16 kHz PCM, until every Radio sends codec 1.
+        let codec: Codec = payload.count == FrameHeader.pcm16PayloadBytes ? .pcm16 : .opus
+        sink.send(Frame(header: FrameHeader(codec: codec, sender: you, spurt: spurt, seq: seq), payload: payload))
         seq &+= 1
         sent += 1
     }

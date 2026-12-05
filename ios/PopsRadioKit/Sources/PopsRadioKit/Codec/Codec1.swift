@@ -137,7 +137,8 @@ public final class Codec1Decoder: Codec1Decoding {
     deinit { opus_decoder_destroy(state) }
 
     public func decode(_ packet: Data) -> [Int16]? {
-        guard !packet.isEmpty else { return nil }
+        // Only a 20 ms packet reaches the decoder, so a dropped one can't disturb the concealment after it.
+        guard Codec1.samples(in: packet) == Codec1.frameSamples else { return nil }
         let n = packet.withUnsafeBytes { b in
             buffer.withUnsafeMutableBufferPointer { out in
                 opus_decode(state, b.bindMemory(to: UInt8.self).baseAddress, opus_int32(packet.count),

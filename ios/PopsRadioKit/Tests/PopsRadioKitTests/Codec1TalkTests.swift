@@ -121,6 +121,39 @@ final class Codec1TalkTests: XCTestCase {
         XCTAssertTrue(logs.contains("No Opus encoder: this Turn goes as codec 0"), "\(logs)")
     }
 
+    func testAPacketTheEncoderCantMakeGoesAsCodec0SoNoSeqIsMissed() {
+        final class Flaky: Codec1Encoding {
+            let real = try! Codec1Encoder()
+            var calls = 0
+            func encode(_ pcm: ArraySlice<Int16>) -> Data? {
+                calls += 1
+                return calls == 2 ? nil : real.encode(pcm)
+            }
+        }
+        let flaky = Flaky()
+        let t = TalkController(capture: capture, sink: sink, now: { 0 }, makeEncoder: { flaky })
+        t.linkChanged(up: true)
+        t.press()
+        feedTone(2) // into the Pre-roll, the second one codec 0
+        t.heard(.granted)
+        feedTone(1)
+        XCTAssertEqual(sink.frames.map(\.header.seq), [0, 1, 2])
+        XCTAssertEqual(sink.frames.map(\.header.codec), [.opus, .pcm16, .opus])
+    }
+
+    func testTheTurnsPCMIsKeptForTheTranscript() {
+        let t = linked()
+        t.press()
+        feedTone(2)
+        t.heard(.granted)
+        feedTone(1)
+        t.release()
+        XCTAssertEqual(t.turnPCM.count, 3 * 320)
+        XCTAssertEqual(Array(t.turnPCM.prefix(320)), Array(Codec1Tests.tone(seconds: 0.04).prefix(320)))
+        t.press()
+        XCTAssertEqual(t.turnPCM, [], "a new Turn starts afresh")
+    }
+
     func testTheSettingSwitchesToCodec0FromTheNextTurn() {
         let t = linked()
         t.press()
