@@ -54,6 +54,7 @@ enum SettingsStore {
     }
 }
 
+// TEMPORARY(hack day): shared test token, until Radios sign their joins (#306).
 /// The shared test token, in the Keychain: this device only, readable after the first unlock.
 enum TokenKeychain {
     private static let query: [String: Any] = [

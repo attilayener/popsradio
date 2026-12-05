@@ -35,7 +35,7 @@ final class ChannelSessionTests: XCTestCase {
         s.start()
         connector.last.open()
         connector.last.join(you: 3, [(1, "Nana"), (3, "Pop")])
-        XCTAssertEqual(s.state, .joined)
+        XCTAssertEqual(s.state, .onChannel)
         XCTAssertEqual(s.you, 3)
         XCTAssertEqual(s.screen, .ready)
         XCTAssertEqual(s.members.map(\.name), ["Nana", "Pop"])
@@ -104,7 +104,7 @@ final class ChannelSessionTests: XCTestCase {
         XCTAssertEqual(waitAfterDrop { $0.drop() }, 2)
         connector.last.open()
         connector.last.join()
-        XCTAssertEqual(s.state, .joined)
+        XCTAssertEqual(s.state, .onChannel)
         XCTAssertEqual(waitAfterDrop { $0.drop() }, 1)
     }
 
@@ -130,7 +130,7 @@ final class ChannelSessionTests: XCTestCase {
         connector.last.join(you: 4, [(4, "Pop")])
         old.join(you: 9, [(9, "Ghost")])
         old.drop()
-        XCTAssertEqual(s.state, .joined)
+        XCTAssertEqual(s.state, .onChannel)
         XCTAssertEqual(s.members.map(\.name), ["Pop"])
     }
 
@@ -201,7 +201,7 @@ final class ChannelSessionTests: XCTestCase {
         socket.say(#"{"t":"pong"}"#)
         clock.advance(by: 30)
         XCTAssertEqual(socket.sentText.count, 2)
-        XCTAssertEqual(s.state, .joined)
+        XCTAssertEqual(s.state, .onChannel)
         socket.say(#"{"t":"pong"}"#)
         clock.advance(by: 15)
         XCTAssertEqual(connector.sockets.count, 1, "answered pings keep the connection")
@@ -211,7 +211,7 @@ final class ChannelSessionTests: XCTestCase {
         let s = joinedSession()
         let socket = connector.last
         clock.advance(by: 39.5)
-        XCTAssertEqual(s.state, .joined)
+        XCTAssertEqual(s.state, .onChannel)
         XCTAssertNil(socket.closedWith)
         clock.advance(by: 0.5)
         XCTAssertNotNil(socket.closedWith)
@@ -259,7 +259,7 @@ final class ChannelSessionTests: XCTestCase {
         s.start()
         connector.last.open(selecting: nil)
         connector.last.join()
-        XCTAssertEqual(s.state, .joined)
+        XCTAssertEqual(s.state, .onChannel)
     }
 
     // MARK: Closed for good: reconnecting won't mend it
@@ -325,7 +325,7 @@ final class ChannelSessionTests: XCTestCase {
         let s = joinedSession()
         s.start()
         XCTAssertEqual(connector.sockets.count, 1)
-        XCTAssertEqual(s.state, .joined)
+        XCTAssertEqual(s.state, .onChannel)
     }
 
     // MARK: The rest of the wire, for the Floor and audio (#300, #301)

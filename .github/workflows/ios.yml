@@ -4,8 +4,8 @@
 # Nothing is signed for a device and no secret is used.
 name: iOS
 
-# PopsRadioKit's tests read the spec's examples and core's Frame vectors (#298), so a
-# change to either runs them too.
+# PopsRadioKit's tests read the spec's examples and core's Frame vectors (#298), and the
+# macOS job joins a local Channel service (#299), so a change to any of them runs them too.
 on:
   pull_request:
     paths:
@@ -13,6 +13,7 @@ on:
       - ".github/workflows/ios.yml"
       - "docs/protocol.md"
       - "core/test_core.c"
+      - "service/src/**"
   push:
     branches: [main]
     paths:
@@ -20,6 +21,7 @@ on:
       - ".github/workflows/ios.yml"
       - "docs/protocol.md"
       - "core/test_core.c"
+      - "service/src/**"
 
 concurrency:
   group: ios-${{ github.ref }}

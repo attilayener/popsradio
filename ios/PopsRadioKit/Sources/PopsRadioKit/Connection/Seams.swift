@@ -34,9 +34,8 @@ public protocol SessionTimer: AnyObject {
     func cancel()
 }
 
-/// Time for the session: a monotonic `now` in seconds, and one-shot timers that fire on
+/// Time for the session: one-shot timers that fire on
 /// the session's queue. `DispatchSessionClock` in the app, a fake clock in tests.
 public protocol SessionClock: AnyObject {
-    var now: TimeInterval { get }
     func after(_ seconds: TimeInterval, _ fire: @escaping () -> Void) -> SessionTimer
 }

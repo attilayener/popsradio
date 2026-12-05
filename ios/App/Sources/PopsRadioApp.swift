@@ -74,6 +74,7 @@ struct RadioView: View {
     }
 
     private var headline: String {
+        if !radio.settings.isComplete { return "SET UP" }
         switch radio.screen {
         case .ready: return "READY"
         case .connecting: return "CONNECTING"
@@ -85,7 +86,7 @@ struct RadioView: View {
         if !radio.settings.isComplete { return "Open Settings to choose a name, a Channel and the token." }
         switch radio.screen {
         case .closed(.wrongToken): return "The token isn't right. Check it in Settings."
-        case .closed(.noSuchChannel): return "There's no Channel called \(radio.channel). Check the name in Settings."
+        case .closed(.noSuchChannel): return "The service turned down #\(radio.channel). Check the Channel name in Settings."
         case .closed(.channelGone): return "\(radio.channel) was archived or deleted."
         default: return nil
         }

@@ -18,7 +18,7 @@ public final class ChannelSession {
         /// A WebSocket is opening, or open and waiting for `joined`.
         case connecting
         /// On the Channel.
-        case joined
+        case onChannel
         /// Off the Channel, waiting to try again.
         case reconnecting
         /// Off for good: reconnecting won't mend it, so a person must (new settings, then `start()`).
@@ -29,7 +29,8 @@ public final class ChannelSession {
     public enum Refusal: Equatable, Sendable {
         /// HTTP 401: the shared test token is wrong.
         case wrongToken
-        /// HTTP 400 or 404 before the upgrade: no Channel of that name, archived, or a bad name.
+        /// HTTP 400 or 404 before the upgrade: most often no Channel of that name or an archived one;
+        /// also a bad name, or no Overline version in common. The body that says which may not be readable.
         case noSuchChannel
         /// The service closed the connection because an Admin archived or deleted the Channel.
         case channelGone
@@ -46,16 +47,16 @@ public final class ChannelSession {
 
     public private(set) var state: State = .stopped
 
-    /// READY while joined, and for up to 2 s after a drop while it rejoins; else CONNECTING.
+    /// READY while on the Channel, and for up to 2 s after a drop while it rejoins; else CONNECTING.
     public var screen: Screen {
         switch state {
-        case .joined: return .ready
+        case .onChannel: return .ready
         case .closed(let why): return .closed(why)
         default: return grace == nil ? .connecting : .ready
         }
     }
 
-    /// This Radio's sender id, while joined.
+    /// This Radio's sender id, while on the Channel.
     public private(set) var you: UInt16?
 
     /// Who is on the Channel, this Radio included, by sender id. During a short drop, the last
@@ -125,12 +126,7 @@ public final class ChannelSession {
 
     /// Leave the Channel: close the WebSocket and stop every timer. CONNECTING at once on the next `start()`.
     public func stop() {
-        let old = socket
-        stopListening()
-        endGrace()
-        old?.close(code: 1000, reason: "bye")
-        state = .stopped
-        changed()
+        leave(as: .stopped)
     }
 
     /// Send a control message, if connected. Returns false when there's no WebSocket to send it on.
@@ -141,10 +137,10 @@ public final class ChannelSession {
         return true
     }
 
-    /// Send a Frame, if joined. Returns false when it wasn't sent (off the Channel, or too big).
+    /// Send a Frame, if on the Channel. Returns false when it wasn't sent (off the Channel, or too big).
     @discardableResult
     public func send(_ frame: Frame) -> Bool {
-        guard state == .joined, let socket, let bytes = frame.encoded() else { return false }
+        guard state == .onChannel, let socket, let bytes = frame.encoded() else { return false }
         socket.send(data: bytes)
         return true
     }
@@ -164,13 +160,13 @@ public final class ChannelSession {
     /// Off the Channel: close the socket (with `code`) and try again after the wait, which doubles each time.
     private func reconnect(closing code: UInt16 = 1000, _ reason: String = "reconnecting") {
         let old = socket
-        let wasJoined = state == .joined
+        let wasOn = state == .onChannel
         let delay = wait + jitter()
         wait = min(wait * 2, Self.longestWait)
         stopListening()
         old?.close(code: code, reason: reason)
         // Only a drop from the Channel starts the grace: a failed rejoin doesn't extend it.
-        if wasJoined {
+        if wasOn {
             grace = clock.after(Self.dropGrace) { [weak self] in self?.endGrace(); self?.changed() }
         } else if grace == nil {
             onChannel = []
@@ -180,12 +176,13 @@ public final class ChannelSession {
         changed()
     }
 
-    private func give(up why: Refusal) {
+    /// Off the Channel with no retry: stopped, or closed for good.
+    private func leave(as end: State) {
         let old = socket
         stopListening()
         endGrace()
         old?.close(code: 1000, reason: "bye")
-        state = .closed(why)
+        state = end
         changed()
     }
 
@@ -226,11 +223,11 @@ public final class ChannelSession {
         case .binary(let data):
             if let frame = Frame.decode(data) { onFrame?(frame) }
         case .closed(_, let reason):
-            if reason == "archived" || reason == "deleted" { give(up: .channelGone) } else { reconnect() }
+            if reason == "archived" || reason == "deleted" { leave(as: .closed(.channelGone)) } else { reconnect() }
         case .failed(let status, _):
             switch status {
-            case 401: give(up: .wrongToken)
-            case 400, 404: give(up: .noSuchChannel)
+            case 401: leave(as: .closed(.wrongToken))
+            case 400, 404: leave(as: .closed(.noSuchChannel))
             default: reconnect() // no answer, 409 Channel full, a 5xx: try again
             }
         }
@@ -248,7 +245,7 @@ public final class ChannelSession {
             you = joined.you
             onChannel = Set(joined.members.map(\.id))
             for m in joined.members { names[m.id] = m.name }
-            state = .joined
+            state = .onChannel
             changed()
         case .member(let m, let present):
             names[m.id] = m.name

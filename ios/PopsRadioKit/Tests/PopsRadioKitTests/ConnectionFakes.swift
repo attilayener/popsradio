@@ -3,6 +3,7 @@ import Foundation
 
 /// A clock the test moves by hand: timers fire when `advance(by:)` passes them, in order.
 final class FakeClock: SessionClock {
+    // The test reads `now`; the session only sets timers.
     private(set) var now: TimeInterval = 0
     private var timers: [(id: Int, at: TimeInterval, fire: () -> Void)] = []
     private var nextId = 0

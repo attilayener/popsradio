@@ -115,15 +115,13 @@ final class URLSessionWebSocket: NSObject, WebSocketConnection, URLSessionWebSoc
     }
 }
 
-/// The app's clock: `DispatchTime` for now, `DispatchQueue.asyncAfter` for timers, on one queue.
+/// The app's clock: `DispatchQueue.asyncAfter` timers, on one queue.
 public final class DispatchSessionClock: SessionClock {
     private let queue: DispatchQueue
 
     public init(queue: DispatchQueue = .main) {
         self.queue = queue
     }
-
-    public var now: TimeInterval { TimeInterval(DispatchTime.now().uptimeNanoseconds) / 1e9 }
 
     public func after(_ seconds: TimeInterval, _ fire: @escaping () -> Void) -> SessionTimer {
         let item = DispatchWorkItem(block: fire)

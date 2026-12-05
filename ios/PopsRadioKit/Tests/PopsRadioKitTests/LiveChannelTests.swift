@@ -38,13 +38,13 @@ final class LiveChannelTests: XCTestCase {
         var heard: [ServiceMessage] = []
         a.onMessage = { heard.append($0) }
         a.start()
-        waitUntil("A is joined") { a.state == .joined }
+        waitUntil("A is joined") { a.state == .onChannel }
         XCTAssertTrue(heard.contains { if case .joined = $0 { return true } else { return false } }, "saw joined")
         XCTAssertTrue(a.members.contains { $0.name == "iOS A" })
 
         let b = radio(live, name: "iOS B")
         b.start()
-        waitUntil("B is joined") { b.state == .joined }
+        waitUntil("B is joined") { b.state == .onChannel }
         waitUntil("A sees B come on") { a.members.contains { $0.name == "iOS B" } }
         XCTAssertTrue(heard.contains(.member(Member(id: b.you ?? 0, name: "iOS B"), present: true)), "saw B's member")
         XCTAssertEqual(Set(b.members.map(\.name)).isSuperset(of: ["iOS A", "iOS B"]), true)
