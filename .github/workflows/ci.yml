@@ -3,6 +3,7 @@
 #   service: typecheck, then the protocol v0.1 smoke checks against `wrangler dev`
 #   android: both flavours of the Android app (r1 and phone, #428): unit tests and debug builds
 #   android-emulator: starts the phone flavour on an emulator and screenshots it
+#   core: the shared C core's host tests, under the sanitizers (#461)
 # No real token is used or stored: the service job makes a throwaway one per run.
 name: CI
 
@@ -19,6 +20,18 @@ permissions:
   contents: read
 
 jobs:
+  # Every test_*.c in core/ under ASan and UBSan. On every PR, so a firmware change that
+  # breaks the core it shares shows up too.
+  core:
+    name: Core (C) tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: make -C core test
+        run: make -C core test
+
   service:
     name: Channel service
     runs-on: ubuntu-latest
