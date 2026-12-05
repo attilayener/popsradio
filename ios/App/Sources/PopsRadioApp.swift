@@ -42,7 +42,7 @@ struct RadioView: View {
             background.ignoresSafeArea()
             VStack(spacing: 24) {
                 HStack {
-                    if paired && radio.channels.count > 1 {
+                    if paired && !radio.channels.isEmpty {
                         Button { if radio.talk == nil { showingChannels = true } } label: {
                             HStack(spacing: 6) {
                                 Text(title).font(.title2.bold())

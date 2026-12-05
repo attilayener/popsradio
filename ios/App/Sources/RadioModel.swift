@@ -94,6 +94,8 @@ final class RadioModel: ObservableObject {
             channelsController?.stop()
             channelsController = nil
             route = .byName
+        } else if route == .byName {
+            route = .channels
         }
         begin()
     }
@@ -128,7 +130,7 @@ final class RadioModel: ObservableObject {
             if session == nil { wire(ChannelSession(address: settings.address, connector: URLSessionWebSocketConnector(), clock: DispatchSessionClock())) }
             session?.start()
         } else {
-            channels().start()
+            pairedChannels().start()
         }
         do {
             try playback.start()
@@ -139,7 +141,7 @@ final class RadioModel: ObservableObject {
     }
 
     /// The paired iPhone's ChannelsController, made the first time it's needed.
-    private func channels() -> ChannelsController {
+    private func pairedChannels() -> ChannelsController {
         if let c = channelsController { return c }
         let c = ChannelsController(signer: signer, service: service, token: settings.token,
                                    connector: URLSessionWebSocketConnector(), clock: DispatchSessionClock(),

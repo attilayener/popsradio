@@ -70,6 +70,8 @@ public final class ChannelsController {
     /// Not before this, by our clock: a 429's `Retry-After`.
     private var notBefore: Date?
     private var retry: Double = 0
+    /// Joins refused (404) or closed (archived, deleted) since the list last changed.
+    private var refusals = 0
 
     /// - Parameters:
     ///   - service: the Channel service, as `ChannelAddress.service(override:)` gives it.
@@ -150,6 +152,7 @@ public final class ChannelsController {
         case 200:
             guard let got = ChannelList.read(answer.body) else { return trouble("The service's answer wasn't a Channel list") }
             etag = got.list.isEmpty ? nil : answer.headers["etag"]
+            if got != list { refusals = 0 } // a new list: a refused join may work now
             return use(got)
         case 304:
             guard let list else {
@@ -194,11 +197,7 @@ public final class ChannelsController {
 
     /// Off any Channel, onto `next`: one connection is one Channel.
     private func join(_ next: ListedChannel) {
-        if let old = session {
-            old.onClosed = nil
-            old.onChannelsChanged = nil
-            old.stop()
-        }
+        leaveSession()
         let address = ChannelAddress(base: service, ref: next.ref, channelName: next.name, token: token)
         let s = ChannelSession(address: address, connector: connector, clock: clock, jitter: jitter, sign: { [signer] url in
             (try? signer.signedURL(method: "GET", url: url.absoluteString)).flatMap(URL.init(string:))
@@ -214,10 +213,23 @@ public final class ChannelsController {
         changed()
     }
 
+    /// Off the current Channel, no longer listening to what its session says.
+    private func leaveSession() {
+        guard let old = session else { return }
+        old.onClosed = nil
+        old.onChannelsChanged = nil
+        old.stop()
+    }
+
     /// The session gave up on its Channel.
     private func closed(_ why: ChannelSession.Refusal) {
         switch why {
         case .noSuchChannel, .channelGone:
+            // At once the first time; if the list still sends it back to a Channel that
+            // refuses it, 5 s, doubling to 60 s, until the list changes.
+            let wait = refusals == 0 ? 0 : min(Self.firstRetry * pow(2, Double(refusals - 1)), Self.longestRetry)
+            refusals += 1
+            if wait > 0 { notBefore = max(notBefore ?? .distantPast, now().addingTimeInterval(wait)) }
             fetchSoon()
         case .notPaired:
             toPairing()
@@ -231,11 +243,7 @@ public final class ChannelsController {
 
     private func toPairing() {
         stopAsking()
-        if let old = session {
-            old.onClosed = nil
-            old.onChannelsChanged = nil
-            old.stop()
-        }
+        leaveSession()
         session = nil
         current = nil
         list = nil

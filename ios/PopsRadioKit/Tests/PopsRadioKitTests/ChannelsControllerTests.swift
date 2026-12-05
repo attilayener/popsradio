@@ -40,7 +40,7 @@ final class ChannelsControllerTests: XCTestCase {
     func controller(_ http: FakeHTTP, remembered: String? = nil) -> ChannelsController {
         let signer = ServiceSigner(keys: RadioKeys(store: store), http: http)
         return ChannelsController(signer: signer, service: service, token: "t0k", connector: connector, clock: clock,
-                                  remembered: remembered, jitter: { 0 }, sleep: { [sleep] in try await sleep!.sleep($0) })
+                                  remembered: remembered, jitter: { 0 }, now: { Date(timeIntervalSince1970: 1_764_792_000) }, sleep: { [sleep] in try await sleep!.sleep($0) })
     }
 
     func params(_ url: String) -> [String: String] {
@@ -225,7 +225,7 @@ final class ChannelsControllerTests: XCTestCase {
         sleep.wake()
         await settle("asleep again") { self.sleep.requests.count == 2 && self.sleep.sleepers == 1 }
         sleep.wake()
-        await settle("joined") { c.current == self.kitchen }
+        await settle("joined and asleep") { c.current == self.kitchen && self.sleep.requests.count == 3 }
         XCTAssertEqual(sleep.requests, [5, 10, 3600])
         XCTAssertNil(c.problem)
     }
@@ -238,6 +238,20 @@ final class ChannelsControllerTests: XCTestCase {
         connector.last.refuse(404)
         await settle("on the first Channel of the new list") { c.current == self.family }
         XCTAssertEqual(http.sent.count, 2)
+    }
+
+    func testAJoinRefusedAgainAndAgainWithTheSameListBacksOff() async {
+        let http = FakeHTTP([listed([kitchen]), HTTPAnswer(status: 304), HTTPAnswer(status: 304)])
+        let c = await started(http)
+        connector.last.refuse(404)
+        await settle("joined again at once") { self.connector.sockets.count == 2 && self.sleep.sleepers == 1 }
+        connector.last.refuse(404)
+        await settle("waiting before the next try") { self.sleep.requests.count == 3 && self.sleep.sleepers == 1 }
+        XCTAssertEqual(sleep.requests, [3600, 3600, 5], "the second refusal waits 5 s")
+        XCTAssertEqual(http.sent.count, 2)
+        sleep.wake()
+        await settle("tried again") { self.connector.sockets.count == 3 }
+        XCTAssertEqual(c.current, kitchen)
     }
 
     func testAChannelArchivedUnderItFetchesTheListAgain() async {

@@ -94,7 +94,7 @@ jobs:
           # A second Channel, for the paired app's Channel list (#308).
           status=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
             --data '{"name":"ios-308"}' "http://127.0.0.1:8787/admin/channels?token=$token")
-          if [ "$status" != "201" ]; then echo "couldn't make the second Channel: HTTP $status"; exit 1; fi
+          if [ "$status" != "201" ]; then echo "couldn't make the second Channel: HTTP $status"; cat wrangler-dev.log; exit 1; fi
 
       # With the POPSRADIO_LIVE_ variables set, LiveChannelTests join the local service for real,
       # LivePairingTests pair a new key through it, claimed through the admin API (#307), and
