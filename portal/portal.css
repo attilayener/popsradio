@@ -74,6 +74,11 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 .channels .link { font: 500 0.85rem "IBM Plex Mono", monospace; overflow-wrap: anywhere; }
 .channels .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .channels .rename { display: flex; gap: 8px; flex-wrap: wrap; flex: 1; }
+/* Archived Channels (#417): a closed section at the bottom of the Channels tab. */
+.archived-section { margin: 32px 0 0; border-top: 1.5px solid var(--line); padding-bottom: 16px; }
+.archived-section[hidden] { display: none; }
+.archived-section > summary { font-family: var(--head); font-weight: var(--head-w); font-size: 1.25rem; align-items: center; }
+.archived-section > p { margin: 0; }
 #archived li { border-style: dashed; }
 #archived .name { color: var(--muted); }
 

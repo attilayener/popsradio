@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { portalApi, nameProblem, asName, talkLink, inOrder, moved, deleteWarning, SIGNED_OUT } from "./portal.js";
 import { changeText, changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js";
-import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js";
+import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js";
 import { chooseAccount, switcherOptions, roleText, canManage, noRoleNote } from "./portal.js";
 import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning, inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js";
 import { asCode, codeProblem, radioNameProblem, agoText, foundText, tickedInOrder, radioChannelsText, removeWarning, CODE_ALPHABET } from "./portal.js";
@@ -202,13 +202,13 @@ test("Show more: 20 more each time, up to 500, while a page came back full", () 
   assert.equal(moreLimit(500, 500), null);
 });
 
-// The menu (#253): Channels, Archived, People (#338) and Recent changes, one shown at a time.
+// The menu (#253): Channels, Radios, People (#338) and Recent changes, one shown at a time.
+// Archived Channels are a section at the bottom of the Channels tab (#417), not a tab.
 
 test("the tab comes from the URL's hash, and is Channels for anything else", () => {
-  assert.deepEqual(TABS, ["channels", "radios", "archived", "people", "changes"]);
+  assert.deepEqual(TABS, ["channels", "radios", "people", "changes"]);
   assert.equal(tabFromHash("#channels"), "channels");
   assert.equal(tabFromHash("#radios"), "radios");
-  assert.equal(tabFromHash("#archived"), "archived");
   assert.equal(tabFromHash("#people"), "people");
   assert.equal(tabFromHash("#changes"), "changes");
   assert.equal(tabFromHash(""), "channels");
@@ -218,16 +218,25 @@ test("the tab comes from the URL's hash, and is Channels for anything else", () 
   assert.equal(tabFromHash(undefined), "channels");
 });
 
+test("an old #archived link opens the Channels tab with the Archived Channels section open", () => {
+  assert.equal(tabFromHash("#archived"), "channels");
+  assert.equal(opensArchived("#archived"), true);
+  assert.equal(opensArchived("archived"), true);
+  assert.equal(opensArchived("#channels"), false);
+  assert.equal(opensArchived("#Archived"), false);
+  assert.equal(opensArchived(""), false);
+  assert.equal(opensArchived(undefined), false);
+});
+
 test("arrow keys move between the tabs and wrap; Home and End go to the ends", () => {
   assert.equal(tabAfterKey("channels", "ArrowRight"), "radios");
-  assert.equal(tabAfterKey("radios", "ArrowRight"), "archived");
-  assert.equal(tabAfterKey("archived", "ArrowRight"), "people");
+  assert.equal(tabAfterKey("radios", "ArrowRight"), "people");
   assert.equal(tabAfterKey("people", "ArrowRight"), "changes");
   assert.equal(tabAfterKey("changes", "ArrowRight"), "channels");
   assert.equal(tabAfterKey("channels", "ArrowLeft"), "changes");
   assert.equal(tabAfterKey("changes", "ArrowLeft"), "people");
-  assert.equal(tabAfterKey("archived", "Home"), "channels");
-  assert.equal(tabAfterKey("archived", "End"), "changes");
+  assert.equal(tabAfterKey("radios", "Home"), "channels");
+  assert.equal(tabAfterKey("radios", "End"), "changes");
 });
 
 test("other keys don't move between the tabs", () => {
@@ -236,10 +245,10 @@ test("other keys don't move between the tabs", () => {
   assert.equal(tabAfterKey("channels", "a"), null);
 });
 
-test("the Archived tab counts the archived Channels when there are any", () => {
-  assert.equal(archivedLabel(0), "Archived");
-  assert.equal(archivedLabel(1), "Archived (1)");
-  assert.equal(archivedLabel(2), "Archived (2)");
+test("the Archived Channels section's title counts them, and there's no section when none are archived", () => {
+  assert.equal(archivedTitle(0), null);
+  assert.equal(archivedTitle(1), "Archived Channels (1)");
+  assert.equal(archivedTitle(2), "Archived Channels (2)");
 });
 
 // The Account switcher (#337).
