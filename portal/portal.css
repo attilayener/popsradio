@@ -2,6 +2,10 @@
 .portal { max-width: 46rem; padding-top: 36px; padding-bottom: 72px; }
 .portal h1 { font-size: clamp(2rem, 5vw, 3rem); }
 
+/* On a phone (#420): nothing wider than the screen. A select is as wide as its longest
+   choice, such as a long email, unless it's told otherwise. */
+.portal select { max-width: 100%; }
+
 /* site.css gives .btn a display, which would beat the hidden attribute (Show more). */
 .portal [hidden] { display: none !important; }
 
@@ -33,10 +37,12 @@
 .portal [role="tabpanel"] { padding: 0; } /* not site.css's section padding */
 [role="tabpanel"]:focus-visible { outline-offset: 6px; border-radius: 4px; }
 [role="tabpanel"] > .muted:first-child { margin-top: 0; }
-/* A phone: the four tabs share one row. */
+/* A phone (#420): the tabs wrap onto as many rows as they need, each row filled and on its own rule. */
 @media (max-width: 480px) {
-  .menu [role="tablist"] { flex-wrap: nowrap; gap: 0; }
-  .menu [role="tab"] { flex: 1 1 auto; padding: 8px 6px; font-size: 0.9rem; white-space: nowrap; }
+  .menu { border-bottom: 0; }
+  .menu [role="tablist"] { gap: 0; }
+  .menu [role="tab"] { flex: 1 1 auto; margin-bottom: 0; padding: 8px 6px; font-size: 0.9rem; white-space: nowrap; box-shadow: inset 0 -1.5px var(--line); }
+  .menu [role="tab"][aria-selected="true"] { box-shadow: none; }
 }
 
 .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
@@ -61,7 +67,7 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 .status.error { border-color: var(--bad); color: var(--bad); font-weight: 700; }
 
 .channels { list-style: none; padding: 0; margin: 20px 0 0; display: grid; gap: 12px; }
-.channels li { background: var(--panel); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 14px 18px; display: grid; gap: 8px; }
+.channels li { background: var(--panel); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 14px 18px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .channels .head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .channels .name { font: 600 1.25rem "IBM Plex Mono", monospace; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .channels .pos { font: 600 0.85rem "IBM Plex Mono", monospace; color: var(--muted); min-width: 1.6em; }
@@ -99,9 +105,12 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 #invite-link { font-size: 0.85rem; }
 .invited p { margin: 0 0 12px; }
 .people { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 10px; }
-.people li { background: var(--panel); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 12px 16px; display: grid; gap: 6px; }
-.people .head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.people .email { font-weight: 700; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.people li { background: var(--panel); border: 1.5px solid var(--line); border-radius: var(--radius); padding: 12px 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.people .head { display: flex; align-items: center; gap: 10px; } /* one row: a long email gives way (#420) */
+.people .you { font-weight: 700; margin-left: -6px; flex: none; }
+.people .head > select, .people .head > .role { margin-left: auto; flex: none; white-space: nowrap; }
+/* A long email shortens with an ellipsis (#420); its title has it in full. */
+.people .email { font-weight: 700; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .people select {
   font: 700 0.9rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel);
   border: 1.5px solid var(--line); border-radius: 10px; padding: 6px 10px; min-height: 40px; margin: 0;
@@ -149,7 +158,8 @@ dialog .row { justify-content: flex-end; }
 .presence.on::before { content: "● "; }
 .add-member select, .link-person select {
   font: 700 0.95rem "Atkinson Hyperlegible", sans-serif; color: var(--ink); background: var(--panel);
-  border: 1.5px solid var(--line); border-radius: 12px; padding: 6px 12px; min-height: 40px; flex: 1; min-width: 10rem;
+  border: 1.5px solid var(--line); border-radius: 12px; padding: 6px 12px; min-height: 40px; flex: 1 1 10rem; min-width: 0; max-width: 100%;
+  text-overflow: ellipsis;
 }
 
 /* My Channels (#339): a Person with no role sees their Accounts, Channels and Radios. */
