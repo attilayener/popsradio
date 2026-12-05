@@ -151,6 +151,7 @@ static unsigned to_pairing(pr_link *l) {
     unsigned acts = (l->on >= 0 ? PR_LACT_LEAVE : 0) | PR_LACT_SHOW_PAIRING | PR_LACT_PAIR;
     l->state = PR_LINK_PAIRING;
     l->on = -1;
+    l->rejoin = false;
     memset(&l->list, 0, sizeof l->list);
     l->wait_ms = 0;
     return acts;
@@ -190,9 +191,10 @@ static unsigned take_list(pr_link *l, const pr_channel_list *next) {
     return PR_LACT_JOIN;
 }
 
-/* The Account answered again after it was closed. The session joined nothing while it waited, so
- * join even the Channel the Radio was already on. */
+/* After a closed Account or a refused join the session is joined to nothing, so join even the
+ * Channel the Radio was already on. */
 static unsigned rejoin(pr_link *l, const pr_channel_list *next) {
+    l->rejoin = false;
     unsigned acts = take_list(l, next);
     return l->state == PR_LINK_ON ? (acts & ~PR_LACT_RELABEL) | PR_LACT_JOIN : acts;
 }
@@ -221,12 +223,12 @@ unsigned pr_link_step(pr_link *l, pr_link_event ev, const pr_channel_list *list)
 
     case PR_LEV_LIST:
         if (!list) return 0;
-        if (closed) return rejoin(l, list);
+        if (closed || (listed && l->rejoin)) return rejoin(l, list);
         if (!listed) return 0;
         return take_list(l, list);
 
     case PR_LEV_LIST_SAME:
-        if (closed) return rejoin(l, &l->list);
+        if (closed || (listed && l->rejoin)) return rejoin(l, &l->list);
         if (!listed) return 0;
         return l->state == PR_LINK_ON ? 0 : take_list(l, &l->list);
 
@@ -249,6 +251,14 @@ unsigned pr_link_step(pr_link *l, pr_link_event ev, const pr_channel_list *list)
         l->state = PR_LINK_LISTING;
         l->on = -1;
         l->list.etag[0] = '\0';
+        return fetch(l, backoff(l));
+
+    case PR_LEV_JOIN_REFUSED:
+        /* Perhaps the clock. Fetch the list, whose Date sets it, then join the same Channel again
+         * with a new ts and nonce: RFC 0003's one retry, by way of the list. Not at once, so a 401
+         * that keeps coming (the token, the signature) backs off. */
+        if (l->state != PR_LINK_ON) return 0;
+        l->rejoin = true;
         return fetch(l, backoff(l));
 
     case PR_LEV_JOINED:

@@ -11,7 +11,7 @@
 
 #define UI_MAX_MODES 4
 #define UI_MAX_CHANNELS 16
-#define UI_NAME_LEN 32
+#define UI_NAME_LEN 65 /* a Channel name: 32 characters, so up to 64 bytes of UTF-8 (core/pairing.h) */
 
 /* Brings up the panel and shows CONNECTING. Call once, first. */
 void ui_start(void);

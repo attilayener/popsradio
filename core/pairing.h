@@ -109,6 +109,7 @@ typedef enum {
     PR_LEV_REMOVED,      /* any signed request answered 410 removed */
     PR_LEV_CHANNELS,     /* the `channels` message */
     PR_LEV_JOIN_GONE,    /* the join by reference was refused 404 */
+    PR_LEV_JOIN_REFUSED, /* the join by reference was refused 401: the token, the signature or the clock */
     PR_LEV_REF_GONE,     /* POST /transcribe by reference was refused 404 */
     PR_LEV_CLOSED_GONE,  /* the service closed the connection with the reason archived or deleted */
     PR_LEV_HOURLY,       /* an hour since the last fetch of the list */
@@ -134,6 +135,7 @@ typedef struct {
     int on;               /* which of list.list the Radio is on, or -1 */
     unsigned wait_ms;     /* how long to wait before the request asked for */
     unsigned retry_ms;    /* the next wait after a failure; back to the least once pairing answers or a join works */
+    bool rejoin;          /* the next list joins list.list[on] again, even if it is still there */
 } pr_link;
 
 void pr_link_init(pr_link *l);

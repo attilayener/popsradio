@@ -469,6 +469,20 @@ static void test_link_refused(void) {
     unsigned waits[] = {5000, 10000, 20000, 40000, 60000, 60000};
     for (int i = 0; i < 6; i++) assert(pr_link_step(&l, PR_LEV_FAILED, NULL) == PR_LACT_FETCH_LIST && l.wait_ms == waits[i]);
 
+    /* 401 on the join: perhaps the clock, which the refused upgrade can't show. Fetch the list,
+     * whose Date sets the clock, keeping the ETag, and join the same Channel again, signed afresh.
+     * A 401 that keeps coming backs off. */
+    on_first(&l, &two);
+    strcpy(l.list.etag, "\"8\"");
+    pr_link_step(&l, PR_LEV_LIST_SAME, NULL);
+    l.on = 1;
+    assert(pr_link_step(&l, PR_LEV_JOIN_REFUSED, NULL) == PR_LACT_FETCH_LIST && l.wait_ms == PR_RETRY_MIN_MS);
+    assert(l.on == 1 && strcmp(l.list.etag, "\"8\"") == 0);
+    assert(pr_link_step(&l, PR_LEV_LIST_SAME, NULL) == PR_LACT_JOIN && l.on == 1 && l.state == PR_LINK_ON);
+    assert(pr_link_step(&l, PR_LEV_JOIN_REFUSED, NULL) == PR_LACT_FETCH_LIST && l.wait_ms == 2 * PR_RETRY_MIN_MS);
+    assert(pr_link_step(&l, PR_LEV_LIST, &two) == PR_LACT_JOIN && l.on == 1);
+    assert(pr_link_step(&l, PR_LEV_LIST, &two) == 0); /* once joined, a list that holds needs nothing */
+
     /* A 304 while not on a Channel uses the list it has. */
     on_first(&l, &two);
     pr_link_step(&l, PR_LEV_JOIN_GONE, NULL);

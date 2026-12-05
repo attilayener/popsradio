@@ -194,8 +194,8 @@ static unsigned refused(pr_answer_kind kind, const answer *a) {
         session_closed(wait);
         return pr_link_closed(&s_link, wait);
     }
-    if (s_closed && a->status > 0) {
-        s_closed = false; /* any other answer: carry on as it says */
+    if (s_closed && (kind == PR_ANS_NOT_PAIRED || kind == PR_ANS_REMOVED)) {
+        s_closed = false; /* the Account was erased, or the key removed: carry on as it says */
         session_opened();
     }
     switch (kind) {

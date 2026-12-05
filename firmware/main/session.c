@@ -623,6 +623,7 @@ static void connect_now(void) {
         url_encode(url + n, sizeof url - n, CONFIG_PR_TOKEN);
         if (radio_sign_url("GET", url, sizeof url, NULL) < 0) {
             ESP_LOGE(TAG, "the signed URL doesn't fit");
+            s.connect_at = now_ms() + BACKOFF_MAX_MS;
             return;
         }
     } else {
@@ -666,9 +667,10 @@ static void refused(int status) {
     /* 404: the list is out of date. 401: the token, the signature or the clock. esp_websocket_client
      * gives a refused upgrade's status but not its Date or body, so this can't tell Clock from the
      * others or take the time from it. Instead the Radio fetches the list, whose Date sets the
-     * clock, and joins again with a new ts and nonce: RFC 0003's one retry, by way of the list.
-     * A 401 that keeps coming backs off, 5 s doubling to a minute (PR_LEV_JOIN_GONE). */
-    case 401:
+     * clock, and joins the same Channel again with a new ts and nonce: RFC 0003's one retry, by
+     * way of the list. A 401 that keeps coming backs off, 5 s doubling to a minute
+     * (PR_LEV_JOIN_REFUSED). */
+    case 401: ev = PR_LEV_JOIN_REFUSED; break;
     case 404: ev = PR_LEV_JOIN_GONE; break;
     default: return; /* 409 full, a 5xx: try again later */
     }
@@ -726,6 +728,8 @@ static void handle(const msg *m) {
         } else {
             s.refused = true;
             s.connect_at = 0;
+            link_down(s.link_note);
+            ws_stop(); /* the service closes it too, with `closed` */
             if (!m->down) radio_closed(wait);
         }
         return;

@@ -1,15 +1,16 @@
 # Pop's Radio on the puck
 
-The firmware for the puck: a Waveshare ESP32-S3-Touch-AMOLED-1.75C, a round 466 × 466 touch screen with a microphone and a speaker behind it. It is a Radio like the R1 and [talk.html](../talk.html): it joins one Channel on the [Channel service](../service), and you hold the screen to talk.
+The firmware for the puck: a Waveshare ESP32-S3-Touch-AMOLED-1.75C, a round 466 × 466 touch screen with a microphone and a speaker behind it. It is a Radio like the R1 and [talk.html](../talk.html): an Admin adds it to an Account in the Portal, it joins the first of its Channels on the [Channel service](../service), and you hold the screen to talk.
 
 It speaks [Overline](../docs/protocol.md) through the plain C in [`core/`](../core), the same files any other C build of a Radio would use.
 
-![The puck's screens: CONNECTING, READY, the wait for the Floor, TALKING, LISTENING, WAIT, Private, NOT CONNECTED, and CLOSED](render/puck-screens.png)
+![The puck's screens: CONNECTING, READY, the wait for the Floor, TALKING, LISTENING, WAIT, Private, NOT CONNECTED, CLOSED, and the pairing screen](render/puck-screens.png)
 
 *Drawn on a computer by [`render/`](render), from the same code the puck runs. Not a photo.*
 
 ## Using it
 
+- **The first time it starts,** the puck makes its own key and shows its pairing screen: a Pairing code, its QR code, and "Ask an Admin to add this Radio". An Admin adds it in the Portal by the code or the QR code, and gives it a name and its Channels. Within a few seconds the puck joins the first of them. It follows the Portal from then on: a renamed Channel keeps it where it is, and a reordered or archived one moves it to the new first Channel. Removed in the Portal, it makes a new key and shows a new code ([RFC 0003](../docs/rfcs), [RFC 0004](../docs/rfcs)).
 - **Hold the screen to talk,** anywhere between the two rows of buttons, or hold the BOOT button on the edge. Let go to listen.
 - **The buttons at the top** set the speaker's volume, and the ones at the bottom the microphone's gain. Neither goes low enough to leave the puck silent or deaf. The puck keeps both across restarts. Touching a row never starts a Turn.
 - **The screen** shows one word in one colour, as [client behaviour](../docs/client-behaviour.md) sets out for every Radio. While you talk, a row of bars moves with your voice, so you can see the microphone hears you.
@@ -27,7 +28,7 @@ You need [ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3
 cd firmware
 idf.py build                  # the first build fetches the board's components and makes sdkconfig
 python3 set-wifi.py           # asks for the Wi-Fi name and password; the network must be 2.4 GHz
-idf.py menuconfig             # "Pop's Radio": the Channel, this Radio's name, and the token
+idf.py menuconfig             # "Pop's Radio": the token, and the Channel service if not the deployed one
 ./puck.sh idf.py flash        # or plain `idf.py flash monitor`; Ctrl-] leaves the monitor
 ./puck.sh log 20              # the puck's log for 20 s, without resetting it
 ```
@@ -35,7 +36,9 @@ idf.py menuconfig             # "Pop's Radio": the Channel, this Radio's name, a
 - **Use `./puck.sh` when more than one shell or agent might reach the puck.** It runs one command on the puck's serial port at a time, and the others wait. Without it, a log read can land in the middle of someone else's flash and leave the puck unbootable ("Factory app partition is not bootable"). Flashing again fixes that.
 
 - **Everything you set lands in `sdkconfig`,** which git ignores. Nothing secret goes in the repo.
-- **The token** is the shared test token, for now. Ask Chris or Richard for it. `TEMPORARY(hack day):` the Portal's pairing will replace it (#200).
+- **The token** is the shared test token, for now. Ask Chris or Richard for it. `TEMPORARY(hack day):` it goes on the join and `/transcribe`, inside the signed query, as the protocol's hack day shortcuts allow.
+- **The key is in plain NVS.** `TEMPORARY(hack day):` encrypting it needs an eFuse burnt, which can't be undone ([#285](https://github.com/cgbarlow/popsradio/issues/285)). Erasing the flash loses the key, and the puck pairs again as a new Radio.
+- **"Development: join one Channel by name, without pairing"** in menuconfig skips pairing and joins the Channel and name set there, as an unpaired Radio still may during the move to references.
 - **To use your own service,** set "Channel service URL" to `wss://your-host`, or to `ws://<this computer's LAN address>:8787` for `wrangler dev`, as [`service/README.md`](../service/README.md) describes.
 - **Each build stamps itself** with its commit and the time. The stamp shows on the CONNECTING screen and in the log every 10 seconds, so you can tell which build a puck is running.
 - **"Check the microphone and speaker at boot"** in menuconfig logs the microphone's level and plays one chirp. Use it when a puck is silent.
@@ -45,7 +48,7 @@ idf.py menuconfig             # "Pop's Radio": the Channel, this Radio's name, a
 One firmware builds for two boards. "Board" in menuconfig's "Pop's Radio" picks one:
 
 - **puck**, the default. Everything above is the puck, and its build is as it was.
-- **radio**, the radio Pop will hold, built from modules ([#452](https://github.com/cgbarlow/popsradio/issues/452)). So far it has its screen and no audio or inputs, and its log says "radio board".
+- **radio**, the radio Pop will hold, built from modules ([#452](https://github.com/cgbarlow/popsradio/issues/452)). So far it has its screen and no audio or inputs, and its log says "radio board". It pairs as the puck does, and shows its Channel list as the Portal sets it.
 
 Build the radio in its own build folder, with `sdkconfig.radio` on top of the defaults. That picks the board and sets the radio's 16 MB of flash, and leaves the puck's `build/` and `sdkconfig` alone:
 
@@ -53,7 +56,7 @@ Build the radio in its own build folder, with `sdkconfig.radio` on top of the de
 idf.py -B build-radio -D SDKCONFIG=build-radio/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.radio" build
 ```
 
-![The radio's screens: CONNECTING, READY, the wait for the Floor, TALKING, LISTENING, WAIT, Private, NOT CONNECTED, a drop, CLOSED, one Channel, and the mode row](render/radio-screens.png)
+![The radio's screens: CONNECTING, READY, the wait for the Floor, TALKING, LISTENING, WAIT, Private, NOT CONNECTED, a drop, CLOSED, one Channel, the mode row, and the pairing screen](render/radio-screens.png)
 
 *The radio's 320 × 240 screen, drawn on a computer by [`render/`](render). Not a photo.*
 
@@ -65,6 +68,7 @@ The radio's screen is black and white: the word says what the puck's colours say
 | --- | --- |
 | `main/main.c` | Wi-Fi, the talk button, and starting the rest |
 | `main/session.c` | The connection to the Channel: joining, the Floor, Frames in and out, and sending each Turn for its Transcript |
+| `main/radio.c` | The Radio's key, pairing, and its Channel list: which Channel the session joins, by reference and signed |
 | `main/audio.c` | The playout buffer and the Radio sounds, between the session and the board's microphone and speaker |
 | `main/board.h` | The board layer: what each board gives the rest. Only a board's own folder knows its pins and parts |
 | `main/board/puck/board.c` | The puck's BOOT button and its audio codec |
@@ -77,7 +81,7 @@ The radio's screen is black and white: the word says what the puck's colours say
 ## Checking a change without a puck
 
 ```sh
-make -C core test          # the protocol, turn-taking, playout, sounds, what the screen shows off the Channel, and a closed Account
+make -C core test          # the protocol, signing and pairing, turn-taking, playout, sounds, what the screen shows off the Channel, and a closed Account
 make -C firmware/render    # writes render/puck-screens.png and render/radio-screens.png, and checks touches and the backlight
 make -C firmware/render live   # the screen in a window to press and play with
 ```
