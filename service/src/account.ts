@@ -53,6 +53,8 @@ export interface ChannelEntry {
   name: string;
   position: number;
   archived: boolean;
+  /** Where its relay was made (#414): one of src/region.ts's hints; null only in a register with no region yet. */
+  region: string | null;
 }
 
 /** What a Channel name means in the Account: its Durable Object, or why there is none. */
@@ -112,7 +114,8 @@ export interface PersonEntry {
  * name after the change; `from` is its name before a rename. A reorder is about every
  * Channel, so its `ref` and `name` are null and `order` gives their names in the new order.
  * The Account's move into its own register (#334) is one `moved in` entry by `system`,
- * with `ref` and `name` null. A Person added later from the service's config is one
+ * with `ref` and `name` null. `created` names the Channel's region in `region` (#414),
+ * when the Account has one. A Person added later from the service's config is one
  * `added` entry by `system`, whose `name` is who was added.
  *
  * A change to a Person (#337) has `ref` null and `name` the Person: `role changed` has
@@ -243,10 +246,11 @@ interface Row {
   position: number;
   archived: number;
   object: string;
+  region: string | null;
   [key: string]: SqlStorageValue;
 }
 
-const entry = (r: Row): ChannelEntry => ({ ref: r.ref, name: r.name, position: r.position, archived: r.archived !== IN_USE });
+const entry = (r: Row): ChannelEntry => ({ ref: r.ref, name: r.name, position: r.position, archived: r.archived !== IN_USE, region: r.region });
 
 export class Account extends DurableObject<Env> {
   private sql: SqlStorage;
@@ -304,6 +308,13 @@ export class Account extends DurableObject<Env> {
     // The Account's own settings (its region) and its Persons with their roles (#334).
     this.sql.exec("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS people (who TEXT PRIMARY KEY, role TEXT NOT NULL)");
+    // Each Channel's region (#414): where its relay was made. Added to a register made before
+    // it, whose Channels take the Account's region at the time, once. A register with no region
+    // yet (the first Account before it moves in) leaves them null, and moveIn fills them.
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(channels)").toArray().some((c) => c.name === "region")) {
+      this.sql.exec("ALTER TABLE channels ADD COLUMN region TEXT");
+      this.sql.exec("UPDATE channels SET region = (SELECT value FROM settings WHERE key = 'region') WHERE region IS NULL");
+    }
     // A Person's Channels (#338), by ref: for a Person with no role.
     this.sql.exec("CREATE TABLE IF NOT EXISTS person_channels (who TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY (who, ref))");
     // The Account's Radios (#206), in the same storage so their Channels are these.
@@ -323,6 +334,7 @@ export class Account extends DurableObject<Env> {
     if (this.sql.exec("SELECT 1 FROM moves WHERE name = ?", ACCOUNT_MOVED).toArray().length > 0) return false;
     this.moveTodaysChannels();
     this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('region', ?)", region);
+    this.sql.exec("UPDATE channels SET region = ? WHERE region IS NULL", region); // today's Channels are in it (#414)
     for (const who of owners) this.sql.exec("INSERT OR IGNORE INTO people (who, role) VALUES (?, 'owner')", who.toLowerCase());
     this.sql.exec("INSERT INTO moves (name) VALUES (?)", ACCOUNT_MOVED);
     this.record(SYSTEM, "moved in", {});
@@ -702,13 +714,18 @@ export class Account extends DurableObject<Env> {
     return this.sql.exec<Row>("SELECT * FROM channels ORDER BY position").toArray().map(entry);
   }
 
-  /** A new Channel, last in the order. Its name must be free, archived Channels' names included. */
-  create(name: string, admin: string): Change {
+  /**
+   * A new Channel, last in the order. Its name must be free, archived Channels' names included.
+   * It is in `region` (#414), one of src/region.ts's the caller has checked, or with none the
+   * Account's region: its `created` entry names it.
+   */
+  create(name: string, admin: string, region?: string): Change {
     if (this.byName(name)) return "taken";
     const ref = newRef();
     const position = this.sql.exec<{ n: number }>("SELECT COALESCE(MAX(position) + 1, 0) AS n FROM channels").one().n;
-    this.sql.exec("INSERT INTO channels (ref, name, position, object) VALUES (?, ?, ?, ?)", ref, name, position, ref);
-    this.record(admin, "created", { ref, name });
+    const where = region ?? this.region();
+    this.sql.exec("INSERT INTO channels (ref, name, position, object, region) VALUES (?, ?, ?, ?, ?)", ref, name, position, ref, where);
+    this.record(admin, "created", { ref, name, ...(where !== null && { region: where }) });
     return entry(this.byRef(ref)!);
   }
 

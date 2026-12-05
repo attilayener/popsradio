@@ -14,8 +14,8 @@
      /portal/api/channels, at this origin, behind the same sign-in.
      ?v=: bump when portal.css or the scripts change (GitHub Pages caches 10 min). -->
 <link rel="stylesheet" href="/site.css">
-<link rel="stylesheet" href="/portal/portal.css?v=345-delete">
-<script type="module" src="/portal/page.js?v=345-delete"></script>
+<link rel="stylesheet" href="/portal/portal.css?v=414-region">
+<script type="module" src="/portal/page.js?v=414-region"></script>
 </head>
 <body>
 <header class="top">
@@ -142,6 +142,13 @@
       </div>
       <p id="new-name-problem" class="problem" hidden></p>
       <p id="new-name-hint" class="small muted">Lower case a-z, 0-9 and -, up to 32.</p>
+      <!-- Its region (#414): the Account's by default; an Owner or Admin can pick another. Shown once the Account's region is known. -->
+      <div id="new-region-field" hidden>
+        <label for="new-region">Its region</label>
+        <select id="new-region" name="region" aria-describedby="new-region-hint new-region-note"></select>
+        <p id="new-region-hint" class="small muted">Its audio is relayed from here, for good. The Account's region unless you pick another.</p>
+        <p id="new-region-note" class="small" hidden></p>
+      </div>
     </form>
 
     <ol id="live" class="channels" aria-label="Channels"></ol>

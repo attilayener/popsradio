@@ -479,6 +479,17 @@ if (loggedChange !== null) check(loggedChange, "the Worker logs each change");
 // #336: each new Channel's object is made at once in its Account's region (oc for the first).
 const placeFailed = await logHas("placing Channel", 500);
 if (placeFailed !== null) check(!placeFailed, "each new Channel's object is made in the Account's region: no placing failure logged");
+// #414: each Channel has a region: the Account's, or one chosen for it.
+const inOwn = await adminApi("", "POST", { name: `r-${RUN}` });
+check(inOwn.status === 201 && (await inOwn.json()).region === "oc", "a Channel made with no region is in the Account's (oc)");
+const inWest = await adminApi("", "POST", { name: `rw-${RUN}`, region: "weur" });
+const west = await inWest.json();
+check(inWest.status === 201 && west.region === "weur", "a Channel made with region weur is in weur");
+check((await adminApi("", "POST", { name: `rx-${RUN}`, region: "mars" })).status === 400, "a Channel made with a bad region is 400");
+const regionsListed = (await (await adminApi("")).json()).list;
+check(regionsListed.every((c) => typeof c.region === "string") && regionsListed.find((c) => c.ref === west.ref)?.region === "weur", "every Channel in the list has its region");
+const createdEntry = (await (await changes("&limit=20")).json()).list.find((e) => e.action === "created" && e.ref === west.ref);
+check(createdEntry?.region === "weur", "its `created` entry names its region");
 const startNoAccess = await fetch(`${BASE}/portal/api/invites/accept`, { method: "POST", body: JSON.stringify({ token: "x", name: "Mine", region: "oc" }) });
 check(startNoAccess.status === 401, "POST /portal/api/invites/accept (starting an Account) without an Access token is 401");
 
