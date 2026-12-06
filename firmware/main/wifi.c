@@ -24,13 +24,11 @@
 static const char *TAG = "wifi";
 
 /* The rules of #406. The access point is open while the puck has no network: from the start when
- * none is saved, and after WIFI_GIVE_UP_MS off the saved one. It is also open for the first
- * AP_AFTER_BOOT_MS after boot, so a saved network that has gone away can be replaced without a
- * reflash, and stays open past that while a phone is on it. While it is open and no phone is on it, the puck tries the saved network again every
- * RETRY_MS: a router that took longer than the puck to come back after a power cut still gets the
- * puck back. */
+ * none is saved, after WIFI_GIVE_UP_MS off the saved one, and when the talk button is held as Wi-Fi
+ * starts, to change a network that still works. While it is open and no phone is on it, the puck
+ * tries the saved network again every RETRY_MS: a router that took longer than the puck to come
+ * back after a power cut still gets the puck back. */
 #define WIFI_GIVE_UP_MS 30000
-#define AP_AFTER_BOOT_MS 60000
 #define RETRY_MS 60000
 #define SUBMIT_DELAY_MS 1500 /* the phone gets its "connecting" page before the access point goes */
 #define TICK_MS 500
@@ -42,7 +40,7 @@ static const char *TAG = "wifi";
  * results. With no phone on the access point, the page isn't running at all (portal_start). */
 
 /* The event handler and the HTTP server write these; the Wi-Fi task acts on them. */
-static volatile bool s_up, s_setup, s_submitted, s_unsaved;
+static volatile bool s_up, s_setup, s_submitted, s_unsaved, s_asked;
 static volatile int64_t s_down_since, s_submitted_at;
 static volatile int s_phones; /* stations on the access point */
 static SemaphoreHandle_t s_got_ip;
@@ -57,6 +55,9 @@ static int s_network_count;
 
 /* What the phone gave, until the Wi-Fi task takes it. */
 static char s_new_ssid[33], s_new_pass[65];
+
+/* Why the network a phone gave failed, for SET UP WI-FI, or empty. */
+static char s_why[64];
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
@@ -96,7 +97,7 @@ static void save_network(void) {
 
 static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data) {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        if (s_have_network) esp_wifi_connect();
+        if (s_have_network && !s_asked) esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         const wifi_event_sta_disconnected_t *d = data;
         if (s_up) s_down_since = now_ms();
@@ -104,6 +105,18 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data) {
         board_set_wifi(false);
         /* While the access point is offered, stop hopping channels: it would drop the phone. The
          * Wi-Fi task tries again every RETRY_MS instead. */
+        /* A network from a phone that fails before it is ever up: say why on SET UP WI-FI. */
+        if (s_unsaved && !s_setup && !s_why[0]) {
+            const char *what = d->reason == WIFI_REASON_NO_AP_FOUND || (d->reason >= WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY &&
+                                                                      d->reason <= WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD)
+                                   ? "not found"
+                               : d->reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT || d->reason == WIFI_REASON_HANDSHAKE_TIMEOUT ||
+                                       d->reason == WIFI_REASON_AUTH_FAIL
+                                   ? "wrong password"
+                                   : "could not join";
+            snprintf(s_why, sizeof s_why, "%.32s:\n%s", (char *)d->ssid, what);
+            ESP_LOGW(TAG, "\"%.32s\": %s", (char *)d->ssid, what);
+        }
         if (s_setup) {
             ESP_LOGW(TAG, "Wi-Fi down (reason %d)", d->reason);
         } else {
@@ -123,6 +136,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data) {
          * writing NVS needs one. */
         if (s_unsaved) save_network();
         s_unsaved = false;
+        s_why[0] = '\0';
         board_set_wifi(true);
         xSemaphoreGive(s_got_ip);
     }
@@ -165,7 +179,8 @@ static void dns_task(void *arg) {
 }
 
 /* The HTTP server listens on every interface, so a request that came in over the home network,
- * in the first minute after boot, is refused: only a phone on the access point sets the Wi-Fi. */
+ * while a phone is mid-setup and the saved network has come back, is refused: only a phone on the
+ * access point sets the Wi-Fi. */
 static bool from_access_point(httpd_req_t *req) {
     struct sockaddr_storage me;
     socklen_t len = sizeof me;
@@ -340,7 +355,7 @@ static void setup_set(bool on) {
         esp_wifi_disconnect(); /* stop hopping channels, so the phone keeps the access point */
         scan();
     }
-    board_set_setup(on ? s_ap_name : NULL);
+    board_set_setup(on ? s_ap_name : NULL, s_why);
     ESP_LOGI(TAG, "SET UP WI-FI %s", on ? "shown" : "done");
 }
 
@@ -355,6 +370,7 @@ static void wifi_task(void *arg) {
             strlcpy((char *)cfg.sta.password, s_new_pass, sizeof cfg.sta.password);
             s_have_network = true;
             s_unsaved = true; /* saved once it works, so a typo never replaces a network that worked */
+            s_why[0] = '\0';
             setup_set(false);
             ap_set(false);
             esp_wifi_disconnect();
@@ -366,8 +382,10 @@ static void wifi_task(void *arg) {
         }
         if (s_up) {
             setup_set(false);
-            if (now >= AP_AFTER_BOOT_MS && s_phones == 0) ap_set(false);
-        } else if (!s_setup && (!s_have_network || now - s_down_since >= WIFI_GIVE_UP_MS)) {
+            if (s_phones == 0) ap_set(false);
+        } else if (!s_setup && (s_asked || !s_have_network || now - s_down_since >= WIFI_GIVE_UP_MS)) {
+            if (s_asked) ESP_LOGI(TAG, "the talk button was held: SET UP WI-FI");
+            s_asked = false;
             setup_set(true);
             last_try = now;
         } else if (s_setup && s_have_network && s_phones == 0 && now - last_try >= RETRY_MS) {
@@ -405,7 +423,7 @@ void wifi_start(void) {
     s_have_network = load_network(&cfg);
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
-    ap_set(true); /* for the first minute, or until a network is given */
+    s_asked = board_talk_held();
     ESP_ERROR_CHECK(esp_wifi_start());
     /* Modem sleep off: the Radio answers `granted` and incoming Frames without waiting for the next
      * beacon. This trades battery for latency; revisit when the puck runs from its battery. */

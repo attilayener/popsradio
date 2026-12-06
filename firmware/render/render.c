@@ -12,7 +12,7 @@
 #include "audio.h"
 #include "ui.h"
 
-enum { W = BSP_LCD_H_RES, H = BSP_LCD_V_RES, GAP = 24, COLS = 5, ROWS = 3 };
+enum { W = BSP_LCD_H_RES, H = BSP_LCD_V_RES, GAP = 24, COLS = 5, ROWS = 4 };
 enum { SHEET_W = COLS * (W + GAP) + GAP, SHEET_H = ROWS * (H + GAP) + GAP };
 #define SHEET_GREY 0x16
 
@@ -151,10 +151,12 @@ int main(int argc, char **argv) {
     pass(100);
     shot(PR_NO_LINK, true, "", "closed", true, 100);
     /* No network: SET UP WI-FI over everything, and a tap on it does not talk (#406). */
-    ui_set_setup("Pop's Radio 3F2A");
+    ui_set_setup("Pop's Radio 3F2A", NULL);
     shot(PR_NO_LINK, false, "", "", false, 100);
     if (!tap(W / 2, H / 2, false, "SET UP WI-FI")) return 1;
-    ui_set_setup(NULL);
+    ui_set_setup("Pop's Radio 3F2A", "Badgersden:\nwrong password"); /* a network from a phone failed */
+    snap(100);
+    ui_set_setup(NULL, NULL);
 
     /* Pairing (RFC 0003): asking for a code, then the code and its QR code; then added, on the
      * first Channel of its list. A touch on the pairing screen is not the talk button. */

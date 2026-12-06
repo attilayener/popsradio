@@ -17,9 +17,9 @@ void ui_show(const session_view *view);
 /* Safe from any task. */
 void ui_set_wifi(bool up);
 
-/* Shows SET UP WI-FI over every other screen: the access point's name and a QR code that joins it.
- * NULL takes it away. Safe from any task. */
-void ui_set_setup(const char *ap_name);
+/* Shows SET UP WI-FI over every other screen: the access point's name and a QR code that joins it,
+ * and why the last network failed when why is not empty. NULL takes it away. Safe from any task. */
+void ui_set_setup(const char *ap_name, const char *why);
 
 /* The pairing screen (RFC 0003): the Pairing code as it is shown ("K7P 2XM"), its QR code, which
  * carries qr, and "Ask an Admin to add this Radio". An empty code shows the screen while the puck

@@ -28,10 +28,10 @@ A puck with no Wi-Fi shows **SET UP WI-FI**, with the name of its own network (`
 3. Choose the Wi-Fi name, or type it, and its password, then tap Connect. The network must be 2.4 GHz.
 4. The puck shows CONNECTING, then the Channel. It keeps the network once it has joined it, so it joins by itself after a restart.
 
-- **A wrong name or password** brings SET UP WI-FI back after about 30 seconds. Join the puck's network again and try again.
+- **A wrong name or password** brings SET UP WI-FI back after about 30 seconds, saying which it was in amber under the QR code: "wrong password" or "not found". Join the puck's network again and try again.
 - **When the saved network goes away,** for example a new router, the puck shows SET UP WI-FI after about 30 seconds off it. While it waits, it tries the old network again every minute, so a router that is slow to come back after a power cut still gets the puck back.
-- **To change networks while the old one still works,** restart the puck: its network is up for the first minute after it starts.
-- **The puck's network is open,** with no password. It is up only while the puck has no Wi-Fi, and for the first minute after it starts, and the setup page is the only thing on it.
+- **To change networks while the old one still works,** restart the puck, and as soon as the screen lights, press and hold the talk button until SET UP WI-FI shows. Don't hold it while plugging in: held as power arrives, the chip waits to be flashed instead of starting.
+- **The puck's network is open,** with no password. It is up only while SET UP WI-FI shows or a phone is still on it, and the setup page is the only thing on it.
 
 ## Build and flash
 

@@ -33,13 +33,18 @@ void board_show(const session_view *view) {
 void board_buttons_start(void) {
 }
 
+bool board_talk_held(void) {
+    return false; /* no buttons yet */
+}
+
 void board_set_wifi(bool up) {
     ui_set_wifi(up);
 }
 
 /* The radio's screen has no SET UP WI-FI yet, so the log names the setup network. */
-void board_set_setup(const char *ap_name) {
+void board_set_setup(const char *ap_name, const char *why) {
     if (ap_name) ESP_LOGI(TAG, "set up Wi-Fi: join \"%s\" on a phone", ap_name);
+    (void)why; /* wifi.c logs it */
 }
 
 void board_show_pairing(const char *code, const char *qr) {

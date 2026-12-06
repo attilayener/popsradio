@@ -27,15 +27,26 @@ static void on_touch(bool down) {
     s_on_talk(INPUT_TOUCH, down);
 }
 
-static void button_task(void *arg) {
-    /* A plain polled input: another firmware on this board logged that GPIO 0 "is conflict with
-     * others and be overwritten", so no interrupt service is installed for it. */
+/* A plain polled input: another firmware on this board logged that GPIO 0 "is conflict with
+ * others and be overwritten", so no interrupt service is installed for it. */
+static void button_config(void) {
     const gpio_config_t io = {
         .pin_bit_mask = 1ULL << BUTTON_GPIO,
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
     };
     ESP_ERROR_CHECK(gpio_config(&io));
+}
+
+/* BOOT is also the chip's download pin: held as power arrives, the chip waits to be flashed. So
+ * this is for a press after the screen lights, not one held while plugging in. */
+bool board_talk_held(void) {
+    button_config();
+    return gpio_get_level(BUTTON_GPIO) == 0;
+}
+
+static void button_task(void *arg) {
+    button_config();
 
     bool down = false;
     int differing = 0;
@@ -69,8 +80,8 @@ void board_set_wifi(bool up) {
     ui_set_wifi(up);
 }
 
-void board_set_setup(const char *ap_name) {
-    ui_set_setup(ap_name);
+void board_set_setup(const char *ap_name, const char *why) {
+    ui_set_setup(ap_name, why);
 }
 
 void board_show_pairing(const char *code, const char *qr) {

@@ -67,6 +67,7 @@ static SemaphoreHandle_t s_lock;
 static session_view s_view = {.state = PR_NO_LINK};
 static bool s_wifi_up, s_changed = true;
 static char s_setup_name[33]; /* the access point's name while SET UP WI-FI is up, else empty */
+static char s_setup_why[64];  /* why the last network failed, or empty */
 
 /* The Channel and this Radio's name, for READY. They come from the Channel list; a build that
  * joins by name (the development fallback) starts with the ones it was given. */
@@ -96,7 +97,7 @@ static void (*s_on_touch)(bool down);
 #define POWER_POLL_MS 1000
 
 static i2c_master_dev_handle_t s_pmic;
-static lv_obj_t *s_setup, *s_setup_qr, *s_setup_name_label;
+static lv_obj_t *s_setup, *s_setup_qr, *s_setup_name_label, *s_setup_hint;
 static lv_obj_t *s_curtain; /* over everything while asleep, so the waking touch reaches nothing under it */
 static bool s_plugged = true, s_asleep;
 
@@ -190,26 +191,29 @@ static void setup_create(lv_obj_t *screen) {
     lv_obj_set_style_border_width(s_setup_qr, 10, 0);
     s_setup_name_label = lv_label_create(s_setup);
     lv_obj_set_style_text_font(s_setup_name_label, &lv_font_montserrat_28, 0);
-    lv_obj_t *hint = lv_label_create(s_setup);
-    lv_obj_set_width(hint, 260);
-    lv_obj_set_style_text_font(hint, &lv_font_montserrat_20, 0);
-    lv_obj_set_style_text_opa(hint, LV_OPA_80, 0);
-    lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_text_static(hint, "Join this network\non your phone");
+    s_setup_hint = lv_label_create(s_setup);
+    lv_obj_set_width(s_setup_hint, 260);
+    lv_obj_set_style_text_font(s_setup_hint, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_align(s_setup_hint, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_hidden(s_setup, true);
 }
 
-static void setup_draw(const char *name) {
-    static char shown[sizeof s_setup_name];
-    if (!strcmp(name, shown)) return;
+/* The hint says what to do, or, after a network from a phone failed, why it failed, in amber. */
+static void setup_draw(const char *name, const char *why) {
+    static char shown[sizeof s_setup_name], shown_why[sizeof s_setup_why];
+    if (!strcmp(name, shown) && !strcmp(why, shown_why)) return;
     strlcpy(shown, name, sizeof shown);
+    strlcpy(shown_why, why, sizeof shown_why);
     lv_obj_set_hidden(s_setup, !name[0]);
     if (!name[0]) return;
     char code[64];
     snprintf(code, sizeof code, "WIFI:T:nopass;S:%s;;", name); /* the name has no backslash, ; , : or quote to escape */
     lv_qrcode_update(s_setup_qr, code, strlen(code));
     lv_label_set_text(s_setup_name_label, name);
-    ESP_LOGI(TAG, "screen: SET UP WI-FI %s", name);
+    lv_label_set_text(s_setup_hint, why[0] ? why : "Join this network\non your phone");
+    lv_obj_set_style_text_color(s_setup_hint, why[0] ? lv_color_hex(0xFFC857) : lv_color_white(), 0);
+    lv_obj_set_style_text_opa(s_setup_hint, why[0] ? LV_OPA_COVER : LV_OPA_80, 0);
+    ESP_LOGI(TAG, "screen: SET UP WI-FI %s%s%s", name, why[0] ? ", " : "", why);
 }
 
 static void render(lv_timer_t *timer) {
@@ -217,8 +221,9 @@ static void render(lv_timer_t *timer) {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     bool changed = s_changed, wifi_up = s_wifi_up;
     const session_view view = s_view;
-    char setup_name[sizeof s_setup_name];
+    char setup_name[sizeof s_setup_name], setup_why[sizeof s_setup_why];
     strlcpy(setup_name, s_setup_name, sizeof setup_name);
+    strlcpy(setup_why, s_setup_why, sizeof setup_why);
     s_changed = false;
     const bool pairing = s_pairing;
     char channel[sizeof s_channel], radio[sizeof s_radio], code[sizeof s_pair_code], qr[sizeof s_pair_qr];
@@ -230,7 +235,7 @@ static void render(lv_timer_t *timer) {
     /* SET UP WI-FI and the pairing screen stay lit: someone is reading a code off them. SET UP WI-FI
      * goes over pairing, which can't go on without Wi-Fi. */
     light(view.held || view.state > PR_READY || setup_name[0] || pairing);
-    if (changed) setup_draw(setup_name);
+    if (changed) setup_draw(setup_name, setup_why);
     if (setup_name[0]) return; /* the screen under it is drawn when it goes, as ui_set_setup marks a change */
 
     if (pairing) {
@@ -312,9 +317,10 @@ void ui_show(const session_view *view) {
     xSemaphoreGive(s_lock);
 }
 
-void ui_set_setup(const char *ap_name) {
+void ui_set_setup(const char *ap_name, const char *why) {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     strlcpy(s_setup_name, ap_name ? ap_name : "", sizeof s_setup_name);
+    strlcpy(s_setup_why, why ? why : "", sizeof s_setup_why);
     s_changed = true;
     xSemaphoreGive(s_lock);
 }
