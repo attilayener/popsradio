@@ -63,9 +63,9 @@ static void button_task(void *arg) {
     }
 }
 
-void board_start(board_talk_cb on_talk) {
+void board_start(board_talk_cb on_talk, void (*on_wifi_setup)(void)) {
     s_on_talk = on_talk;
-    ui_start(on_touch);
+    ui_start(on_touch, on_wifi_setup);
 }
 
 void board_buttons_start(void) {

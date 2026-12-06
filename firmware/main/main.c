@@ -47,7 +47,7 @@ void app_main(void) {
     ESP_LOGI(TAG, "firmware %s, %s board", PR_VERSION, BOARD_NAME);
 
     s_talk_lock = xSemaphoreCreateMutex();
-    board_start(talk_button);
+    board_start(talk_button, wifi_setup_now);
     audio_start();
     wifi_start();
     wifi_wait_up();

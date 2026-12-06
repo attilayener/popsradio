@@ -20,8 +20,9 @@ extern const char BOARD_NAME[];
  * on whichever task sees one change. main.c combines them. */
 typedef void (*board_talk_cb)(int input, bool down);
 
-/* Brings up the screen and its touch, and shows CONNECTING. Call once, first. */
-void board_start(board_talk_cb on_talk);
+/* Brings up the screen and its touch, and shows CONNECTING. Call once, first. on_wifi_setup runs
+ * when someone asks the board for SET UP WI-FI: the puck's settings screen has a button for it. */
+void board_start(board_talk_cb on_talk, void (*on_wifi_setup)(void));
 
 /* Starts the buttons. Call once, after session_start. The puck has always set up BOOT's pin last,
  * after the audio codec's: another firmware for its board found GPIO 0 taken over by other parts. */

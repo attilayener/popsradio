@@ -84,8 +84,8 @@ static bool s_pairing;
 static char s_pair_code[8], s_pair_qr[256];
 static lv_obj_t *s_pair, *s_pair_code_label, *s_pair_qr_code;
 
-static lv_obj_t *s_word, *s_detail, *s_version, *s_private, *s_spinner, *s_vu, *s_bar[VU_BARS], *s_ctl_button[4];
-static void (*s_on_touch)(bool down);
+static lv_obj_t *s_word, *s_detail, *s_private, *s_spinner, *s_vu, *s_bar[VU_BARS];
+static void (*s_on_touch)(bool down), (*s_on_wifi_setup)(void);
 
 /* ---- sleep and dim. The glass goes dark after SLEEP_AFTER_MS with no touch, no held button and no
  * Turn, and the Radio stays on the Channel: a Turn coming in lights it again. The touch that wakes
@@ -216,6 +216,10 @@ static void setup_draw(const char *name, const char *why) {
     ESP_LOGI(TAG, "screen: SET UP WI-FI %s%s%s", name, why[0] ? ", " : "", why);
 }
 
+static bool s_settings_open;
+static void settings_show(bool open, const char *channel, const char *radio);
+#define SETTINGS_IDLE_MS 8000
+
 static void render(lv_timer_t *timer) {
     static pr_screen s_off; /* zero is pr_screen_init's start */
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -235,6 +239,10 @@ static void render(lv_timer_t *timer) {
     /* SET UP WI-FI and the pairing screen stay lit: someone is reading a code off them. SET UP WI-FI
      * goes over pairing, which can't go on without Wi-Fi. */
     light(view.held || view.state > PR_READY || setup_name[0] || pairing);
+    /* The Channel always wins: a Turn, either button's or someone else's, closes settings. */
+    if (s_settings_open && (view.held || view.state > PR_READY || setup_name[0] ||
+                            lv_display_get_inactive_time(NULL) >= SETTINGS_IDLE_MS))
+        settings_show(false, channel, radio);
     if (changed) setup_draw(setup_name, setup_why);
     if (setup_name[0]) return; /* the screen under it is drawn when it goes, as ui_set_setup marks a change */
 
@@ -280,10 +288,6 @@ static void render(lv_timer_t *timer) {
     lv_color_t ink = SCREENS[screen].dark ? lv_color_hex(DARK_TEXT) : lv_color_white();
     lv_obj_set_style_bg_color(glass, lv_color_hex(SCREENS[screen].colour), 0);
     lv_obj_set_style_text_color(glass, ink, 0);
-    for (int i = 0; i < 4; i++) {
-        lv_obj_set_style_bg_color(s_ctl_button[i], ink, 0);
-        lv_obj_set_style_text_color(s_ctl_button[i], ink, 0);
-    }
     for (int i = 0; i < VU_BARS; i++) lv_obj_set_style_bg_color(s_bar[i], ink, 0);
     lv_obj_set_style_arc_color(s_spinner, ink, LV_PART_INDICATOR);
 
@@ -298,7 +302,6 @@ static void render(lv_timer_t *timer) {
     lv_obj_set_hidden(s_detail, !detail[0]);
     lv_obj_set_hidden(s_vu, !SCREENS[screen].meter);
     lv_obj_set_hidden(s_spinner, !SCREENS[screen].spinner);
-    lv_obj_set_hidden(s_version, screen != SCREEN_CONNECTING);
     lv_obj_set_hidden(s_private, !on || !view.private_on);
     animate(NULL);
 
@@ -349,28 +352,29 @@ void ui_set_wifi(bool up) {
     xSemaphoreGive(s_lock);
 }
 
+/* The whole glass is the talk button. A press LVGL calls lost, a finger that slid off what it
+ * pressed, is a release too: without that a long hold could miss the finger lifting (#389). */
 static void on_press(lv_event_t *e) {
-    bool down = lv_event_get_code(e) == LV_EVENT_PRESSED;
-    ESP_LOGI(TAG, "touch %s", down ? "down" : "up");
+    lv_event_code_t code = lv_event_get_code(e);
+    bool down = code == LV_EVENT_PRESSED;
+    ESP_LOGI(TAG, "touch %s", down ? "down" : code == LV_EVENT_PRESS_LOST ? "lost" : "up");
     s_on_touch(down);
 }
 
-/* ---- volume and microphone gain: a row of minus, value, plus near the top and the bottom of the
- * circle. Each row sits in a band that runs right across the screen, from the edge of the glass to
- * CTL_MARGIN past its buttons, and takes its own touches. So a finger that misses a control, on
- * either side of it, never presses the talk button. The talk button is the glass between the two
- * bands. */
-#define CTL_BUTTON 56
-#define CTL_INSET 56  /* from the edge of the glass to the buttons: this far in, they fit the circle */
-#define CTL_MARGIN 40 /* how far the band reaches past the buttons, towards the middle */
-#define CTL_BAND_HEIGHT (CTL_INSET + CTL_BUTTON + CTL_MARGIN)
+/* ---- settings (#393): over the main screen, opened and closed by a short press of the upper
+ * button, and closed after SETTINGS_IDLE_MS without a touch or by any Turn. Volume and microphone
+ * gain, each a row of minus, value, plus; the Channel; Set up Wi-Fi; and which build this is. It
+ * takes every touch, so nothing on it talks; the lower button still does. */
+#define SETTINGS_COLOUR 0x263238
+#define CTL_BUTTON 64
+#define UPPER_POLL_MS 100
 
 typedef enum { CTL_VOLUME, CTL_MIC } control;
 static const struct {
     control which;
     int step;
 } CTL_STEPS[] = {{CTL_VOLUME, -5}, {CTL_VOLUME, 5}, {CTL_MIC, -3}, {CTL_MIC, 3}};
-static lv_obj_t *s_ctl_value[2];
+static lv_obj_t *s_settings, *s_ctl_value[2], *s_settings_channel;
 
 static void ctl_show(control which) {
     if (which == CTL_VOLUME) lv_label_set_text_fmt(s_ctl_value[which], "VOL %d", audio_volume());
@@ -388,50 +392,131 @@ static void on_ctl(lv_event_t *e) {
     ctl_show(c->which);
 }
 
-static void ctl_row(lv_obj_t *screen, control which, bool top) {
-    lv_obj_t *row = lv_obj_create(screen);
+static lv_obj_t *round_button(lv_obj_t *parent, int width, const char *text) {
+    lv_obj_t *button = lv_button_create(parent);
+    lv_obj_set_size(button, width, CTL_BUTTON);
+    lv_obj_set_style_bg_color(button, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(button, LV_OPA_20, 0);
+    lv_obj_set_style_bg_opa(button, LV_OPA_50, LV_STATE_PRESSED);
+    lv_obj_set_style_shadow_width(button, 0, 0);
+    lv_obj_set_style_radius(button, LV_RADIUS_CIRCLE, 0);
+    lv_obj_t *label = lv_label_create(button);
+    lv_obj_set_style_text_font(label, &lv_font_montserrat_20, 0);
+    lv_label_set_text_static(label, text);
+    lv_obj_center(label);
+    return button;
+}
+
+static void ctl_row(lv_obj_t *parent, control which) {
+    lv_obj_t *row = lv_obj_create(parent);
     lv_obj_remove_style_all(row);
-    lv_obj_set_floating(row, true);
-    lv_obj_set_size(row, LV_PCT(100), CTL_BAND_HEIGHT);
+    lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    /* The row is centred in what's left of the band after padding its rim side, which puts the
-     * buttons CTL_INSET in from the edge of the glass, with the value lined up between them. */
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_top(row, top ? CTL_INSET - CTL_MARGIN : 0, 0);
-    lv_obj_set_style_pad_bottom(row, top ? 0 : CTL_INSET - CTL_MARGIN, 0);
     for (int i = 0; i < 3; i++) {
         if (i == 1) {
             s_ctl_value[which] = lv_label_create(row);
-            lv_obj_set_width(s_ctl_value[which], 116);
-            lv_obj_set_style_text_font(s_ctl_value[which], &lv_font_montserrat_20, 0);
-            lv_obj_set_style_text_letter_space(s_ctl_value[which], 2, 0);
-            lv_obj_set_style_text_opa(s_ctl_value[which], LV_OPA_80, 0);
+            lv_obj_set_width(s_ctl_value[which], 130);
+            lv_obj_set_style_text_font(s_ctl_value[which], &lv_font_montserrat_28, 0);
             lv_obj_set_style_text_align(s_ctl_value[which], LV_TEXT_ALIGN_CENTER, 0);
             ctl_show(which);
             continue;
         }
-        lv_obj_t *button = lv_button_create(row);
-        s_ctl_button[which * 2 + (i == 2)] = button;
-        lv_obj_set_size(button, CTL_BUTTON, CTL_BUTTON);
-        lv_obj_set_style_bg_opa(button, LV_OPA_20, 0);
-        lv_obj_set_style_bg_opa(button, LV_OPA_50, LV_STATE_PRESSED);
-        lv_obj_set_style_shadow_width(button, 0, 0);
-        lv_obj_set_style_radius(button, LV_RADIUS_CIRCLE, 0);
-        void *step = (void *)&CTL_STEPS[which * 2 + (i == 2)];
+        lv_obj_t *button = round_button(row, CTL_BUTTON, i == 2 ? LV_SYMBOL_PLUS : LV_SYMBOL_MINUS);
         /* Taps only. Holding a button used to repeat, and a thumb resting on minus took the
          * speaker to silent in two seconds. */
-        lv_obj_add_event_cb(button, on_ctl, LV_EVENT_SHORT_CLICKED, step);
-        lv_obj_t *sign = lv_label_create(button);
-        lv_obj_set_style_text_font(sign, &lv_font_montserrat_20, 0);
-        lv_label_set_text_static(sign, i == 2 ? LV_SYMBOL_PLUS : LV_SYMBOL_MINUS);
-        lv_obj_center(sign);
+        lv_obj_add_event_cb(button, on_ctl, LV_EVENT_SHORT_CLICKED, (void *)&CTL_STEPS[which * 2 + (i == 2)]);
     }
-    lv_obj_align(row, top ? LV_ALIGN_TOP_MID : LV_ALIGN_BOTTOM_MID, 0, 0);
+}
+
+static void settings_show(bool open, const char *channel, const char *radio) {
+    s_settings_open = open;
+    lv_obj_set_hidden(s_settings, !open);
+    if (open) {
+        char line[80];
+        const pr_detail_facts facts = {true, "", "", channel, radio};
+        pr_detail_line(PR_DETAIL_CHANNEL, &facts, line, sizeof line);
+        lv_label_set_text(s_settings_channel, line);
+        ctl_show(CTL_VOLUME);
+        ctl_show(CTL_MIC);
+        lv_display_trigger_activity(NULL); /* the idle close counts from here */
+    }
+    ESP_LOGI(TAG, "screen: settings %s", open ? "open" : "closed");
+}
+
+static void on_wifi_button(lv_event_t *e) {
+    settings_show(false, "", "");
+    ESP_LOGI(TAG, "settings: Set up Wi-Fi");
+    if (s_on_wifi_setup) s_on_wifi_setup();
+}
+
+static void settings_create(lv_obj_t *screen) {
+    s_settings = lv_obj_create(screen);
+    lv_obj_remove_style_all(s_settings);
+    lv_obj_set_floating(s_settings, true);
+    lv_obj_set_size(s_settings, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(s_settings, lv_color_hex(SETTINGS_COLOUR), 0);
+    lv_obj_set_style_bg_opa(s_settings, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(s_settings, lv_color_white(), 0);
+    lv_obj_set_flex_flow(s_settings, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_settings, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(s_settings, 16, 0);
+    lv_obj_set_scrollable(s_settings, false);
+
+    ctl_row(s_settings, CTL_VOLUME);
+    ctl_row(s_settings, CTL_MIC);
+    s_settings_channel = lv_label_create(s_settings);
+    lv_obj_set_width(s_settings_channel, 320);
+    lv_obj_set_style_text_font(s_settings_channel, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_align(s_settings_channel, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(s_settings_channel, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_t *wifi = round_button(s_settings, 220, "Set up Wi-Fi");
+    lv_obj_add_event_cb(wifi, on_wifi_button, LV_EVENT_SHORT_CLICKED, NULL);
+    lv_obj_t *version = lv_label_create(s_settings);
+    lv_obj_set_width(version, 300);
+    lv_obj_set_style_text_font(version, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_opa(version, LV_OPA_60, 0);
+    lv_obj_set_style_text_align(version, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(version, LV_LABEL_LONG_MODE_WRAP);
+    lv_label_set_text_static(version, PR_VERSION);
+    lv_obj_set_hidden(s_settings, true);
+}
+
+/* The upper button is the AXP2101's power key, so the power chip sees it, not a GPIO. Its short
+ * press sets bit 3 of IRQ status 2 (0x49), enabled by bit 3 of IRQ enable 2 (0x41), and writing
+ * the bit back clears it (XPowersLib's PKEY_SHORT_IRQ). A long press stays the chip's own, and
+ * switches the board off. */
+enum { PMIC_INTEN2 = 0x41, PMIC_INTSTS2 = 0x49, PMIC_PKEY_SHORT = 1 << 3 };
+
+static void upper_start(void) {
+    const uint8_t reg = PMIC_INTEN2;
+    uint8_t en;
+    if (!s_pmic || i2c_master_transmit_receive(s_pmic, &reg, 1, &en, 1, 100) != ESP_OK) return;
+    const uint8_t enable[] = {PMIC_INTEN2, en | PMIC_PKEY_SHORT}, clear[] = {PMIC_INTSTS2, PMIC_PKEY_SHORT};
+    i2c_master_transmit(s_pmic, enable, sizeof enable, 100);
+    i2c_master_transmit(s_pmic, clear, sizeof clear, 100); /* a press from before the puck started */
+}
+
+static void upper_poll(lv_timer_t *timer) {
+    const uint8_t reg = PMIC_INTSTS2;
+    uint8_t status;
+    if (!s_pmic || i2c_master_transmit_receive(s_pmic, &reg, 1, &status, 1, 100) != ESP_OK) return;
+    if (!(status & PMIC_PKEY_SHORT)) return;
+    const uint8_t clear[] = {PMIC_INTSTS2, PMIC_PKEY_SHORT};
+    i2c_master_transmit(s_pmic, clear, sizeof clear, 100);
+    ESP_LOGI(TAG, "upper button");
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool setup = s_setup_name[0];
+    char channel[sizeof s_channel], radio[sizeof s_radio];
+    strlcpy(channel, s_channel, sizeof channel);
+    strlcpy(radio, s_radio, sizeof radio);
+    xSemaphoreGive(s_lock);
+    lv_display_trigger_activity(NULL); /* it wakes the glass too */
+    if (!setup) settings_show(!s_settings_open, channel, radio);
 }
 
 /* ---- the spinner: an arc at the rim that animate() moves round. It sits on top of everything and
- * takes no touches, so the talk button and the control bands under it work as if it were not
- * there. */
+ * takes no touches, so the talk button under it works as if it were not there. */
 static void spinner_create(lv_obj_t *screen) {
     s_spinner = lv_arc_create(screen);
     lv_obj_remove_style_all(s_spinner);
@@ -445,7 +530,7 @@ static void spinner_create(lv_obj_t *screen) {
     lv_obj_set_style_arc_rounded(s_spinner, true, LV_PART_INDICATOR);
 }
 
-/* ---- the pairing screen: the whole glass, over the talk button and both control rows, since a
+/* ---- the pairing screen: the whole glass, over the talk button, since a
  * Radio that isn't on a Channel has nothing to talk to. It takes the touches that land on it. Top
  * to bottom: what to do, the QR code, and the code to type. */
 static void pair_create(lv_obj_t *screen) {
@@ -555,8 +640,9 @@ static esp_err_t draw_in_pieces(lv_display_t *disp, esp_lcd_panel_handle_t panel
     return err;
 }
 
-void ui_start(void (*on_touch)(bool down)) {
+void ui_start(void (*on_touch)(bool down), void (*on_wifi_setup)(void)) {
     s_on_touch = on_touch;
+    s_on_wifi_setup = on_wifi_setup;
     s_lock = xSemaphoreCreateMutex();
     ESP_ERROR_CHECK(bsp_i2c_init());
     power_rails_on();
@@ -584,10 +670,11 @@ void ui_start(void (*on_touch)(bool down)) {
     lv_obj_set_scrollable(screen, false);
     lv_obj_add_event_cb(screen, on_press, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(screen, on_press, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(screen, on_press, LV_EVENT_PRESS_LOST, NULL);
 
     /* The column in the middle of the glass, top to bottom: the word, the voice meter, the line
-     * under it, the Private marker, and which build this is. render() hides what a screen does
-     * not use. Widths keep each inside the 466-pixel circle between the two control bands. */
+     * under it and the Private marker. render() hides what a screen does not use. Widths keep each
+     * inside the 466-pixel circle. */
     s_word = lv_label_create(screen);
     lv_obj_set_width(s_word, 380);
     lv_obj_set_style_text_font(s_word, &lv_font_montserrat_48, 0);
@@ -600,21 +687,15 @@ void ui_start(void (*on_touch)(bool down)) {
     lv_obj_set_style_text_font(s_private, &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_opa(s_private, LV_OPA_80, 0);
     lv_label_set_text_static(s_private, "Private"); /* plain words: nothing here is a button */
-    s_version = lv_label_create(screen);
-    lv_obj_set_width(s_version, 300);
-    lv_obj_set_style_text_font(s_version, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_opa(s_version, LV_OPA_60, 0);
-    lv_label_set_text_static(s_version, PR_VERSION);
-    lv_obj_t *lines[] = {s_word, s_detail, s_version};
-    for (int i = 0; i < 3; i++) {
+    lv_obj_t *lines[] = {s_word, s_detail};
+    for (int i = 0; i < 2; i++) {
         lv_obj_set_style_text_align(lines[i], LV_TEXT_ALIGN_CENTER, 0);
         lv_label_set_long_mode(lines[i], LV_LABEL_LONG_MODE_WRAP);
     }
 
-    ctl_row(screen, CTL_VOLUME, true);
-    ctl_row(screen, CTL_MIC, false);
     pair_create(screen);
     spinner_create(screen);
+    settings_create(screen);
     setup_create(screen);
     s_curtain = lv_obj_create(screen);
     lv_obj_remove_style_all(s_curtain);
@@ -623,9 +704,11 @@ void ui_start(void (*on_touch)(bool down)) {
     lv_obj_add_event_cb(s_curtain, on_wake_touch, LV_EVENT_PRESSED, NULL);
 
     power_poll(NULL);
+    upper_start();
     render(NULL);
     lv_timer_create(render, 20, NULL);
     lv_timer_create(power_poll, POWER_POLL_MS, NULL);
     lv_timer_create(animate, ANIMATE_MS, NULL);
+    lv_timer_create(upper_poll, UPPER_POLL_MS, NULL);
     bsp_display_unlock();
 }

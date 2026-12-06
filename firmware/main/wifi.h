@@ -7,6 +7,9 @@
 /* Starts Wi-Fi and the setup page. Call once, after nvs_flash_init and board_start. */
 void wifi_start(void);
 
+/* Opens SET UP WI-FI now, whatever the network is doing. Safe from any task. */
+void wifi_setup_now(void);
+
 /* Waits until the Radio first has an IP address. */
 void wifi_wait_up(void);
 

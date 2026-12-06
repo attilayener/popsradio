@@ -22,6 +22,7 @@ static const char *KEYS = "space  BOOT, the other talk button (hold it)\n"
                           "a  the Account closes, or opens again\n"
                           "w  Wi-Fi up or down\n"
                           "u  USB power in or out (the screen dims on battery)\n"
+                          "o  a short press of the upper button: settings open or close\n"
                           "s  save the window to build/live-N.bmp\n";
 
 /* ---- the board, as far as ui.c knows */
@@ -69,7 +70,11 @@ esp_err_t bsp_display_brightness_set(int percent) {
 
 /* The power chip says USB power is there while s_usb is. */
 static bool s_usb = true;
-uint8_t render_pmic_read(uint8_t reg) { return reg == 0x00 ? s_usb << 5 : 0xFF; }
+static bool s_upper; /* the upper button's short press, until the puck reads it */
+uint8_t render_pmic_read(uint8_t reg) {
+    if (reg == 0x49) return s_upper ? (s_upper = false, 1 << 3) : 0;
+    return reg == 0x00 ? s_usb << 5 : 0xFF;
+}
 
 /* The values main/Kconfig.projbuild starts the puck with. */
 static int s_volume = 85, s_mic_gain = 37;
@@ -160,6 +165,7 @@ static void key(char k) {
     case 'a': s.closed = !s.closed, s.joined = s.joined && !s.closed, s.other_talking = s.other_talking && !s.closed; break;
     case 'w': ui_set_wifi(s.wifi_up = !s.wifi_up); break;
     case 'u': s_usb = !s_usb; break;
+    case 'o': s_upper = true; break;
     case 's': save(); return;
     default: return;
     }
@@ -187,7 +193,7 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     fputs(KEYS, stdout);
     lv_init();
-    ui_start(on_touch);
+    ui_start(on_touch, NULL);
     ui_set_wifi(s.wifi_up);
     SDL_AddEventWatch(on_key, NULL);
     lv_timer_create(follow, 20, NULL);
