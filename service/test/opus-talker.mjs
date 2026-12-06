@@ -40,6 +40,65 @@ export function oggPackets(buf) {
   return packets;
 }
 
+/** Ogg's CRC-32 (RFC 3533): polynomial 0x04c11db7, not reflected, starting from 0. */
+const OGG_CRC = Array.from({ length: 256 }, (_, i) => {
+  let r = i << 24;
+  for (let k = 0; k < 8; k++) r = r & 0x80000000 ? (r << 1) ^ 0x04c11db7 : r << 1;
+  return r >>> 0;
+});
+
+function oggPage(packet, { granule, serial, page, flags }) {
+  const lacing = [...Array(Math.floor(packet.length / 255)).fill(255), packet.length % 255];
+  const head = Buffer.alloc(27 + lacing.length);
+  head.write("OggS", 0, "latin1");
+  head[5] = flags;
+  head.writeBigInt64LE(BigInt(granule), 6);
+  head.writeUInt32LE(serial, 14);
+  head.writeUInt32LE(page, 18);
+  head[26] = lacing.length;
+  Buffer.from(lacing).copy(head, 27);
+  const out = Buffer.concat([head, packet]);
+  let crc = 0;
+  for (const b of out) crc = ((crc << 8) ^ OGG_CRC[((crc >>> 24) ^ b) & 0xff]) >>> 0;
+  out.writeUInt32LE(crc, 22);
+  return out;
+}
+
+/**
+ * An Ogg Opus stream (RFC 7845) of codec 1 packets, one page each, so ffmpeg can decode a
+ * Turn heard off the wire: mono, 16 kHz input, no pre-skip. The reverse of oggPackets.
+ */
+export function oggOpus(packets) {
+  const head = Buffer.alloc(19);
+  head.write("OpusHead", 0, "latin1");
+  head[8] = 1; // version
+  head[9] = 1; // channels
+  head.writeUInt32LE(16000, 12); // the input rate; pre-skip, gain and mapping stay 0
+  const tags = Buffer.alloc(16);
+  tags.write("OpusTags", 0, "latin1"); // no vendor string, no comments
+  const serial = 0x0303;
+  const pages = [oggPage(head, { granule: 0, serial, page: 0, flags: 2 }), oggPage(tags, { granule: 0, serial, page: 1, flags: 0 })];
+  packets.forEach((p, i) =>
+    pages.push(oggPage(Buffer.from(p), { granule: 960 * (i + 1), serial, page: i + 2, flags: i === packets.length - 1 ? 4 : 0 })),
+  );
+  return Buffer.concat(pages);
+}
+
+/** Codec 1 packets, in order, to 16 kHz samples, 320 a packet, through ffmpeg's libopus decoder. */
+export function decode(packets) {
+  if (!packets.length) return new Int16Array(0);
+  const r = spawnSync("ffmpeg", [
+    "-hide_banner", "-loglevel", "error", "-c:a", "libopus", "-f", "ogg", "-i", "pipe:0",
+    "-ar", "16000", "-ac", "1", "-f", "s16le", "pipe:1",
+  ], { input: oggOpus(packets), maxBuffer: 64 << 20 });
+  if (r.status !== 0) throw new Error(`ffmpeg failed: ${r.stderr}`);
+  // Resampling from libopus's 48 kHz can leave the length a few samples off: make it exact.
+  const out = new Int16Array(packets.length * FRAME_SAMPLES);
+  const got = new Int16Array(Uint8Array.from(r.stdout).buffer, 0, Math.min(out.length, r.stdout.length >> 1));
+  out.set(got);
+  return out;
+}
+
 /** 20 ms Opus packets of `input` (a WAV path, or raw 16 kHz s16le samples), as the spec sets codec 1. */
 export function encode(input) {
   const source = typeof input === "string" ? ["-i", input] : ["-f", "s16le", "-ar", "16000", "-ac", "1", "-i", "pipe:0"];

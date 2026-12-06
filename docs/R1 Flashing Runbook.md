@@ -245,7 +245,7 @@ adb shell pm disable-user --user 0 com.android.launcher3   # undo: adb shell pm 
 
 The R1 then shows Android's placeholder home, "Device is starting…", which is fine. Open anything else over adb, for example `adb shell am start -a android.settings.SETTINGS`. If `adb devices` goes empty while the R1 is still on USB, run `adb kill-server` and try again.
 
-**The home screen: our app's two big buttons.** `tools/r1/install-app.sh <serial> "R1 A"` installs the [R1 app](../android), and makes its home screen the R1's home app. That screen has two big buttons: **Pop's Radio** (orange) and **Zello** (grey, the fallback). The script also turns off the lock screen and LineageOS's "Discover Trust" hint, and names the R1. See the [app's README](../android/README.md).
+**The home screen: our app's two big buttons.** `tools/r1/install-app.sh <serial>` installs the [R1 app](../android), and makes its home screen the R1's home app. That screen has two big buttons: **Pop's Radio** (orange) and **Zello** (grey, the fallback). The script also turns off the lock screen and LineageOS's "Discover Trust" hint. An Admin names the R1 when adding it in the Portal (#208). See the [app's README](../android/README.md).
 
 - **Everything else is in Quick Settings: swipe down twice.** That gives Wi-Fi, Bluetooth, brightness, a gear for Settings, and a **power button**, which switches the R1 off or restarts it without adb.
 - **No lock screen** (`locksettings set-disabled true`, with no PIN set), so waking the R1 goes straight to the buttons.

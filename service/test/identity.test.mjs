@@ -91,8 +91,8 @@ const pairing = {
   async verify(request, url, body) {
     this.seen.push([request, url.search, body]);
     const p = url.searchParams;
-    if (p.get("key") !== KEY) return { status: 403, error: "not paired" };
-    if (p.get("sig") !== "good") return { status: 401, error: "bad signature" };
+    if (p.get("key") !== KEY) return { status: 403, error: "Not paired" };
+    if (p.get("sig") !== "good") return { status: 401, error: "Bad signature" };
     return { radio: { ref: "r1", key: KEY, name: "Pop", channels: [] } };
   },
 };
@@ -113,8 +113,8 @@ test("a Radio the pairing finds in an Account comes with that Account and its Pe
 });
 
 test("an unknown key or a bad Radio signature: nobody, with the pairing's refusal", async () => {
-  assert.deepEqual(await identify(req(`?key=${"x".repeat(43)}&ts=1&nonce=n&sig=good`), env(), { pairing }), { kind: "nobody", refused: { status: 403, error: "not paired" } });
-  assert.deepEqual(await identify(req(`?key=${KEY}&ts=1&nonce=n&sig=forged`), env(), { pairing }), { kind: "nobody", refused: { status: 401, error: "bad signature" } });
+  assert.deepEqual(await identify(req(`?key=${"x".repeat(43)}&ts=1&nonce=n&sig=good`), env(), { pairing }), { kind: "nobody", refused: { status: 403, error: "Not paired" } });
+  assert.deepEqual(await identify(req(`?key=${KEY}&ts=1&nonce=n&sig=forged`), env(), { pairing }), { kind: "nobody", refused: { status: 401, error: "Bad signature" } });
 });
 
 test("a signed request with no pairing given: the service's own, which refuses a bad signature before asking any Account", async () => {
@@ -138,7 +138,7 @@ test("the first credential that checks out decides: a refused one beside the tes
   const badAccess = { "Cf-Access-Jwt-Assertion": "not.a.token" };
   assert.deepEqual(await identify(req(`?token=${TOKEN}`, badAccess), env()), { kind: "radio", key: null });
   // The refusal comes with it, for a route that needs a Radio's own key (#207, by reference).
-  assert.deepEqual(await identify(req(`?key=${KEY}&ts=1&nonce=n&sig=forged&token=${TOKEN}`), env(), { pairing }), { kind: "radio", key: null, refused: { status: 401, error: "bad signature" } });
+  assert.deepEqual(await identify(req(`?key=${KEY}&ts=1&nonce=n&sig=forged&token=${TOKEN}`), env(), { pairing }), { kind: "radio", key: null, refused: { status: 401, error: "Bad signature" } });
   const tokenBesideRefused = await identify(req(`?key=${KEY}&ts=1&nonce=n&sig=good&token=${TOKEN}`), env());
   assert.equal(tokenBesideRefused.kind, "radio");
   assert.equal(tokenBesideRefused.key, null);
@@ -153,7 +153,9 @@ test("a Radio route answers the test token as before, whatever else the request 
   const { transcripts } = await import("../src/transcribe.ts");
   const ask = async (query, headers = {}) => {
     const url = new URL(`https://pops-api.chrisbarlow.nz/transcripts?channel=Bad_Name&before=5${query}`);
-    return (await transcripts(new Request(url, { headers }), env(), url)).status;
+    // One open Account, as a bad channel asks whether the Radio's Account is closed first (#447).
+    const accounts = { DIRECTORY: { idFromName: () => "directory", get: () => ({ firstAccount: async () => "first" }) }, ACCOUNT: { idFromString: (id) => id, get: () => ({ closed: async () => false }) } };
+    return (await transcripts(new Request(url, { headers }), env(accounts), url)).status;
   };
   // Past the check, the bad channel is 400; refused at it, 401.
   assert.equal(await ask(`&token=${TOKEN}`), 400);
@@ -164,7 +166,7 @@ test("a Radio route answers the test token as before, whatever else the request 
 });
 
 test("a refused signature and a wrong token: nobody, with the pairing's refusal", async () => {
-  assert.deepEqual(await identify(req(`?key=${KEY}&ts=1&nonce=n&sig=forged&token=wrong`), env(), { pairing }), { kind: "nobody", refused: { status: 401, error: "bad signature" } });
+  assert.deepEqual(await identify(req(`?key=${KEY}&ts=1&nonce=n&sig=forged&token=wrong`), env(), { pairing }), { kind: "nobody", refused: { status: 401, error: "Bad signature" } });
 });
 
 // Nothing but the seam reads a credential (#330). The seam's own files may; any other

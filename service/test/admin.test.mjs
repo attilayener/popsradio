@@ -44,6 +44,14 @@ function envWith() {
         if (method === "roleOf") return "owner";
         // The paired Radios a change might tell (#207): none here.
         if (method === "pairedRadios") return [];
+        // Forgetting Push tokens whose Channel left a list, after each change (#312): none here.
+        if (method === "prunePush") return undefined;
+        // Its region (#336): none here, so a new Channel's object isn't placed.
+        if (method === "region") return null;
+        // Not suspended by a Steward (#343).
+        if (method === "suspended") return false;
+        // Nor being deleted by an Owner (#345).
+        if (method === "deleting") return null;
         calls.push([method, ...args]);
         if (method === "changes") return [{ at: "2026-12-05T01:02:03.000Z", admin: "chris@example.com", action: "created", ref: "a".repeat(32), name: "kitchen" }];
         if (method === "reorder") return [];
@@ -73,7 +81,7 @@ const call = async (env, path, { method = "GET", body, email, claims } = {}) => 
 test("a change through the Portal is recorded as the Admin Access let in", async () => {
   const { env, calls } = envWith();
   assert.equal((await call(env, "/portal/api/channels", { method: "POST", body: { name: "kitchen" }, email: "chris@example.com" })).status, 201);
-  assert.deepEqual(calls, [["create", "kitchen", "chris@example.com"]]);
+  assert.deepEqual(calls, [["create", "kitchen", "chris@example.com", undefined]]);
   await call(env, `/portal/api/channels/${"a".repeat(32)}`, { method: "PATCH", body: { name: "pantry" }, email: "chris@example.com" });
   await call(env, "/portal/api/channels/order", { method: "PUT", body: { refs: [] }, email: "chris@example.com" });
   assert.deepEqual(calls.slice(1), [
@@ -86,7 +94,7 @@ test("a change made with an Access service token is recorded as service:<client 
   const { env, calls } = envWith();
   const r = await call(env, "/portal/api/channels", { method: "POST", body: { name: "kitchen" }, claims: { common_name: "abc123.access" } });
   assert.equal(r.status, 201);
-  assert.deepEqual(calls, [["create", "kitchen", "service:abc123.access"]]);
+  assert.deepEqual(calls, [["create", "kitchen", "service:abc123.access", undefined]]);
 });
 
 test("GET /portal/api/changes: the newest changes, 50 unless limit says otherwise, 500 at most", async () => {
@@ -122,7 +130,7 @@ test("a Steward gets in as any Person does, and is recorded by their email (#330
   const { env, calls } = envWith();
   env.STEWARDS = "chris@example.com";
   assert.equal((await call(env, "/portal/api/channels", { method: "POST", body: { name: "kitchen" }, email: "chris@example.com" })).status, 201);
-  assert.deepEqual(calls, [["create", "kitchen", "chris@example.com"]]);
+  assert.deepEqual(calls, [["create", "kitchen", "chris@example.com", undefined]]);
 });
 
 test("a refused change writes nothing: no Access token, a bad one, or only the test token (#330)", async () => {

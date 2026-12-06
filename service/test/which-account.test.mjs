@@ -85,7 +85,9 @@ test("today's Account moves in: every Channel, Radio and Transcript is reachable
 
   const w = world({}, today);
   const after = await reachableAfter(w, Object.keys(before.channels));
-  assert.deepEqual(after.list, before.list, "the same Channels, references, order and archived flags");
+  // Each takes the Account's region as it moves in (#414): before, the register had none.
+  const inOc = before.list.map((c) => ({ ...c, region: "oc" }));
+  assert.deepEqual(after.list, inOc, "the same Channels, references, order and archived flags, now in region oc");
   assert.deepEqual(after.channels, before.channels, "each name joins the same object and lists the same Transcripts; the archived one refuses as before");
 
   // The record of changes: all of it as it was, and the move on top as one entry.
@@ -107,7 +109,7 @@ test("today's Account moves in: every Channel, Radio and Transcript is reachable
   assert.deepEqual(w.channelCalls.filter((c) => c[0] === "transcript"), [["transcript", "family", 1, 5, "Dinner's at six"]]);
 
   // Each Owner, through the Portal, reaches the same Account, whatever the case of their email.
-  assert.deepEqual((await json(await w.call("/portal/api/channels", { as: "chris@example.com" }))).list, before.list);
+  assert.deepEqual((await json(await w.call("/portal/api/channels", { as: "chris@example.com" }))).list, inOc);
   assert.deepEqual((await json(await w.call("/portal/api/changes?limit=500", { as: "Richard@Example.com" }))).list, after.changes);
 });
 

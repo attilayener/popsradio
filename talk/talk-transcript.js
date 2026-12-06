@@ -10,6 +10,7 @@
 // in `transcripts`, and the page asks /transcripts for older ones, 20 at a time.
 
 import { PCM_BYTES, SAMPLE_RATE } from "./talk-wire.js";
+import { AccountIsClosed } from "./talk-closed.js";
 
 /** 62 s of 20 ms Frames: the most /transcribe takes (a 60 s Turn, plus Pre-roll). */
 export const MAX_TURN_FRAMES = 3100;
@@ -51,15 +52,41 @@ export function transcribeUrl(base, token, turn) {
   return url;
 }
 
+/** /transcribe refused the Turn because the Account's Transcripts are paused until `resumes` (ms since 1970). */
+export class TranscriptsPaused extends Error {
+  constructor(resumes) {
+    super("Transcripts paused");
+    this.resumes = resumes;
+  }
+}
+
 /** Sends our own ended Turn ({ who, spurt, frames }) for its Transcript, and returns the text. */
-export async function sendTurn(base, token, channel, { who, spurt, frames }, fetchImpl = globalThis.fetch) {
-  const r = await fetchImpl(transcribeUrl(base, token, { channel, who, spurt }), {
-    method: "POST",
-    headers: { "Content-Type": "audio/wav" },
-    body: turnWav(frames),
-  });
+export function sendTurn(base, token, channel, { who, spurt, frames }, fetchImpl = globalThis.fetch) {
+  return postTurn(transcribeUrl(base, token, { channel, who, spurt }), turnWav(frames), fetchImpl);
+}
+
+/** An HTTP refusal, with its status, so a paired Radio can act on 404 and 410 (RFC 0004). */
+export class Refused extends Error {
+  constructor(status) {
+    super(`HTTP ${status}`);
+    this.status = status;
+  }
+}
+
+/**
+ * POSTs a Turn's WAV to a /transcribe URL already made (by name, or signed by reference),
+ * and returns the text.
+ */
+export async function postTurn(url, wav, fetchImpl = globalThis.fetch) {
+  const r = await fetchImpl(url, { method: "POST", headers: { "Content-Type": "audio/wav" }, body: wav });
   if (r.status === 409) return ""; // the Channel went Private as this was sent: no Transcript, no error
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  if (r.status === 429) {
+    // The Account's quota is used up (protocol, "Transcripts Paused"). Never sent again.
+    const { error, resumes } = await r.json().catch(() => ({}));
+    if (error === "Transcripts paused" && Number.isFinite(resumes)) throw new TranscriptsPaused(resumes);
+  }
+  closedCheck(r); // never sent again: the Turn goes without a Transcript
+  if (!r.ok) throw new Refused(r.status);
   const { text } = await r.json();
   return (text ?? "").trim();
 }
@@ -82,8 +109,19 @@ export function transcriptsUrl(base, token, channel, before) {
 }
 
 /** The Channel's Transcripts before `before`, up to 20, oldest first. An empty list means there are no more. */
-export async function olderTranscripts(base, token, channel, before, fetchImpl = globalThis.fetch) {
-  const r = await fetchImpl(transcriptsUrl(base, token, channel, before));
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+export function olderTranscripts(base, token, channel, before, fetchImpl = globalThis.fetch) {
+  return fetchOlder(transcriptsUrl(base, token, channel, before), fetchImpl);
+}
+
+/** The Transcripts from a /transcripts URL already made (by name, or signed by reference). */
+export async function fetchOlder(url, fetchImpl = globalThis.fetch) {
+  const r = await fetchImpl(url);
+  closedCheck(r);
+  if (!r.ok) throw new Refused(r.status);
   return keptList((await r.json()).list);
+}
+
+/** A 423 is the Account closed (RFC 0008): thrown with its Retry-After, so the page shows the line, not an error. */
+function closedCheck(r) {
+  if (r.status === 423) throw new AccountIsClosed(Number(r.headers?.get?.("retry-after")) || 0);
 }

@@ -46,13 +46,14 @@ test("asking again gives the same code while it's live, and a new one once it ha
   assert.ok(later.expires > first.expires);
 });
 
-test("the same nonce twice is 401 replayed; polling inside 2 s is 429 with Retry-After", () => {
+test("the same nonce twice is 401 Replayed; polling inside 2 s is 429 with Retry-After", () => {
   const { poll } = setUp();
   poll("key-a", { nonce: "same" });
-  assert.deepEqual(poll("key-a", { nonce: "same" }), { status: 401, body: { error: "replayed" } });
+  assert.deepEqual(poll("key-a", { nonce: "same" }), { status: 401, body: { error: "Replayed" } });
   assert.equal(poll("key-a").status, 200);
   const quick = poll("key-a", { wait: 500 });
   assert.equal(quick.status, 429);
+  assert.deepEqual(quick.body, { error: "Too many" });
   assert.ok(quick.retryAfter >= 1 && quick.retryAfter <= 2, `Retry-After ${quick.retryAfter}`);
 });
 
@@ -111,8 +112,8 @@ test("a removed Radio's key is refused for good with 410, and its name is free a
   const { ref } = radios.claim(poll("key-a").body.code, "Kitchen R1", ["c1"], "a");
   assert.equal(radios.remove(ref, "richard@example.com"), true);
   assert.deepEqual(radios.list(), []);
-  assert.deepEqual(poll("key-a"), { status: 410, body: { error: "removed" } });
-  assert.deepEqual(poll("key-a", { wait: 2 * 60 * MIN }), { status: 410, body: { error: "removed" } }, "still, hours later");
+  assert.deepEqual(poll("key-a"), { status: 410, body: { error: "Removed" } });
+  assert.deepEqual(poll("key-a", { wait: 2 * 60 * MIN }), { status: 410, body: { error: "Removed" } }, "still, hours later");
   assert.equal(radios.remove(ref, "a"), "unknown");
   assert.equal(radios.claim(poll("key-new").body.code, "Kitchen R1", ["c1"], "a").name, "Kitchen R1", "a new key may take the name");
   assert.deepEqual(changes.map((c) => c.slice(1)), [["added Radio", "Kitchen R1"], ["removed Radio", "Kitchen R1"], ["added Radio", "Kitchen R1"]]);
@@ -143,6 +144,7 @@ test("the 11th new key in an hour from one address is 429; another address, or a
   for (let i = 0; i < 10; i++) assert.equal(poll(`key-${i}`).status, 200);
   const over = poll("key-10");
   assert.equal(over.status, 429);
+  assert.deepEqual(over.body, { error: "Too many" });
   assert.ok(over.retryAfter > 0);
   assert.equal(poll("key-10", { ip: "ip-b" }).status, 200);
   assert.equal(poll("key-11", { wait: 60 * MIN }).status, 200);
@@ -179,14 +181,14 @@ test("an Admin can forget every waiting key; paired Radios stay", () => {
 
 test("admit, for #207's signed routes: unknown and waiting keys 403, removed 410, paired let in once per nonce", () => {
   const { radios, poll } = setUp();
-  assert.deepEqual(radios.admit("key-x", "n1"), { status: 403, error: "not paired" }, "unknown");
+  assert.deepEqual(radios.admit("key-x", "n1"), { status: 403, error: "Not paired" }, "unknown");
   const { code } = poll("key-a").body;
-  assert.deepEqual(radios.admit("key-a", "n1"), { status: 403, error: "not paired" }, "waiting");
+  assert.deepEqual(radios.admit("key-a", "n1"), { status: 403, error: "Not paired" }, "waiting");
   const { ref } = radios.claim(code, "Kitchen R1", ["c2", "c1"], "a");
   assert.deepEqual(radios.admit("key-a", "n1"), { radio: { ref, key: "key-a", name: "Kitchen R1", channels: ["c2", "c1"] }, person: null });
-  assert.deepEqual(radios.admit("key-a", "n1"), { status: 401, error: "replayed" });
+  assert.deepEqual(radios.admit("key-a", "n1"), { status: 401, error: "Replayed" });
   radios.remove(ref, "a");
-  assert.deepEqual(radios.admit("key-a", "n2"), { status: 410, error: "removed" });
+  assert.deepEqual(radios.admit("key-a", "n2"), { status: 410, error: "Removed" });
 });
 
 test("a waiting key taken by its key, to sign in instead (#320): it stops waiting; put back, it waits with its code; a key that never waited goes nowhere", () => {
@@ -220,5 +222,5 @@ test("the RadioStore seam (#280): whole records, and saving one as removed refus
   assert.equal(store.byName("Kitchen R1"), undefined);
   store.save({ ...store.byRef(ref), state: "removed" });
   assert.equal(store.byName("Hall R1"), undefined, "a removed Radio has no name");
-  assert.deepEqual(poll("key-a"), { status: 410, body: { error: "removed" } });
+  assert.deepEqual(poll("key-a"), { status: 410, body: { error: "Removed" } });
 });

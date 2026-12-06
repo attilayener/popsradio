@@ -9,7 +9,7 @@
 // limits are in the unit tests (radios.test.mjs), with a clock they control.
 
 import { testRadio } from "./pair-radio.mjs";
-import { BASE, TOKEN, sleep } from "./radio.mjs";
+import { BASE, TOKEN, sleep, radio as testMember } from "./radio.mjs";
 
 let passed = 0;
 let failed = 0;
@@ -81,23 +81,45 @@ check(paired.status === 200 && paired.body?.state === "paired" && paired.body?.n
 
 // Signed-request refusals.
 const bad = await fetch((await radio.signUrl("POST", `${BASE}/radio/pair`, "{}")).replace(/sig=./, (m) => (m.endsWith("A") ? "sig=B" : "sig=A")), { method: "POST", body: "{}" });
-check(bad.status === 401 && (await bad.json()).error === "bad signature", "a bad signature is 401 bad signature");
+check(bad.status === 401 && (await bad.json()).error === "Bad signature", "a bad signature is 401 Bad signature");
 const notLast = (await radio.signUrl("POST", `${BASE}/radio/pair`, "{}")) + "&x=1";
 check((await fetch(notLast, { method: "POST", body: "{}" })).status === 400, "sig not last is 400");
 const late = await radio.request("POST", "/radio/pair", { alg: "Ed25519" }, { ts: Date.now() - 6 * 60_000 });
-check(late.status === 401 && late.body?.error === "clock" && !!late.headers.get("date"), "ts 6 minutes off is 401 clock, with Date");
+check(late.status === 401 && late.body?.error === "Clock" && !!late.headers.get("date"), "ts 6 minutes off is 401 Clock, with Date");
 await sleep(POLL);
 const once = await radio.signUrl("POST", `${BASE}/radio/pair`, JSON.stringify({ alg: "Ed25519" }));
 const send = () => fetch(once, { method: "POST", body: JSON.stringify({ alg: "Ed25519" }), headers: { "CF-Connecting-IP": IP } });
 const sent = await send();
 const replayed = await send();
-check(sent.status === 200 && replayed.status === 401 && (await replayed.json()).error === "replayed", "the same signed request twice is 401 replayed");
+check(sent.status === 200 && replayed.status === 401 && (await replayed.json()).error === "Replayed", "the same signed request twice is 401 Replayed");
+
+// A Push token (#312, RFC 0005): registered for one of its Channels, and a Turn there still granted at once.
+const PTT = "ab".repeat(32);
+const reg = await radio.request("POST", "/radio/push", { kind: "apns-ptt", token: PTT, env: "sandbox", ref: kitchen.ref });
+check(reg.status === 200 && reg.body?.state === "registered", "the paired Radio registers a Push token for its kitchen: 200 registered");
+const offList = await radio.request("POST", "/radio/push", { kind: "apns-ptt", token: PTT, env: "sandbox", ref: "f".repeat(32) });
+check(offList.status === 404 && offList.body?.error === "No such Channel", "a ref not on its list is 404 No such Channel");
+const badPush = await radio.request("POST", "/radio/push", { kind: "apns-ptt", token: "NOT HEX", env: "sandbox", ref: kitchen.ref });
+check(badPush.status === 400 && badPush.body?.error === "Bad push", "a token that isn't lowercase hex is 400 Bad push");
+const talker = testMember(kitchen.name, `Talker ${RUN}`);
+if (await talker.opened) {
+  await talker.waitFor((m) => m.t === "joined");
+  talker.send({ t: "floor" });
+  check(!!(await talker.waitFor((m) => m.t === "granted")), "a Turn on the kitchen is granted while the off-Channel Radio is woken (no APNs key here: skipped, logged)");
+  talker.send({ t: "end" });
+  await talker.close();
+} else check(false, "a Member joins the kitchen to take a Turn");
+const cleared = await radio.request("POST", "/radio/push", { kind: "apns-ptt", token: null });
+check(cleared.status === 200 && cleared.body?.state === "cleared", "null clears it: 200 cleared");
+await radio.request("POST", "/radio/push", { kind: "apns-ptt", token: PTT, env: "sandbox", ref: kitchen.ref });
 
 // Removed: refused for good.
 check((await admin(`/radios/${added.body?.ref}`, "DELETE")).status === 204, "the Admin removes the Radio: 204");
+const pushGone = await radio.request("POST", "/radio/push", { kind: "apns-ptt", token: null });
+check(pushGone.status === 410 && pushGone.body?.error === "Removed", "a removed Radio's /radio/push is 410 Removed");
 await sleep(POLL);
 const gone = await radio.pair("R1");
-check(gone.status === 410 && gone.body?.error === "removed", "the removed Radio's key is refused: 410 removed");
+check(gone.status === 410 && gone.body?.error === "Removed", "the removed Radio's key is refused: 410 Removed");
 check(!(await admin("/radios")).body?.list?.some((r) => r.ref === added.body?.ref), "and it is no longer listed");
 check((await admin(`/radios/${added.body?.ref}`, "DELETE")).status === 404, "removing it again is 404");
 

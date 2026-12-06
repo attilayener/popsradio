@@ -50,7 +50,7 @@ export async function testRadio({ seed = randomBytes(32), base = process.env.BAS
       const date = Date.parse(res.headers.get("date") ?? "");
       if (!Number.isNaN(date)) offset = date - Date.now();
       const answer = { status: res.status, body: await res.json().catch(() => null), headers: res.headers, url };
-      if (answer.status === 401 && answer.body?.error === "clock" && attempt === 0 && opts.ts === undefined) continue;
+      if (answer.status === 401 && answer.body?.error === "Clock" && attempt === 0 && opts.ts === undefined) continue;
       return answer;
     }
   }

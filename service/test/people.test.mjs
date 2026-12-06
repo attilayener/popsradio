@@ -26,7 +26,7 @@ test("an Admin adds a plain Person by email with their Channels; next time they 
   const { w, kitchen, entries, api } = await account();
   const was = entries().length;
   const added = await api("/people", { as: AS.admin, method: "POST", body: { who: "Nan@Example.com", role: "none", channels: [kitchen.ref] } });
-  assert.deepEqual(added, { status: 201, who: "nan@example.com", role: "none", channels: [kitchen.ref] });
+  assert.deepEqual(added, { status: 201, who: "nan@example.com", role: "none", channels: [kitchen.ref], emailed: true });
 
   const people = await api("/people");
   assert.deepEqual(people.list.find((p) => p.who === "nan@example.com"), { who: "nan@example.com", role: "none", channels: [kitchen.ref] });
@@ -35,7 +35,7 @@ test("an Admin adds a plain Person by email with their Channels; next time they 
 
   const made = entries().slice(0, entries().length - was);
   assert.deepEqual(made.map((e) => [e.admin, e.action, e.name, e.role]), [["ada@example.com", "added", "nan@example.com", "none"]]);
-  assert.equal(w.outbox.sent.length, 0, "adding by email sends nothing");
+  assert.deepEqual(w.outbox.sent.map((e) => [e.to, e.subject]), [["nan@example.com", "You've been added to Pop's Radio"]], "they are told");
 });
 
 test("adding someone already in the Account is refused, and writes nothing", async () => {
@@ -58,7 +58,7 @@ test("an Admin adds plain Persons only; an Owner adds Admins and Owners too", as
   assert.deepEqual((await w.call("/portal/api/accounts", { as: "a-admin@example.com" }).then(json)).list, []);
   for (const role of ["admin", "owner"]) {
     const r = await api("/people", { method: "POST", body: { who: `o-${role}@example.com`, role, channels: [] } });
-    assert.deepEqual(r, { status: 201, who: `o-${role}@example.com`, role, channels: [] });
+    assert.deepEqual(r, { status: 201, who: `o-${role}@example.com`, role, channels: [], emailed: true });
   }
   assert.equal(entries().length, was + 2);
   assert.equal((await api("/people", { as: "o-owner@example.com" })).status, 200, "the new Owner gets in");
@@ -306,7 +306,7 @@ test("an archived Channel can't be given; an Invite's Channel archived before it
 
 test("an outbox that fails outright counts as not sent: the Invite is made, with its link", async () => {
   const { w, api } = await account();
-  w.outbox.send = async () => {
+  w.outbox.fetch = async () => {
     throw new Error("down");
   };
   const made = await api("/invites", { method: "POST", body: { email: "nan@example.com", role: "none" } });

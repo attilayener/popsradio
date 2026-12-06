@@ -16,6 +16,11 @@
 //   3. a `token` query parameter. TEMPORARY(hack day): the shared test token
 //      (src/token.ts). A Radio with no key of its own.
 //
+// POST /radio/sign-in is the one request that is two of these at once (#321): a Radio's
+// key, which may be new, and a Person's sign-in from the sign-in app (#319). It asks
+// signingIn() below instead, which checks the signature as /radio/pair's does (no key
+// state) and the token against the sign-in app's audience, never the Portal's.
+//
 // None that checks out is nobody, with the pairing's refusal if a signature was
 // refused. The routes answer as they did before the seam, when each read only its own
 // credential: a route that needs a Radio's own key asks for `key !== null`, so the
@@ -25,7 +30,8 @@
 // token, separated by commas or spaces, matched without regard to case. Empty by
 // default; set by hand.
 
-import { accessPerson } from "./access.ts";
+import { accessPerson, signInPerson } from "./access.ts";
+import { checkSigned } from "./signed.ts";
 import { tokenOk } from "./token.ts";
 import { pairing } from "./radio.ts";
 import type { PairedRadio } from "./radios.ts";
@@ -126,6 +132,28 @@ export function byKey(who: Identity): { who: RadioByKey; radio: PairedRadio } | 
     default:
       return { status: 401, error: "Unauthorised" };
   }
+}
+
+/** A Radio's key signing in for a Person (#321): the key and nonce it signed with, and the Person's email from the sign-in token. */
+export interface SigningIn {
+  key: string;
+  nonce: string;
+  who: string;
+}
+
+/**
+ * POST /radio/sign-in's check (docs/protocol.md "Signing In"): the request is signed with a
+ * Radio's key, steps 1 to 3 of "Signing a Request" (the key may be new, so its state and
+ * nonce are the sign-in's own to check), and carries a token from the sign-in app naming a
+ * Person: 401 `Not signed in` without one, or for a Portal token, or one too old.
+ */
+export async function signingIn(request: Request, env: Env, body: Uint8Array): Promise<SigningIn | Refusal> {
+  const signed = await checkSigned(request, body);
+  if ("status" in signed) return signed;
+  const jwt = request.headers.get("Cf-Access-Jwt-Assertion");
+  const who = jwt === null ? null : await signInPerson(jwt, env);
+  if (who === null) return { status: 401, error: "Not signed in" };
+  return { key: signed.key, nonce: signed.nonce, who: who.toLowerCase() };
 }
 
 /** TEMPORARY(hack day): true for the holder of the shared test token. */

@@ -20,10 +20,35 @@
 //   each { who, spurt, name, text, at }. They replace whatever was shown.
 // onPrivate({ on, name }): a Member flipped the Channel's mode: on is true for Private,
 //   false for Transcribe, and name is who flipped it. radio.setPrivate(on) flips it.
+// Transcripts paused (#370): view().paused is when the Account's Transcripts resume (ms
+//   since 1970), or null. Set by `paused` and by radio.pause(resumes) after a 429; cleared
+//   at that time, by `paused` off, and on every joined. While set, onSent isn't called.
+//   Turns themselves never change.
+//
+// now(): the time, ms since 1970, by which a pause ends; the page gives a paired Radio the
+//   service's clock. Date.now() if not given.
+//
+// Joined by reference (RFC 0004), as a paired browser is:
+// connectUrl(): an async function giving the signed /ref/<ref>/ws URL, called afresh for
+//   every join, since each signature has its own ts and nonce. Without it the Radio joins
+//   by name, /channel/<channel>/ws.
+// onListStale(why): the Radio's Channel list may be out of date, so the page fetches it:
+//   "channels" (the service's channels message), "archived" or "deleted" (the service
+//   closed the Channel), "removed" (an Admin removed this Radio: the list answers 410), or "refused" (the join closed before joined: a browser can't see
+//   why, and 403, 404 and 410 are all answered by the list). Only joined by reference.
+// radio.relabel(name): the Channel was renamed; only the label shown changes.
+//
+// A closed Account (RFC 0008, #449): a close with `closed`, or radio.accountClosed(ms) when the
+// page gets a 423, shows CLOSED (view().closed) until a join succeeds. gate: the page's
+// AccountClosed (talk-closed.js), shared with its Channel list, so nothing checks sooner than
+// Retry-After. Joined by name, the Radio checks by joining, every 60 s, and a press checks at
+// most once a minute. Joined by reference, it asks for the list instead (onListStale("closed"),
+// or "press"), and joins again when the page calls radio.reopen().
 
 import { channelUrl, backoffMs, readFrame, agreedVersion, SUBPROTOCOL, PING_MS, PONG_TIMEOUT_MS } from "./talk-wire.js";
 import { Turn } from "./talk-turn.js";
 import { keptList } from "./talk-transcript.js";
+import { AccountClosed, CLOSED_WAIT_MS } from "./talk-closed.js";
 
 export const STATES = {
   CONNECTING: "CONNECTING",
@@ -33,6 +58,7 @@ export const STATES = {
   TALKING: "TALKING",
   WAIT: "WAIT",
   LISTENING: "LISTENING",
+  CLOSED: "CLOSED",
 };
 
 /** A drop keeps the screen it had for this long while the Radio rejoins (decided on #112). */
@@ -42,9 +68,12 @@ export class Radio {
   constructor({
     base, token, channel, name, source, sink = null, onChange = () => {},
     onSent = null, onTranscript = null, onTranscripts = null, onPrivate = null, WebSocketImpl = globalThis.WebSocket,
+    connectUrl = null, onListStale = null, now = () => Date.now(), gate = new AccountClosed(),
   }) {
-    Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, onTranscripts, onPrivate, WebSocketImpl });
+    Object.assign(this, { base, token, channel, name, source, sink, onChange, onSent, onTranscript, onTranscripts, onPrivate, WebSocketImpl, connectUrl, onListStale, now, gate });
+    this.shut = gate.isClosed; // the Account is closed: CLOSED until a join succeeds
     this.private = false; // the Channel's mode, as the service last gave it
+    this.paused = null; // when the Account's Transcripts resume, while they're paused
     this.ws = null;
     this.running = false;
     this.attempt = 0;
@@ -70,11 +99,16 @@ export class Radio {
 
   start() {
     this.running = true;
-    this.#connect();
+    if (!this.shut) return this.#connect();
+    // Started while closed (left, and joined again): no check before the gate allows.
+    this.#refresh();
+    if (this.connectUrl) this.onListStale?.("closed"); // the page's list waits for the gate
+    else this.#timer("reconnect", this.gate.waitLeft(), () => this.#connect());
   }
 
   stop() {
     this.running = false;
+    this.signing = null;
     this.#stopSource();
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
@@ -93,7 +127,7 @@ export class Radio {
 
   /** The browser says the network is back: try now, not at the end of a long backoff. */
   networkUp() {
-    if (!this.running || this.ws) return;
+    if (!this.running || this.ws || this.gate.isClosed) return; // closed: the gate says when to check
     this.attempt = 0;
     this.#clearTimer("reconnect");
     this.#connect();
@@ -103,6 +137,12 @@ export class Radio {
   press() {
     if (this.buttonDown) return;
     this.buttonDown = true;
+    if (!this.you && this.shut) {
+      // Closed: the press went nowhere. It checks again, at most once a minute, for someone
+      // just told it's open (docs/client-behaviour.md "Account closed").
+      if (this.gate.pressChecks()) this.#check("press");
+      return this.#refresh();
+    }
     if (!this.you) {
       this.note = "Press again once connected";
       return this.#show(STATES.NOT_CONNECTED);
@@ -140,9 +180,74 @@ export class Radio {
     this.#refresh();
   }
 
+  /** The Channel was renamed: a new label, the same Channel. */
+  relabel(channel) {
+    this.channel = channel;
+    this.#refresh();
+  }
+
   /** The Private control (#136). The mode changes when the service's private comes back. */
   setPrivate(on) {
     this.#send([{ t: "private", on }]);
+  }
+
+  /** The Account's Transcripts are paused until `resumes` (ms since 1970): from `paused` or a 429. */
+  pause(resumes) {
+    // By the service's clock (protocol, "Transcripts Paused") when the page gives one: a paired
+    // browser's now() carries the offset it learnt from Date. Joined by name it signs nothing, so it
+    // has only its own clock: one that's early clears the line early, and the next Turn's 429 sets it again.
+    const left = resumes - this.now();
+    if (left <= 0) return this.#resume();
+    this.paused = resumes;
+    this.#timer("resume", left, () => this.#resume());
+    this.#refresh();
+  }
+
+  #resume() {
+    this.#clearTimer("resume");
+    if (this.paused == null) return;
+    this.paused = null;
+    this.#refresh();
+  }
+
+  /**
+   * The Account is closed (RFC 0008): a close with `closed` (60 s), or a 423 the page got, with
+   * its wait. Off the Channel, quietly, with no reason shown; the Channel name stays.
+   */
+  accountClosed(retryMs = CLOSED_WAIT_MS) {
+    const wait = this.gate.closed(retryMs);
+    this.shut = true;
+    const ws = this.ws;
+    if (ws) {
+      this.#teardown();
+      ws.close(1000);
+    }
+    this.signing = null;
+    this.#clearTimer("grace");
+    this.#clearTimer("reconnect");
+    this.note = "";
+    this.dropNote = "";
+    if (this.running) {
+      if (this.connectUrl) this.onListStale?.("closed"); // the page's list waits for the gate
+      else this.#timer("reconnect", wait, () => this.#connect());
+    }
+    this.#refresh();
+  }
+
+  /** The page's list came while closed: the Account is open, so join now. CLOSED until it does. */
+  reopen() {
+    if (!this.running || !this.shut || this.ws || this.signing) return;
+    this.attempt = 0;
+    this.#clearTimer("reconnect");
+    this.#connect();
+  }
+
+  /** A check while closed: by reference the page's list, by name a join. */
+  #check(why) {
+    if (this.connectUrl) return this.onListStale?.(why);
+    if (this.ws || this.signing) return;
+    this.#clearTimer("reconnect");
+    this.#connect();
   }
 
   view() {
@@ -158,14 +263,26 @@ export class Radio {
       note: this.note,
       framesHeard: this.framesHeard,
       private: this.private,
+      paused: this.paused,
+      closed: this.shut,
     };
   }
 
   #connect() {
     if (!this.running) return;
+    if (!this.connectUrl) return this.#open(channelUrl(this.base, this.channel, this.token, this.name));
+    const attempt = (this.signing = {}); // a stop, or another connect, while signing drops this one
+    this.connectUrl().then(
+      (url) => { if (this.running && this.signing === attempt) this.#open(url); },
+      (e) => { if (this.running && this.signing === attempt) { this.signing = null; this.#dropped(`Couldn't sign the join (${e.message})`); } },
+    );
+  }
+
+  #open(url) {
+    this.signing = null;
     // The subprotocol agrees the version before anything is sent. A browser fails the
     // connection itself if the service answers one we didn't offer, or none.
-    const ws = new this.WebSocketImpl(channelUrl(this.base, this.channel, this.token, this.name), [SUBPROTOCOL]);
+    const ws = new this.WebSocketImpl(url, [SUBPROTOCOL]);
     ws.binaryType = "arraybuffer";
     this.ws = ws;
     this.version = null;
@@ -182,14 +299,20 @@ export class Radio {
     };
     ws.onclose = (e) => {
       if (ws !== this.ws) return;
+      const wasJoined = this.you !== 0;
+      if (e.reason === "closed") return this.accountClosed(); // RFC 0008: 60 s, since a close carries no Retry-After
       this.#dropped(e.code ? `closed (${e.code})` : "closed");
+      if (!this.connectUrl) return;
+      if (e.reason === "archived" || e.reason === "deleted" || e.reason === "removed") this.onListStale?.(e.reason);
+      else if (!wasJoined) this.onListStale?.("refused");
     };
     // A browser can't see the HTTP status of a refused WebSocket, only that it failed.
     ws.onerror = () => {};
     this.#refresh();
   }
 
-  #dropped(why) {
+  /** Off the Channel: the connection, the Turn and the Members go. Says whether it was a Member. */
+  #teardown() {
     this.ws = null;
     this.#clearTimer("ping");
     this.#clearTimer("pong");
@@ -204,6 +327,20 @@ export class Radio {
     this.talker = null;
     this.waiting = false;
     this.sink?.end?.(null);
+    return wasMember;
+  }
+
+  #dropped(why) {
+    const wasMember = this.#teardown();
+    if (this.running && this.shut) {
+      // A join that failed while closed: no reason shown. By name the join was the check, so the
+      // next, a press's included, is a minute on (longer than the backoff's 30 s); by reference,
+      // once the page's list said it's open, it joins with the usual backoff.
+      this.note = "";
+      const wait = this.connectUrl ? backoffMs(this.attempt++) : this.gate.closed(CLOSED_WAIT_MS);
+      this.#timer("reconnect", wait, () => this.#connect());
+      return this.#refresh();
+    }
     if (!this.running) {
       this.note = why;
       return this.#refresh();
@@ -256,6 +393,8 @@ export class Radio {
       case "joined":
         if (m.v !== this.version) return this.#protocolError(`joined says v ${m.v} on ${SUBPROTOCOL}`);
         this.attempt = 0; // only a good joined resets the backoff, so a faulty service is retried ever more slowly
+        this.shut = false; // open again: the line goes, quietly
+        this.gate.opened();
         this.#clearTimer("grace");
         this.you = m.you;
         this.turn.sender = m.you;
@@ -263,6 +402,8 @@ export class Radio {
         for (const [id, n] of this.members) if (n) this.names.set(id, n);
         this.talker = m.talking ?? null;
         this.private = m.private === true;
+        this.#clearTimer("resume");
+        this.paused = null; // if the Account is still paused, a paused follows the transcripts
         this.note = "";
         if (this.buttonDown) this.note = "Let go and press again to talk";
         break;
@@ -312,7 +453,7 @@ export class Radio {
           } else {
             t?.ended(); // the end of a Turn we'd already let go of
           }
-          if (t?.sent.length && !this.private && !t.wasPrivate) this.onSent?.({ who: this.you, spurt: t.spurt, frames: t.sent });
+          if (t?.sent.length && !this.private && !t.wasPrivate && this.paused == null) this.onSent?.({ who: this.you, spurt: t.spurt, frames: t.sent });
           this.#pump();
         } else {
           this.note = endNote(this.members.get(m.who), m.reason);
@@ -333,6 +474,13 @@ export class Radio {
         break;
       case "transcripts":
         this.onTranscripts?.(keptList(m.list));
+        return;
+      case "channels": // RFC 0004: this Radio's Channel list changed; it carries nothing more
+        if (this.connectUrl) this.onListStale?.("channels");
+        return;
+      case "paused":
+        if (m.on === true && Number.isFinite(m.resumes)) return this.pause(m.resumes);
+        if (m.on === false) this.#resume();
         return;
       default:
         return; // unknown types are ignored, so later versions can add them
@@ -359,6 +507,7 @@ export class Radio {
 
   #refresh() {
     if (!this.you) {
+      if (this.shut) return this.#show(STATES.CLOSED); // whatever the button does
       if (this._t_grace) return; // a short drop: the screen stays as it was
       // NOT CONNECTED is for a press with no connection, for as long as the button is down.
       const pressed = this.buttonDown && this.status === STATES.NOT_CONNECTED;

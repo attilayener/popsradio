@@ -19,8 +19,8 @@
 //
 // Answers: 200 {"text": …}, 401 wrong token, 400 not a WAV or a bad channel, ref, who
 // or spurt, 409 the Channel is Private, 413 over 62 s of codec 0 audio, 405 not
-// POST, 502 if Whisper fails. By reference: the signature's 400, 401, 403 `not paired`
-// or 410 `removed`, and 404 for a reference that is unknown or archived. The Channel is
+// POST, 502 if Whisper fails. By reference: the signature's 400, 401, 403 `Not paired`
+// or 410 `Removed`, and 404 for a reference that is unknown or archived. The Channel is
 // looked up in the Radio's own Account (#334), so another Account's Channel answers as
 // one in no Account: 400 by name, 404 by reference. CORS lets the site call it.
 //
@@ -34,6 +34,11 @@
 // 200 counts its seconds against the Account, with a Channel or without; the one that
 // takes the Account to its quota is transcribed in full, and then every Channel of the
 // Account hears {"t":"paused"}.
+//
+// While a Steward has the Account suspended (#343), or an Owner is deleting it (#345), the
+// Account is closed (#447, RFC 0008): 423 {"error":"Account closed"} with Retry-After: 60,
+// with or without a Channel, after the credential and before the parameters, the Channel,
+// Private's 409 and the quota's 429. An unsigned Turn's audio is never read.
 //
 // GET /transcripts?token=<token>&channel=<channel>&before=<at> (protocol,
 // "Transcripts", #119): {"list": […]}, up to 20 of the Channel's kept Transcripts
@@ -51,6 +56,7 @@ import { accountOf, registerOf } from "./which-account.ts";
 import { MODEL, turnWords } from "./words.ts";
 import { now } from "./clock.ts";
 import { audioMs, tellPaused } from "./quota.ts";
+import { ACCOUNT_CLOSED, CLOSED_STATUS, RETRY_AFTER } from "./closed.ts";
 
 // The longest Turn: 60 s from the grant (the service's limit), up to 1 s of Pre-roll
 // from before it, and a second spare, at 16 kHz mono 16-bit.
@@ -82,6 +88,19 @@ function json(body: object, status: number, request: Request, headers: Record<st
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...cors(request), ...headers } });
 }
 
+/** 423 `Account closed` with Retry-After (#447, RFC 0008). */
+const closedAnswer = (request: Request) => json({ error: ACCOUNT_CLOSED }, CLOSED_STATUS, request, RETRY_AFTER);
+
+/**
+ * 423 if the Radio's Account is closed, else `bad`: for a request whose parameters break the
+ * rules, as the Account comes before the parameters in /transcribe's order (docs/protocol.md).
+ * The signature's own 400s, from the identity seam, come before both.
+ */
+async function closedOr(who: Identity, env: Env, request: Request, bad: Response): Promise<Response> {
+  const account = await accountOf(who, env);
+  return account !== null && (await registerOf(env, account).closed()) ? closedAnswer(request) : bad;
+}
+
 /**
  * The Channel's object the request names, and its Account, looked up in the asking Radio's
  * own Account (#334), or the answer that refuses it. By reference (RFC 0004) it must be a
@@ -102,6 +121,7 @@ async function channelOf(who: Identity, at: Where, env: Env, request: Request): 
   const reg = registerOf(env, account);
   const found = at.ref !== undefined ? await reg.resolveRef(at.ref) : await reg.resolve(at.channel);
   if (typeof found !== "string") return { object: found.object, account };
+  if (found === "closed") return closedAnswer(request);
   return json({ error: found === "archived" ? "The Channel is archived" : "No such Channel" }, at.ref !== undefined ? 404 : 400, request);
 }
 
@@ -119,18 +139,20 @@ export async function transcribe(request: Request, env: Env, url: URL): Promise<
   const target = transcriptTarget(url.searchParams);
   if (target === null || target === "bad") {
     if (who.kind !== "radio") return json({ error: "Unauthorised" }, 401, request);
-    if (target === "bad") return json({ error: "Bad channel, ref, who or spurt" }, 400, request);
+    if (target === "bad") return closedOr(who, env, request, json({ error: "Bad channel, ref, who or spurt" }, 400, request));
   }
   const object = target && (await channelOf(who, target, env, request));
   if (object instanceof Response) return object;
   const account = object ? object.account : await accountOf(who, env);
   if (account === null) return json({ error: "No such Account" }, 404, request);
+  const reg = registerOf(env, account);
+  // With a Channel, resolving it said so already; with none, the Account is asked (#447).
+  if (!object && (await reg.closed())) return closedAnswer(request);
   const channel = object && env.CHANNEL.get(env.CHANNEL.idFromName(object.object));
   const isPrivate = () => json({ error: "The Channel is Private" }, 409, request);
   if (await channel?.isPrivate()) return isPrivate();
 
   // The quota (#342, RFC 0007), decided by the Account's use as the POST arrives.
-  const reg = registerOf(env, account);
   const arrived = now(env);
   const resumes = await reg.pausedUntil(arrived);
   if (resumes !== null) {
@@ -169,7 +191,7 @@ export async function transcripts(request: Request, env: Env, url: URL): Promise
   if (request.method !== "GET") return json({ error: "GET only" }, 405, request);
   const who = await identify(request, env);
   const query = transcriptsQuery(url.searchParams);
-  if (query === "bad") return who.kind === "radio" ? json({ error: "Bad channel, ref or before" }, 400, request) : json({ error: "Unauthorised" }, 401, request);
+  if (query === "bad") return who.kind === "radio" ? closedOr(who, env, request, json({ error: "Bad channel, ref or before" }, 400, request)) : json({ error: "Unauthorised" }, 401, request);
   const found = await channelOf(who, query, env, request);
   if (found instanceof Response) return found;
   const channel = env.CHANNEL.get(env.CHANNEL.idFromName(found.object));

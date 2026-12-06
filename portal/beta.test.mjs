@@ -3,6 +3,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { betaApi, BetaError, NOT_STEWARD, SIGNED_OUT, statusText, placeText, groupText, emptyText, recordText, shortId } from "./beta.js";
 import { filtered, statusChoices, countryChoices, answerRows, decisions, decisionText, decidedText, noteProblem, idFromHash, STATUSES } from "./beta.js";
+import { inviteActions, inviteActionText, inviteStateText, invitedText, revokedText, revokeInviteWarning, INVITED_NOTE } from "./beta.js";
+import { accountTitle, usageRows, accountStatus, quotaProblem, quotaMinutes, accountActions, suspendWarning, suspendedText, restoredText as accountRestoredText, quotaSetText, deletionText, erasedText } from "./beta.js";
 
 const A = { id: "0123456789abcdef0123456789abcdef", made: "2026-12-05T01:00:00.000Z", changed: "2026-12-05T01:00:00.000Z", status: "new", name: "Pat", email: "pat@example.com", country: "NZ", city: "Dunedin", group: "family", size: 6 };
 
@@ -137,4 +139,152 @@ test("the Steward record words each action", () => {
   assert.equal(e("steve@example.com", "approved"), "steve@example.com approved: Pat's Application");
   assert.equal(e("applicant", "withdrawn"), "The applicant withdrew: Pat's Application");
   assert.equal(e("service", "erased"), "The service erased: Pat's Application");
+});
+
+// Inviting an applicant (#333).
+
+const INVITE = { id: "9".repeat(32), email: "pat@example.com", role: "owner", by: "steve@example.com", made: "2026-12-05T01:00:00.000Z", expires: "2026-12-12T01:00:00.000Z", state: "pending" };
+
+test("the Invite calls: invite, resend and revoke, each by the Application's id", async () => {
+  const { f, calls } = fake(() => ({ status: 200, body: { ...INVITE, link: "https://x/portal/?invite=t", emailed: false } }));
+  const api = betaApi(f);
+  assert.equal((await api.invite(A.id)).link, "https://x/portal/?invite=t");
+  await api.resend(A.id);
+  await api.revokeInvite(A.id);
+  assert.deepEqual(calls, [
+    [`/portal/api/beta/applications/${A.id}/invite`, "POST", undefined],
+    [`/portal/api/beta/applications/${A.id}/invite/resend`, "POST", undefined],
+    [`/portal/api/beta/applications/${A.id}/invite`, "DELETE", undefined],
+  ]);
+  const refused = betaApi(fake(() => ({ status: 409, body: { error: "Only an approved Application can be invited" } })).f);
+  await assert.rejects(refused.invite(A.id), { message: "Only an approved Application can be invited", status: 409 });
+});
+
+test("the Invite controls: invite an approved one; resend or revoke an invited one's Invite; nothing otherwise", () => {
+  assert.deepEqual(inviteActions({ status: "approved", invite: null }), ["invite"]);
+  assert.deepEqual(inviteActions({ status: "invited", invite: INVITE }), ["resend", "revoke"]);
+  assert.deepEqual(inviteActions({ status: "invited", invite: { ...INVITE, state: "expired" } }), ["resend", "revoke"]);
+  assert.deepEqual(inviteActions({ status: "invited", invite: { ...INVITE, state: "used" } }), []);
+  for (const s of ["new", "declined", "joined", "withdrawn"]) assert.deepEqual(inviteActions({ status: s, invite: null }), [], s);
+  assert.deepEqual(["invite", "resend", "revoke"].map(inviteActionText), ["Send an Invite", "Resend", "Revoke…"]);
+});
+
+test("what the Invite controls say: where the Invite is, and what's next", () => {
+  const now = new Date("2026-12-06T01:00:00.000Z");
+  assert.equal(inviteStateText(INVITE, now), "Invited pat@example.com to start an Account. Expires in 6 days.");
+  assert.equal(inviteStateText({ ...INVITE, state: "expired" }, now), "The Invite to pat@example.com has expired. Resend it for a new link that lasts 7 days, or revoke it.");
+  assert.equal(inviteStateText({ ...INVITE, state: "used" }, now), "pat@example.com has used the Invite.");
+  assert.equal(INVITED_NOTE, "To decline it, revoke the Invite first.");
+  assert.equal(revokeInviteWarning({ name: "Pat" }), "Revoke Pat's Invite? Its link stops working, and the Application goes back to Approved.");
+});
+
+test("once it's sent: emailed, or the link to copy; a resend says the old link is dead", () => {
+  assert.equal(invitedText({ email: "pat@example.com", emailed: true }), "Emailed an Invite to pat@example.com. It works once, within 7 days. You can copy its link too:");
+  assert.equal(invitedText({ email: "pat@example.com", emailed: false }), "Email isn't set up yet, so copy this link and send it to pat@example.com yourself. It works once, within 7 days, and only for them:");
+  assert.equal(invitedText({ email: "pat@example.com", emailed: true }, true), "Emailed a new link to pat@example.com. The old one no longer works. You can copy it too:");
+  assert.equal(invitedText({ email: "pat@example.com", emailed: false }, true), "Email isn't set up yet, so copy this new link and send it to pat@example.com yourself. The old one no longer works:");
+  assert.equal(revokedText({ name: "Pat" }), "Revoked Pat's Invite. The Application is approved again.");
+});
+
+test("the Steward record words the Invite's actions", () => {
+  const e = (action) => recordText({ at: A.made, by: "steve@example.com", action, application: A.id }, new Map([[A.id, "Pat's Application"]]));
+  assert.equal(e("invited"), "steve@example.com sent an Invite: Pat's Application");
+  assert.equal(e("resent"), "steve@example.com resent the Invite: Pat's Application");
+  assert.equal(e("revoked"), "steve@example.com revoked the Invite: Pat's Application");
+});
+
+// The Accounts view (#343): usage counts only, the quota, and suspending and restoring.
+
+const ACCOUNT = {
+  account: "9f2c4e1a7b3d5f60819a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f70",
+  created: "2026-11-29T01:00:00.000Z",
+  suspended: false,
+  radios: 2,
+  channels: 4,
+  archived: 1,
+  persons: 5,
+  today: { turns: 3, seconds: 95 },
+  week: { turns: 12, seconds: 610 },
+  quota: { minutes: 15, usedSeconds: 95, paused: false, resumes: Date.parse("2026-12-06T00:00:00Z") },
+};
+
+test("the Accounts view asks for the Accounts, sets a quota, and suspends and restores by the Account's id", async () => {
+  const { f, calls } = fake((url) => ({ body: url.endsWith("/accounts") ? { list: [ACCOUNT], erased: [] } : ACCOUNT }));
+  const api = betaApi(f);
+  assert.deepEqual(await api.accounts(), { list: [ACCOUNT], erased: [] });
+  await api.setQuota("id(a b)", 30);
+  await api.suspend("id(a b)");
+  await api.restore("id(a b)");
+  assert.deepEqual(calls, [
+    ["/portal/api/beta/accounts", "GET", undefined],
+    ["/portal/api/beta/accounts/id(a%20b)/quota", "PUT", { minutes: 30 }],
+    ["/portal/api/beta/accounts/id(a%20b)/suspend", "POST", undefined],
+    ["/portal/api/beta/accounts/id(a%20b)/restore", "POST", undefined],
+  ]);
+});
+
+test("an Account is named by its id, short, since the view shows nothing else of it", () => {
+  assert.equal(accountTitle(ACCOUNT), "Account 9f2c4e1a");
+});
+
+test("an Account's counts, as label and value: never a name or an email", () => {
+  assert.deepEqual(usageRows(ACCOUNT), [
+    ["Radios", "2"],
+    ["Channels", "4, and 1 archived"],
+    ["Persons", "5"],
+    ["Today", "3 Turns, 2 of 15 minutes"],
+    ["Last 7 days", "12 Turns, 10 minutes"],
+  ]);
+  const quiet = { ...ACCOUNT, radios: 1, channels: 1, archived: 0, persons: 1, today: { turns: 1, seconds: 20 }, week: { turns: 0, seconds: 0 }, quota: { ...ACCOUNT.quota, minutes: 1 } };
+  assert.deepEqual(usageRows(quiet).map(([, v]) => v), ["1", "1", "1", "1 Turn, under 1 of 1 minute", "No Turns"]);
+});
+
+test("an Account's status: open, Transcripts paused, or suspended, which wins", () => {
+  assert.deepEqual(accountStatus(ACCOUNT), { key: "open", text: "Open" });
+  const paused = { ...ACCOUNT, quota: { ...ACCOUNT.quota, paused: true } };
+  assert.deepEqual(accountStatus(paused), { key: "paused", text: "Transcripts paused" });
+  assert.deepEqual(accountStatus({ ...paused, suspended: true }), { key: "suspended", text: "Suspended" });
+});
+
+test("a quota as typed: a whole number of minutes, 0 to 1440", () => {
+  assert.equal(quotaProblem("30"), null);
+  assert.equal(quotaProblem(" 0 "), null);
+  assert.equal(quotaProblem("1440"), null);
+  for (const bad of ["", "1441", "-1", "1.5", "ten"]) assert.equal(quotaProblem(bad), "Give a whole number of minutes, 0 to 1440.", bad);
+  assert.equal(quotaMinutes(" 45 "), 45);
+});
+
+test("suspending asks first, and says what it does; restoring says it's open again", () => {
+  assert.deepEqual(accountActions(ACCOUNT), ["suspend"]);
+  assert.deepEqual(accountActions({ ...ACCOUNT, suspended: true }), ["restore"]);
+  assert.equal(
+    suspendWarning(ACCOUNT),
+    "Suspend Account 9f2c4e1a? Its Radios are disconnected and can't join its Channels, and its Persons can't use the Portal, until a Steward restores it.",
+  );
+  assert.equal(suspendedText(ACCOUNT), "Suspended Account 9f2c4e1a.");
+  assert.equal(accountRestoredText(ACCOUNT), "Restored Account 9f2c4e1a. Its Radios can join again.");
+  assert.equal(quotaSetText({ ...ACCOUNT, quota: { ...ACCOUNT.quota, minutes: 30 } }), "Account 9f2c4e1a's quota is now 30 minutes a day.");
+});
+
+test("the Steward record says what was done to an Account, by its short id", () => {
+  const base = { at: ACCOUNT.created, by: "stew@example.com", account: ACCOUNT.account };
+  assert.equal(recordText({ ...base, action: "set quota", minutes: 30, from: 15 }), "stew@example.com set the quota from 15 to 30 minutes: Account 9f2c4e1a");
+  assert.equal(recordText({ ...base, action: "suspended" }), "stew@example.com suspended: Account 9f2c4e1a");
+  assert.equal(recordText({ ...base, action: "restored" }), "stew@example.com restored: Account 9f2c4e1a");
+  // An Account an Owner deleted, erased 30 days on (#345), by the service.
+  assert.equal(recordText({ ...base, by: "service", action: "erased" }), "The service erased: Account 9f2c4e1a");
+});
+
+test("an Account an Owner is deleting (#345) says so, and when it's erased: dates only", () => {
+  const deleting = { ...ACCOUNT, deleting: { started: "2026-12-05T21:14:00.000Z", erases: "2027-01-04T21:14:00.000Z" } };
+  assert.deepEqual(accountStatus(deleting), { key: "deleting", text: "Being deleted" });
+  assert.deepEqual(accountStatus({ ...deleting, suspended: true }), { key: "suspended", text: "Suspended" }, "a Steward's suspension still shows");
+  assert.equal(deletionText(ACCOUNT), null);
+  assert.equal(deletionText(deleting, "en-NZ", "UTC"), "Its Owner is deleting it: it's erased on 4 January 2027, unless they cancel first.");
+  assert.equal(deletionText({ ...deleting, suspended: true }, "en-NZ", "UTC"), "Its Owner is deleting it: it's erased on 4 January 2027, unless they cancel first. Restoring it leaves it closed until then.");
+});
+
+test("an erased Account is all the directory keeps: its id, when it began, was deleted and was erased", () => {
+  const e = { account: ACCOUNT.account, created: "2026-11-29T01:00:00.000Z", deletionStarted: "2026-12-05T21:14:00.000Z", erased: "2027-01-04T21:14:00.000Z" };
+  assert.equal(erasedText(e, "en-NZ", "UTC"), "Account 9f2c4e1a: began 29 November 2026, deleted 5 December 2026, erased 4 January 2027.");
 });

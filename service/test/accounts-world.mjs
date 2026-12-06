@@ -24,6 +24,9 @@ const { Directory } = await import("../src/directory.ts");
 const worker = (await import("../src/index.ts")).default;
 
 export const TOKEN = "the-test-token";
+/** The service's sender, as the EMAIL_FROM var gives it, and stand-ins for the MAILJET_API_KEY and MAILJET_SECRET_KEY secrets (#496). */
+export const SENDER = "popsradio@example.com";
+export const MAILJET_KEYS = { MAILJET_API_KEY: "mj-test-key", MAILJET_SECRET_KEY: "mj-test-secret" };
 const TEAM = "team.cloudflareaccess.com";
 const AUD = "aud-of-the-portal-app";
 
@@ -40,12 +43,32 @@ globalThis.fetch = async (url) => {
 const b64url = (bytes) => Buffer.from(bytes).toString("base64url");
 const part = (o) => b64url(new TextEncoder().encode(JSON.stringify(o)));
 
-/** An Access token for `claims`, such as {email} or {common_name} for a service token. */
-export async function accessToken(claims) {
+/** The "Pop's Radio sign-in" Access app's audience (#319, #321), apart from the Portal's. */
+export const SIGN_IN_AUD = "aud-of-the-sign-in-app";
+
+/** An Access token for `claims`, such as {email} or {common_name} for a service token. `key`: sign with another key instead. */
+export async function accessToken(claims, { key = pair.privateKey } = {}) {
   const now = Math.floor(Date.now() / 1000);
   const head = `${part({ alg: "RS256", kid: "k1", typ: "JWT" })}.${part({ aud: [AUD], iss: `https://${TEAM}`, iat: now, exp: now + 3600, ...claims })}`;
-  const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, new TextEncoder().encode(head));
+  const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(head));
   return `${head}.${b64url(new Uint8Array(sig))}`;
+}
+
+/** An Access token from the sign-in app (#321) for `email`, as Access hands it to POST /radio/sign-in. `claims` override any. */
+export const signInToken = (email, claims = {}, opts) => accessToken({ aud: [SIGN_IN_AUD], email, ...claims }, opts);
+
+/** ctx.storage.transactionSync, on Node's SQLite: `fn` whole, or rolled back if it throws (#336). */
+function transaction(s, fn) {
+  s.exec("SAVEPOINT tx");
+  try {
+    const r = fn();
+    s.exec("RELEASE tx");
+    return r;
+  } catch (e) {
+    s.exec("ROLLBACK TO tx");
+    s.exec("RELEASE tx");
+    throw e;
+  }
 }
 
 /** The id the stand-in namespace gives the object named `name`, as `idFromName(name).toString()` would. */
@@ -58,7 +81,7 @@ export const FIRST = idOf("account");
  * storage by id, and `transcripts` each Channel object's kept Transcripts by its name;
  * pass in another world's to carry them over.
  */
-export function world(vars = {}, { stores = new Map(), transcripts = new Map(), channelCalls = [] } = {}) {
+export function world(vars = {}, { stores = new Map(), transcripts = new Map(), channelCalls = [], hints = new Map(), made = { n: 0 } } = {}) {
   const sql = (id) => {
     if (!stores.has(id)) stores.set(id, sqlStorage());
     return stores.get(id);
@@ -67,8 +90,27 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
   /** When each object's alarm is set for (#332: the directory's, for erasing Applications). */
   const alarms = { directory: null };
   let dir = null;
-  /** The outbox's recording stand-in (#338): every email the service would send, in order. */
-  const outbox = { sent: [], up: true, send: async (email) => (outbox.up ? (outbox.sent.push(email), true) : false) };
+  /**
+   * The recording stand-in for Mailjet's Send API (#338, #496): every email the outbox
+   * sent, in order, as {from, to, subject, text, html}, and each request as Mailjet got it
+   * in `requests`. While not `up`, it answers 201 with the message's Status "error", as
+   * Mailjet does for a message it won't send. `fetch` may be replaced, say to throw as a
+   * network failure does.
+   */
+  const outbox = {
+    sent: [],
+    requests: [],
+    up: true,
+    async fetch(url, init) {
+      const body = JSON.parse(init.body);
+      outbox.requests.push({ url, method: init.method, headers: init.headers, body });
+      if (!outbox.up) return Response.json({ Messages: [{ Status: "error", Errors: [{ ErrorCode: "send-0008", StatusCode: 403 }] }] }, { status: 201 });
+      for (const m of body.Messages) {
+        outbox.sent.push({ from: m.From.Email, to: m.To[0].Email, subject: m.Subject, text: m.TextPart, html: m.HTMLPart });
+      }
+      return Response.json({ Messages: body.Messages.map((m) => ({ Status: "success", To: [{ Email: m.To[0].Email, MessageUUID: "u", MessageID: 1 }] })) }, { status: 201 });
+    },
+  };
   /**
    * The stand-in clock for Invites (#338): `clock.ahead` ms past the real time, or `clock.at`
    * when set, for a quota's day (#342). Access tokens keep the real time.
@@ -78,9 +120,12 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
   const turnstile = { up: true, seen: [], verify: async (token, ip) => (turnstile.seen.push([token, ip]), turnstile.up ? token === "good" : null) };
   const env = {
     TURNSTILE: turnstile,
-    OUTBOX: outbox,
+    MAILJET: (url, init) => outbox.fetch(url, init),
+    ...MAILJET_KEYS,
+    EMAIL_FROM: SENDER,
     CLOCK: () => clock.at ?? Date.now() + clock.ahead,
     ACCESS_AUD: AUD,
+    SIGN_IN_AUD,
     ACCESS_TEAM_DOMAIN: TEAM,
     TEST_TOKEN: TOKEN,
     ADMIN_PLACEHOLDER: "on",
@@ -90,19 +135,25 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
     ACCOUNT: {
       idFromName: (name) => ({ toString: () => idOf(name) }),
       idFromString: (id) => id,
-      get(id) {
+      /** A new Account's id (#336): a new object's, never one that exists. */
+      newUniqueId: () => ({ toString: () => idOf(`unique-${++made.n}`) }),
+      get(id, options) {
         assert.equal(typeof id, "string", "a register is reached by its Account's id");
+        // The location hint each object was first got with (#336): only the first get() places it.
+        if (!hints.has(id)) hints.set(id, options?.locationHint ?? null);
         if (!registers.has(id)) registers.set(id, new Account({ storage: { sql: sql(id) } }, env));
         return registers.get(id);
       },
     },
     DIRECTORY: {
       idFromName: (name) => (assert.equal(name, "directory"), name),
-      get: () => (dir ??= new Directory({ storage: { sql: sql("directory"), setAlarm: async (at) => void (alarms.directory = at) } }, env)),
+      get: () => (dir ??= new Directory({ storage: { sql: sql("directory"), setAlarm: async (at) => void (alarms.directory = at), transactionSync: (fn) => transaction(sql("directory"), fn) } }, env)),
     },
     CHANNEL: {
       idFromName: (name) => name,
-      get: (object) => ({
+      get: (object, options) => (hints.has(object) || hints.set(object, options?.locationHint ?? null), {
+        place: async (region) => void channelCalls.push(["place", object, region]),
+        suspend: async (on) => void channelCalls.push(["suspend", object, on]),
         fetch: async (request) => (channelCalls.push(["join", object, new URL(request.url).searchParams.get("name")]), new Response(`joined ${object}`)),
         transcripts: async (before) => (transcripts.get(object) ?? []).filter((t) => t.at < before),
         isPrivate: async () => false,
@@ -112,19 +163,23 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
         erase: async () => (channelCalls.push(["erase", object]), void transcripts.delete(object)),
         radiosOn: async () => [],
         closeRadio: async (radio) => (channelCalls.push(["closeRadio", object, radio]), 0),
+        suspend: async (closed) => void channelCalls.push(["suspend", object, closed]),
       }),
     },
   };
 
   /** The Worker's answer to `path`, as the test token, a Person (`as` an email) or a service token (`as` `service:<id>`). */
-  async function call(path, { method = "GET", body, rawBody, as, token, headers = {} } = {}) {
+  async function call(path, { method = "GET", body, rawBody, as, token, headers = {}, cf } = {}) {
     const h = { ...headers };
     if (as) h["Cf-Access-Jwt-Assertion"] = await accessToken(as.startsWith("service:") ? { common_name: as.slice(8) } : { email: as });
     if (body !== undefined) h["Content-Type"] = "application/json";
     const url = new URL(`https://pops-api.chrisbarlow.nz${path}`);
     if (token) url.searchParams.set("token", token);
     const sent = rawBody ?? (body !== undefined ? JSON.stringify(body) : undefined);
-    return worker.fetch(new Request(url, { method, headers: h, ...(sent !== undefined && { body: sent }), ...(sent instanceof ReadableStream && { duplex: "half" }) }), env);
+    const request = new Request(url, { method, headers: h, ...(sent !== undefined && { body: sent }), ...(sent instanceof ReadableStream && { duplex: "half" }) });
+    // Where Cloudflare says the request came from (#336: an Account's default region).
+    if (cf) Object.defineProperty(request, "cf", { value: cf });
+    return worker.fetch(request, env);
   }
 
   /** Joins a Channel by name as the test token, as a Radio does; the object it reached, or the refusal. */
@@ -142,6 +197,8 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
     stores,
     transcripts,
     channelCalls,
+    /** The location hint each object (an Account's register, a Channel's object) was first got with, or null for none (#336). */
+    hints,
     outbox,
     clock,
     turnstile,
@@ -162,6 +219,6 @@ export function world(vars = {}, { stores = new Map(), transcripts = new Map(), 
       sql("directory").exec("INSERT INTO persons (who, account, role) VALUES (?, ?, ?)", who.toLowerCase(), account, role);
     },
     /** A fresh service over the same storage, as after a deploy. */
-    restart: (more = {}) => world({ ...vars, ...more }, { stores, transcripts, channelCalls }),
+    restart: (more = {}) => world({ ...vars, ...more }, { stores, transcripts, channelCalls, hints, made }),
   };
 }
