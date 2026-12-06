@@ -212,6 +212,23 @@ static esp_err_t page_form(httpd_req_t *req) {
     return httpd_resp_sendstr_chunk(req, NULL);
 }
 
+static bool in_sight(const char *ssid) {
+    for (int i = 0; i < s_network_count; i++)
+        if (!strcmp(s_networks[i], ssid)) return true;
+    return false;
+}
+
+/* A phone keyboard adds a space after a word it completes, so "Badgersden " arrives for
+ * Badgersden. Drop spaces at either end unless a network in sight has the name as typed. */
+static void trim_unless_in_sight(char *ssid) {
+    if (in_sight(ssid)) return;
+    char *start = ssid, *end = ssid + strlen(ssid);
+    while (*start == ' ') start++;
+    while (end > start && end[-1] == ' ') end--;
+    *end = '\0';
+    memmove(ssid, start, end - start + 1);
+}
+
 static esp_err_t page_join(httpd_req_t *req) {
     if (!from_access_point(req)) return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, NULL);
     char body[512];
@@ -223,7 +240,9 @@ static esp_err_t page_join(httpd_req_t *req) {
     }
     body[got] = '\0';
     char ssid[33], pass[65];
-    if (!form_value(body, "ssid", ssid, sizeof ssid) || !ssid[0] || !form_value(body, "pass", pass, sizeof pass) ||
+    bool got_ssid = form_value(body, "ssid", ssid, sizeof ssid);
+    if (got_ssid) trim_unless_in_sight(ssid);
+    if (!got_ssid || !ssid[0] || !form_value(body, "pass", pass, sizeof pass) ||
         (pass[0] && strlen(pass) < 8)) {
         httpd_resp_set_type(req, "text/html");
         return httpd_resp_sendstr(req, PAGE_HEAD "<p>That needs a Wi-Fi name, and a password of 8 characters or more"
