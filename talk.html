@@ -8,8 +8,8 @@
 <meta name="robots" content="noindex">
 <link rel="icon" type="image/svg+xml" href="images/favicon.svg">
 <!-- ?v=: bump when talk/talk.css or talk/talk.js changes, so a browser holding the old copy (GitHub Pages caches 10 min) fetches the new one with the new page. -->
-<link rel="stylesheet" href="talk/talk.css?v=449">
-<script type="module" src="talk/talk.js?v=449"></script>
+<link rel="stylesheet" href="talk/talk.css?v=503">
+<script type="module" src="talk/talk.js?v=503"></script>
 <!-- Which codec this browser sends (#56): codec 0 (raw PCM) unless switched on. Open
      talk.html?codec=1 to send Opus (codec 1), talk.html?codec=0 to go back; either is
      remembered in this browser (localStorage talk-codec) and holds from the next Turn.
@@ -60,10 +60,11 @@
     <label id="name-label">Your name <input id="name" name="name" maxlength="32" required autocomplete="nickname"></label>
     <label id="channel-label">Channel <input id="channel" name="channel" maxlength="32" required pattern="[a-z0-9\-]{1,32}" value="family"></label>
     <label id="pick-label" hidden>Channel <select id="pick" name="pick"></select></label>
-    <!-- TEMPORARY(hack day): the shared test token, kept in this browser's localStorage only. -->
-    <label>Test token <input id="token" name="token" type="password" required autocomplete="off"></label>
+    <!-- TEMPORARY(hack day): the shared test token, kept in this browser's localStorage only.
+         Only joining by name asks for it: a paired or signed-in Radio's signature is enough (#503). -->
+    <label id="token-label">Test token <input id="token" name="token" type="password" required autocomplete="off"></label>
     <button type="submit">Join</button>
-    <p class="small">The token stays in this browser. Ask Chris for it.</p>
+    <p id="token-note" class="small">The token stays in this browser. Ask Chris for it.</p>
     <p id="signed-in" class="small" hidden><span id="signed-in-line"></span> · <button class="sign-out quiet" type="button">Sign out</button></p>
   </form>
 

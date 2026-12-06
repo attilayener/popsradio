@@ -85,8 +85,9 @@ const intro = await evaluate(`document.getElementById("intro").textContent`);
 log("3. list offered:", options, "|", intro);
 await shot("talk-e2e-list.png");
 
-// 4. Join by reference (the Join tap).
-await evaluate(`document.getElementById("token").value = ${JSON.stringify(TOKEN)}; document.getElementById("setup").requestSubmit(); true`);
+// 4. Join by reference (the Join tap), with no test token: the signature is enough (#503).
+if (!(await evaluate(`document.getElementById("token-label").hidden`))) throw new Error("the paired setup asks for the test token");
+await evaluate(`document.getElementById("token").value = ""; document.getElementById("setup").requestSubmit(); true`);
 await until(`document.getElementById("word").textContent === "READY"`);
 log("4. joined:", await evaluate(`document.getElementById("where").textContent`));
 const joinLine = (await evaluate(`talkDebug.radio().ws.url`)).replace(/token=[^&]*/, "token=…");

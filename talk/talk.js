@@ -491,8 +491,8 @@ function showPairedSetup({ radio: name, list }) {
   $("channel").required = false;
   $("pick-label").hidden = false;
   $("pick").replaceChildren(...list.map((c) => new Option(c.name, c.ref, false, c.ref === ref)));
-  // TEMPORARY(hack day): the shared test token lives in localStorage, never in the repo.
-  $("token").value = store.get("token");
+  // No test token here (#503): by reference the service takes the Radio's signature on its own.
+  showToken(false);
   $("signed-in").hidden = !signedIn;
   $("signed-in-line").textContent = signedIn ? signedInLine(signedIn) : "";
 }
@@ -511,9 +511,19 @@ function showSetup() {
   $("pick-label").hidden = true;
   $("name").value = store.get("name");
   $("channel").value = params.get("channel") || store.get("channel") || "family";
-  // TEMPORARY(hack day): the shared test token lives in localStorage, never in the repo.
-  $("token").value = store.get("token");
+  showToken(true);
   $("signed-in").hidden = true;
+}
+
+/**
+ * TEMPORARY(hack day): the shared test token, kept in localStorage, never in the repo. Only
+ * joining by name asks for it; a paired or signed-in Radio signs with its own key (#503).
+ */
+function showToken(asked) {
+  $("token").value = store.get("token");
+  $("token").required = asked;
+  $("token-label").hidden = !asked;
+  $("token-note").hidden = !asked;
 }
 
 /**

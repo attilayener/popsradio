@@ -139,8 +139,9 @@ const options = await until(`${showing("setup")} && [...document.getElementById(
 log("5. Owner gives Pat", name, given.status, "→ offered:", options, "|", await text("intro"), "|", await text("signed-in-line"));
 await shot("talk-sign-in-5-channels.png");
 
-// 6. Join by reference, send a Turn, play one.
-await evaluate(`document.getElementById("token").value = ${JSON.stringify(TOKEN)}; document.getElementById("setup").requestSubmit(); true`);
+// 6. Join by reference, with no test token (#503), send a Turn, play one.
+if (!(await evaluate(`document.getElementById("token-label").hidden`))) throw new Error("the signed-in setup asks for the test token");
+await evaluate(`document.getElementById("token").value = ""; document.getElementById("setup").requestSubmit(); true`);
 await until(`document.getElementById("word").textContent === "READY"`);
 log("6. joined:", await text("where"), "| join URL:", (await evaluate(`talkDebug.radio().ws.url`)).replace(/token=[^&]*/, "token=…").replace(/sig=.*/, "sig=…"));
 const other = radio(name, "Laptop");
