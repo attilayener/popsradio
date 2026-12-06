@@ -157,10 +157,16 @@ const secondKey = await keyPub();
 log("8. removed:", del.status, "→ pairing screen, code", code2, "| new key:", secondKey !== firstKey, secondKey.slice(0, 8) + "…");
 await shot("talk-e2e-repairing.png");
 
-// 9. Unpaired again, a ?channel= link still joins by name, and says pairing is the way in.
+// 9. Unpaired again, a Channel's link from the Portal (?channel=) shows the pairing screen and
+// its sign-in, naming the Channel (#503); its "by name" link joins by name, with the token.
 await cdp("Page.navigate", { url: `${PAGE}&channel=${name}` });
-await until(`!document.getElementById("setup").hidden`, 10000);
-log("9. unpaired, ?channel=:", await evaluate(`document.getElementById("intro").textContent`));
+const forChannel = await until(`!document.getElementById("pairing").hidden && !document.getElementById("for-channel").hidden && document.getElementById("for-channel").textContent`, 10000);
+if (!forChannel.includes(`#${name}`)) throw new Error(`the pairing screen names the wrong Channel: ${forChannel}`);
+log("9. unpaired, ?channel=:", forChannel);
+await shot("talk-e2e-from-portal.png");
+await evaluate(`document.getElementById("by-name").click(); true`);
+await until(`!document.getElementById("setup").hidden && !document.getElementById("token-label").hidden && document.getElementById("channel").value === ${JSON.stringify(name)}`, 10000);
+log("   by name:", await evaluate(`document.getElementById("intro").textContent`));
 await shot("talk-e2e-by-name.png");
 
 console.log("--- page console ---\n" + consoleLines.join("\n"));

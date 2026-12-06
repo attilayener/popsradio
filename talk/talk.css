@@ -123,6 +123,11 @@ main { max-width: 32rem; margin: 0 auto; min-height: 100%; display: flex; flex-d
 .small a { color: inherit; }
 
 /* Signing in (#324): beneath the Pairing code, a second way in, quieter than the code. */
+/* From a Channel's link (#503): who it's for, then the sign-in, then the Pairing code. */
+#for-channel { font-size: 1.3rem; font-weight: 700; margin: 0; overflow-wrap: anywhere; order: -3; }
+#pairing.from-link > h1 { order: -4; }
+#pairing.from-link #sign-in-box { order: -2; margin-top: 0; padding-top: 0; border-top: 0; padding-bottom: 1rem; border-bottom: 1px solid #333; }
+#for-channel[hidden] { display: none; }
 #sign-in-box { align-self: stretch; display: flex; flex-direction: column; gap: 0.6rem; margin-top: 0.5rem; padding-top: 1rem; border-top: 1px solid #333; text-align: left; }
 #sign-in-box .or { margin: 0; font-weight: 700; text-align: center; }
 #sign-in-box label { display: flex; flex-direction: column; gap: 0.3rem; font-weight: 600; font-size: 0.9rem; }

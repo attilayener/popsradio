@@ -52,6 +52,10 @@ const held = takeSignIn(session);
 if (held && !location.search && held.search) history.replaceState(null, "", location.pathname + held.search);
 
 const params = new URLSearchParams(location.search);
+// A Channel's link (?channel=, as the Portal gives) only says which Channel (#503): a browser
+// that isn't paired or signed in gets the pairing screen and its sign-in, and comes back to
+// that Channel. Joining by name, with the test token, takes ?by-name as well.
+const byName = params.has("by-name");
 const debug = params.has("debug");
 const base = safeBase(params.get("base"));
 
@@ -271,11 +275,16 @@ function showOnly(id) {
   for (const s of ["starting", "pairing", "empty", "setup", "radio"]) $(s).hidden = s !== id;
 }
 
-/** A link to this page with ?channel= set or taken away, keeping ?base= and the rest. */
+/** A link to this page joining by name on `channel` (?channel= and ?by-name), or with neither, keeping ?base= and the rest. */
 function pageLink(channel) {
   const p = new URLSearchParams(location.search);
-  if (channel) p.set("channel", channel);
-  else p.delete("channel");
+  if (channel) {
+    p.set("channel", channel);
+    p.set("by-name", "");
+  } else {
+    p.delete("channel");
+    p.delete("by-name");
+  }
   const q = p.toString();
   return `${location.pathname}${q ? `?${q}` : ""}`;
 }
@@ -308,7 +317,13 @@ function showPairing() {
   paired = null;
   store.set("ref", ""); // on no Channel now: paired again, it starts on its new list's first
   showOnly("pairing");
-  $("by-name").href = pageLink(store.get("channel") || "family");
+  $("by-name").href = pageLink(params.get("channel") || store.get("channel") || "family");
+  // From a Channel's link (#503): the person likely has an Account, so signing in comes first.
+  const fromLink = !!params.get("channel");
+  $("pairing").classList.toggle("from-link", fromLink);
+  $("for-channel").hidden = !fromLink;
+  $("for-channel").textContent = `To talk on #${params.get("channel")}`;
+  $("sign-in-or").textContent = fromLink ? "Sign in, if an Admin has added you" : "Or sign in, if an Admin has added you";
   $("code").textContent = "…";
   $("qr").replaceChildren();
   $("pair-note").textContent = "";
@@ -423,7 +438,7 @@ async function toList() {
   }
   if (got.state === "error") console.warn("talk: no Channel list:", got.why);
   if (got.state === "closed") return closedBy(got, "the Channel list");
-  return show(got) || (signedIn ? showEmpty(got.why) : params.get("channel") ? showSetup() : showPairing());
+  return show(got) || (signedIn ? showEmpty(got.why) : byName ? showSetup() : showPairing());
 }
 
 /** Shows the screen a list answer means (talk-sign-in.js), or false if it means none. */
@@ -436,7 +451,7 @@ function show(got) {
   }
   if (s.screen === "setup") showPairedSetup(got);
   else if (s.screen === "empty") showEmpty();
-  else if (params.get("channel") && !paired) showSetup();
+  else if (byName && !paired) showSetup();
   else showPairing();
   return true;
 }

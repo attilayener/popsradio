@@ -204,7 +204,7 @@ test("suspended, talk.html shows CLOSED by name and by reference; restored, it r
   t.after(() => byRef.close());
 
   // By name: the setup's name and test token, and Join.
-  await byName.open(`${page}&channel=${name}`);
+  await byName.open(`${page}&channel=${name}&by-name`);
   await byName.until(`!document.getElementById("setup").hidden && !document.getElementById("name-label").hidden`);
   await byName.evaluate(`document.getElementById("name").value = "Nana"; document.getElementById("token").value = ${JSON.stringify(TOKEN)}; document.getElementById("setup").requestSubmit(); true`);
   await byName.until(word("READY"));

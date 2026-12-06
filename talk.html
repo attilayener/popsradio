@@ -24,6 +24,8 @@
        and QR code until an Admin adds it in the Portal. -->
   <section id="pairing" hidden>
     <h1>Pop's Radio</h1>
+    <!-- A Channel's link from the Portal (?channel=, #503): which Channel, and that signing in gets there. -->
+    <p id="for-channel" hidden></p>
     <p class="ask">Ask an Admin to add this Radio</p>
     <div id="qr" role="img" aria-label="QR code of the Pairing code"></div>
     <p id="code" aria-label="Pairing code">…</p>
@@ -32,7 +34,7 @@
     <!-- Signing in (#324, RFC 0006): the second way in, beneath the Pairing code. The browser
          goes through the site's sign-in (a one-time PIN by email) and comes back here. -->
     <div id="sign-in-box">
-      <p class="or">Or sign in, if an Admin has added you</p>
+      <p id="sign-in-or" class="or">Or sign in, if an Admin has added you</p>
       <label>Name for this Radio <span class="optional">(optional)</span> <input id="sign-in-name" maxlength="32" autocomplete="nickname" placeholder="Pat's laptop"></label>
       <button id="sign-in" type="button">Sign in</button>
       <div id="choose" hidden>
@@ -41,7 +43,7 @@
       </div>
       <p id="sign-in-note" class="small" role="status"></p>
     </div>
-    <p class="small"><a id="by-name" href="talk.html?channel=family">Join a Channel by name</a> instead, for now.</p>
+    <p class="small"><a id="by-name" href="talk.html?channel=family&amp;by-name">Join a Channel by name</a> instead, for now.</p>
   </section>
 
   <!-- Signed in with no Channels (#324): no Pairing code, which would give this one Radio
