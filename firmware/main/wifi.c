@@ -106,8 +106,10 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data) {
         board_set_wifi(false);
         /* While the access point is offered, stop hopping channels: it would drop the phone. The
          * Wi-Fi task tries again every RETRY_MS instead. */
-        /* A network from a phone that fails before it is ever up: say why on SET UP WI-FI. */
-        if (s_unsaved && !s_setup && !s_why[0]) {
+        /* A network from a phone that fails before it is ever up: say why on SET UP WI-FI. The
+         * latest refusal, as the first is often a vague one: a wrong password came as reason 2
+         * (AUTH_EXPIRE), then 15 (4WAY_HANDSHAKE_TIMEOUT). */
+        if (s_unsaved && !s_setup) {
             const char *what = d->reason == WIFI_REASON_NO_AP_FOUND || (d->reason >= WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY &&
                                                                       d->reason <= WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD)
                                    ? "not found"
@@ -115,8 +117,10 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data) {
                                        d->reason == WIFI_REASON_AUTH_FAIL
                                    ? "wrong password"
                                    : "could not join";
-            snprintf(s_why, sizeof s_why, "%.32s:\n%s", (char *)d->ssid, what);
-            ESP_LOGW(TAG, "\"%.32s\": %s", (char *)d->ssid, what);
+            char why[sizeof s_why];
+            snprintf(why, sizeof why, "%.32s:\n%s", (char *)d->ssid, what);
+            if (strcmp(why, s_why)) ESP_LOGW(TAG, "\"%.32s\": %s", (char *)d->ssid, what);
+            strlcpy(s_why, why, sizeof s_why);
         }
         if (s_setup) {
             ESP_LOGW(TAG, "Wi-Fi down (reason %d)", d->reason);
