@@ -1,5 +1,6 @@
-/* The puck's screen in a window on this computer: the real main/ui.c and the real LVGL, drawn by
- * LVGL's SDL driver in place of the AMOLED. The mouse is the finger, and keys play the Channel.
+/* The puck's screen in a window on this computer: the real main/board/puck/ui.c and the real
+ * LVGL, drawn by LVGL's SDL driver in place of the AMOLED. The mouse is the finger, and keys play
+ * the Channel.
  * `make live`, or `build/live "c t s"` to play keys a second apart and quit after the last. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +19,7 @@ static const char *KEYS = "space  BOOT, the other talk button (hold it)\n"
                           "c  join or drop the Channel\n"
                           "t  another Member's Turn comes in, or ends\n"
                           "p  Private on or off\n"
+                          "a  the Account closes, or opens again\n"
                           "w  Wi-Fi up or down\n"
                           "u  USB power in or out (the screen dims on battery)\n"
                           "s  save the window to build/live-N.bmp\n";
@@ -82,7 +84,7 @@ int audio_level(void) { return rand() % 26000; } /* a voice for the meter */
  * every screen by hand. */
 
 static struct {
-    bool joined, dropped, other_talking, private_on, wifi_up;
+    bool joined, dropped, other_talking, private_on, wifi_up, closed;
     bool finger, boot;   /* the talk button is down while either is, as main.c has it */
     bool held, our_turn; /* our_turn: the press began on READY, so it asks for the Floor */
     uint32_t pressed_at;
@@ -102,7 +104,7 @@ static void on_touch(bool down) {
 }
 
 static session_view view_now(void) {
-    session_view view = {.held = s.held, .private_on = s.joined && s.private_on};
+    session_view view = {.held = s.held, .private_on = s.joined && s.private_on, .closed = s.closed};
     if (!s.joined) {
         view.state = PR_NO_LINK;
         if (s.dropped) strlcpy(view.detail, "connection lost", sizeof view.detail);
@@ -155,13 +157,14 @@ static void key(char k) {
     case 'c': s.dropped = s.joined, s.joined = !s.joined, s.other_talking = false; break;
     case 't': s.other_talking = s.joined && !s.other_talking && !s.our_turn; break;
     case 'p': s.private_on = !s.private_on; break;
+    case 'a': s.closed = !s.closed, s.joined = s.joined && !s.closed, s.other_talking = s.other_talking && !s.closed; break;
     case 'w': ui_set_wifi(s.wifi_up = !s.wifi_up); break;
     case 'u': s_usb = !s_usb; break;
     case 's': save(); return;
     default: return;
     }
-    printf("joined %d  other Turn %d  Private %d  Wi-Fi %d  USB %d  held %d\n", s.joined, s.other_talking, s.private_on,
-           s.wifi_up, s_usb, s.held);
+    printf("joined %d  other Turn %d  Private %d  closed %d  Wi-Fi %d  USB %d  held %d\n", s.joined, s.other_talking,
+           s.private_on, s.closed, s.wifi_up, s_usb, s.held);
 }
 
 /* Space is held like BOOT; every other key acts once as it goes down. */

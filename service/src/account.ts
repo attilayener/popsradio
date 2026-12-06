@@ -12,7 +12,8 @@
 // and `puck-test`, moved into the first Account only, that is the object they have
 // always had (made from their name), so their kept Transcripts stay. A new Channel's
 // object is made from its reference, so a rename never moves its data, and no two
-// Accounts' Channels share one.
+// Accounts' Channels share one. A Channel moved to another region (#415) gets a new
+// object there, named afresh, and keeps its reference.
 //
 // It also keeps the record of Admins' changes (#252): one entry for each change an
 // Admin makes, written in the same call as the change, so a refused change writes
@@ -34,29 +35,39 @@
 // only, for the Steward's Accounts view (#343), which shows today's and the week's.
 //
 // And whether a Steward has suspended the Account (#343, ADR 0002), in `settings`. While
-// it is, every Channel resolves as archived, so its Radios' joins and Transcripts meet
-// the protocol's archived answers; the Portal refuses its Persons (src/admin.ts).
+// it is, the Account is closed: every Channel resolves as "closed", so its Radios' joins and
+// Transcripts meet 423 `Account closed` (#447, src/closed.ts), and it wakes no Radio; the
+// Portal refuses its Persons (src/admin.ts).
 //
 // And whether an Owner is deleting the Account (#345, spec #327 "Deleting an Account"), in
 // `settings`: when it started, and who started it. For its 30 days it is closed just as a
 // suspended Account is, and apart from that: a Steward restoring it doesn't cancel the
 // deletion, and an Owner cancelling it doesn't restore a suspension. Once they're up the
 // directory erases it (src/directory.ts): every Channel's object, then everything here.
+//
+// And each Channel's move to another region while it is under way (#415, spec #327
+// "Regions"), in `channel_moves`: the object it is leaving, the new one it is going to,
+// and the region. A move copies, then switches the Channel's row to the new object, then
+// forgets the old one, in that order, as a delete keeps to its order; so one that stops
+// part way is started again from its row, to the same new object, and loses nothing.
 
 import { DurableObject } from "cloudflare:workers";
 import { DELETE_MS } from "./clock.ts";
+import { EMAILS_A_DAY } from "./outbox.ts";
 import { DAY_MS, dayOf, DEFAULT_MINUTES, nextMidnight, type Quota } from "./quota.ts";
-import { Radios, type CodeEntry, type MemberEntry, type PairAnswer, type PairedRadio, type RadioAction, type RadioEdit, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
+import { Radios, type KeptPush, type PushToken, type CodeEntry, type MemberEntry, type PairAnswer, type PairedRadio, type RadioAction, type RadioEdit, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
 
 export interface ChannelEntry {
   ref: string;
   name: string;
   position: number;
   archived: boolean;
+  /** Where its Channel object was made (#414): one of src/region.ts's hints; null only in a register with no region yet. */
+  region: string | null;
 }
 
-/** What a Channel name means in the Account: its Durable Object, or why there is none. */
-export type Resolved = { object: string; ref: string } | "unknown" | "archived";
+/** What a Channel name means in the Account: its Durable Object, or why there is none; "closed" while the Account is (#447). */
+export type Resolved = { object: string; ref: string } | "unknown" | "archived" | "closed";
 
 /**
  * What was done, as the record of changes says it: an Admin's change to a Channel; (by
@@ -112,7 +123,8 @@ export interface PersonEntry {
  * name after the change; `from` is its name before a rename. A reorder is about every
  * Channel, so its `ref` and `name` are null and `order` gives their names in the new order.
  * The Account's move into its own register (#334) is one `moved in` entry by `system`,
- * with `ref` and `name` null. A Person added later from the service's config is one
+ * with `ref` and `name` null. `created` names the Channel's region in `region` (#414),
+ * when the Account has one. A Person added later from the service's config is one
  * `added` entry by `system`, whose `name` is who was added.
  *
  * A change to a Person (#337) has `ref` null and `name` the Person: `role changed` has
@@ -143,7 +155,9 @@ export interface PersonEntry {
  * their Invite, its first Owner: `ref` null, `name` the Account's name, and `region` its region.
  *
  * `region changed` (#344), by the Owner who changed it, has `ref` and `name` null, the
- * region before in `from` and after in `region`. It applies to new Channels only.
+ * region before in `from` and after in `region`. It applies to new Channels only. A
+ * Channel moved to another region (#415), by the Owner or Admin who moved it, has the same
+ * entry with the Channel's `ref` and `name`.
  *
  * `suspended` and `restored` (#343), by the Steward who did it, have `ref` and `name` null.
  *
@@ -163,6 +177,23 @@ export interface ChangeEntry {
   minutes?: number;
   region?: string;
 }
+
+/**
+ * A Channel's move to another region (#415), under way: the object it is leaving (`from`),
+ * the one made for it in `region` (`to`), and whether the Channel's row has switched to it.
+ */
+export interface Move {
+  from: string;
+  to: string;
+  region: string;
+  switched: boolean;
+}
+
+/**
+ * Why a move can't start (#415): no such Channel; archived, or being deleted; in that
+ * region already; or another move of it, to the region named, isn't finished.
+ */
+export type MoveRefusal = "unknown" | "archived" | "deleting" | "same" | { moving: string };
 
 /** Why an Admin's change was refused, or the Channel it made or changed. */
 export type Change = ChannelEntry | "taken" | "unknown" | "not archived" | "bad order" | "deleting";
@@ -243,16 +274,41 @@ interface Row {
   position: number;
   archived: number;
   object: string;
+  region: string | null;
   [key: string]: SqlStorageValue;
 }
 
-const entry = (r: Row): ChannelEntry => ({ ref: r.ref, name: r.name, position: r.position, archived: r.archived !== IN_USE });
+/** RFC 0005's limits: 10 Push token registrations a minute from a key, and 20 pushes a minute to a Radio. */
+const REGISTER_LIMIT = 10;
+const PUSH_LIMIT = 20;
+const MINUTE = 60_000;
+
+/**
+ * Counts one more for `who` in `times` (the last minute's, by who) if it is under `limit`,
+ * and returns null; otherwise the seconds until it would be, and counts nothing.
+ */
+function overLimit(times: Map<string, number[]>, who: string, limit: number, now: number): number | null {
+  const recent = (times.get(who) ?? []).filter((t) => now - t < MINUTE);
+  if (recent.length >= limit) {
+    times.set(who, recent);
+    return Math.max(1, Math.ceil((recent[0] + MINUTE - now) / 1000));
+  }
+  recent.push(now);
+  times.set(who, recent);
+  return null;
+}
+
+const entry = (r: Row): ChannelEntry => ({ ref: r.ref, name: r.name, position: r.position, archived: r.archived !== IN_USE, region: r.region });
 
 export class Account extends DurableObject<Env> {
   private sql: SqlStorage;
   private radios: Radios;
   /** When each key last had its Channel list (#207). */
   private lastList = new Map<string, number>();
+  /** When each key registered a Push token, in the last minute (#312). */
+  private registrations = new Map<string, number[]>();
+  /** When each Radio was pushed to, in the last minute (#312). */
+  private pushes = new Map<string, number[]>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -304,8 +360,24 @@ export class Account extends DurableObject<Env> {
     // The Account's own settings (its region) and its Persons with their roles (#334).
     this.sql.exec("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS people (who TEXT PRIMARY KEY, role TEXT NOT NULL)");
+    // Each Channel's region (#414): where its object was made. Added to a register made before
+    // it, whose Channels take the Account's region at the time, once. A register with no region
+    // yet (the first Account before it moves in) leaves them null, and moveIn fills them.
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(channels)").toArray().some((c) => c.name === "region")) {
+      this.sql.exec("ALTER TABLE channels ADD COLUMN region TEXT");
+      this.sql.exec("UPDATE channels SET region = (SELECT value FROM settings WHERE key = 'region') WHERE region IS NULL");
+    }
     // A Person's Channels (#338), by ref: for a Person with no role.
     this.sql.exec("CREATE TABLE IF NOT EXISTS person_channels (who TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY (who, ref))");
+    // Each Channel's move to another region while it is under way (#415): one row a Channel.
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS channel_moves (
+      ref TEXT PRIMARY KEY,
+      from_object TEXT NOT NULL,
+      to_object TEXT NOT NULL,
+      region TEXT NOT NULL,
+      switched INTEGER NOT NULL DEFAULT 0)`);
+    // When each of the Account's emails was sent, for the outbox's limit (#496): the last day's only.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS emails (at INTEGER NOT NULL)");
     // The Account's Radios (#206), in the same storage so their Channels are these.
     this.radios = new Radios(this.sql, (admin, action, c) => this.record(admin, action, c));
   }
@@ -323,6 +395,7 @@ export class Account extends DurableObject<Env> {
     if (this.sql.exec("SELECT 1 FROM moves WHERE name = ?", ACCOUNT_MOVED).toArray().length > 0) return false;
     this.moveTodaysChannels();
     this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('region', ?)", region);
+    this.sql.exec("UPDATE channels SET region = ? WHERE region IS NULL", region); // today's Channels are in it (#414)
     for (const who of owners) this.sql.exec("INSERT OR IGNORE INTO people (who, role) VALUES (?, 'owner')", who.toLowerCase());
     this.sql.exec("INSERT INTO moves (name) VALUES (?)", ACCOUNT_MOVED);
     this.record(SYSTEM, "moved in", {});
@@ -443,6 +516,46 @@ export class Account extends DurableObject<Env> {
     return true;
   }
 
+  /**
+   * POST /radio/push from the paired Radio `radio`, signed with `key` (#312, RFC 0005): its
+   * Push token registered, replacing any it had, or cleared with null. "no channel" if the
+   * token's Channel isn't on its list; `retryAfter` (seconds) past 10 a minute from the key.
+   * The limit is kept in memory, as allowList()'s is.
+   */
+  registerPush(radio: string, key: string, push: PushToken | null): "registered" | "cleared" | "no channel" | "unknown" | { retryAfter: number } {
+    const wait = overLimit(this.registrations, key, REGISTER_LIMIT, Date.now());
+    if (wait !== null) return { retryAfter: wait };
+    return this.radios.setPush(radio, push);
+  }
+
+  /** Every Push token the Account keeps, by Radio. */
+  pushTokens(): KeptPush[] {
+    return this.radios.pushTokens();
+  }
+
+  /**
+   * The Push tokens to push to for a Turn granted on the Channel `channel` (#312): each one
+   * registered for it, but not those of the Radios `on` it now, nor of a Radio pushed to 20
+   * times in the last minute, whose push is dropped. `count`: false while there is no way to
+   * send, so pushes that never went don't use up a Radio's 20.
+   */
+  toWake(channel: string, on: string[], count = true): KeptPush[] {
+    if (this.closed()) return []; // no push while the Account is closed (#447)
+    const now = Date.now();
+    const all = this.radios.pushFor(channel, on);
+    return count ? all.filter((t) => overLimit(this.pushes, t.radio, PUSH_LIMIT, now) === null) : all;
+  }
+
+  /** Forgets the Radio `radio`'s Push token if it is still `token`: APNs said it is no good. */
+  forgetPush(radio: string, token: string): void {
+    this.radios.forgetPush(radio, token);
+  }
+
+  /** Forgets the Push tokens whose Channel has left their Radio's list, after an Admin's change (#312). */
+  prunePush(): void {
+    this.radios.prunePush();
+  }
+
   /** The objects of the Channels in use, for telling their Members something (#207). */
   objectsInUse(): string[] {
     return this.sql.exec<Row>("SELECT * FROM channels WHERE archived = 0 ORDER BY position").toArray().map((r) => r.object);
@@ -483,6 +596,21 @@ export class Account extends DurableObject<Env> {
   /** One entry about an Invite (#338): `email` is who it is for, `role` the role it gives. */
   noteInvite(by: string, action: InviteAction, email: string, role: Role): void {
     this.record(by, action, { name: email.toLowerCase(), role });
+  }
+
+  /**
+   * Whether the Account may send another email at `now` (#496): it has sent fewer than
+   * EMAILS_A_DAY in the 24 hours before. So the Portal can't be used to flood anyone, or
+   * to spend all of the service's. Only emails that went count (`emailSent`).
+   */
+  mayEmail(now: number): boolean {
+    this.sql.exec("DELETE FROM emails WHERE at <= ?", now - DAY_MS);
+    return this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM emails").one().n < EMAILS_A_DAY;
+  }
+
+  /** Counts an email the Account sent at `now`, for mayEmail(). */
+  emailSent(now: number): void {
+    this.sql.exec("INSERT INTO emails (at) VALUES (?)", now);
   }
 
   /** `who`'s role in the Account, or null if they aren't in it. The directory only indexes this (#337). */
@@ -583,7 +711,7 @@ export class Account extends DurableObject<Env> {
    * (#340). One `signed in Radio` entry, by them. "no person" if they aren't in the
    * Account, as the register has it; refused, the directory takes the key back (unclaim).
    */
-  signIn(w: Waiting, who: string, name: string): RadioEntry | "no person" | "bad name" | "taken" | "in an Account" {
+  signIn(w: Waiting, who: string, name: string | null): RadioEntry | "no person" | "bad name" | "taken" | "in an Account" {
     if (this.roleOf(who) === null) return "no person";
     return this.radios.signIn(w, name, who);
   }
@@ -638,8 +766,11 @@ export class Account extends DurableObject<Env> {
     return true;
   }
 
-  /** The Account's name, or null until it has one: the first Account has none; a new one is named as it starts (#336). */
-  name(): string | null {
+  /**
+   * The Account's name, or null until it has one: the first Account has none; a new one is named as it starts (#336).
+   * Not `name()`: a Durable Object stub has its own `name` property, which hides a method of that name over RPC.
+   */
+  accountName(): string | null {
     return this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'name'").toArray()[0]?.value ?? null;
   }
 
@@ -680,18 +811,23 @@ export class Account extends DurableObject<Env> {
       .map((r) => r.ref);
   }
 
-  /** A Channel name, resolved within the Account. Every Channel is archived while the Account is closed (#343, #345). */
+  /**
+   * A Channel name, resolved within the Account. While the Account is closed (#343, #345)
+   * every name is "closed", known or not: the Account comes before the Channel (#447).
+   */
   resolve(name: string): Resolved {
+    if (this.closed()) return "closed";
     const row = this.byName(name);
     if (!row) return "unknown";
-    return row.archived || this.closed() ? "archived" : { object: row.object, ref: row.ref };
+    return row.archived ? "archived" : { object: row.object, ref: row.ref };
   }
 
-  /** A Channel's reference, as a Radio joins by (RFC 0004): its object and name, or why there is none. Archived while closed, as resolve(). */
-  resolveRef(ref: string): { object: string; ref: string; name: string } | "unknown" | "archived" {
+  /** A Channel's reference, as a Radio joins by (RFC 0004): its object and name, or why there is none. "closed" first, as resolve(). */
+  resolveRef(ref: string): { object: string; ref: string; name: string } | "unknown" | "archived" | "closed" {
+    if (this.closed()) return "closed";
     const row = this.byRef(ref);
     if (!row) return "unknown";
-    return row.archived || this.closed() ? "archived" : { object: row.object, ref: row.ref, name: row.name };
+    return row.archived ? "archived" : { object: row.object, ref: row.ref, name: row.name };
   }
 
   /** Every Channel, archived ones included, in order. */
@@ -699,13 +835,18 @@ export class Account extends DurableObject<Env> {
     return this.sql.exec<Row>("SELECT * FROM channels ORDER BY position").toArray().map(entry);
   }
 
-  /** A new Channel, last in the order. Its name must be free, archived Channels' names included. */
-  create(name: string, admin: string): Change {
+  /**
+   * A new Channel, last in the order. Its name must be free, archived Channels' names included.
+   * It is in `region` (#414), one of src/region.ts's the caller has checked, or with none the
+   * Account's region: its `created` entry names it.
+   */
+  create(name: string, admin: string, region?: string): Change {
     if (this.byName(name)) return "taken";
     const ref = newRef();
     const position = this.sql.exec<{ n: number }>("SELECT COALESCE(MAX(position) + 1, 0) AS n FROM channels").one().n;
-    this.sql.exec("INSERT INTO channels (ref, name, position, object) VALUES (?, ?, ?, ?)", ref, name, position, ref);
-    this.record(admin, "created", { ref, name });
+    const where = region ?? this.region();
+    this.sql.exec("INSERT INTO channels (ref, name, position, object, region) VALUES (?, ?, ?, ?, ?)", ref, name, position, ref, where);
+    this.record(admin, "created", { ref, name, ...(where !== null && { region: where }) });
     return entry(this.byRef(ref)!);
   }
 
@@ -725,10 +866,11 @@ export class Account extends DurableObject<Env> {
    * this change's number, which rises with every change: the caller passes both on to
    * the object, which applies only the newest (#256).
    */
-  setArchived(ref: string, archived: boolean, admin: string): { entry: ChannelEntry; object: string; change: number } | "unknown" | "deleting" {
+  setArchived(ref: string, archived: boolean, admin: string): { entry: ChannelEntry; object: string; change: number } | "unknown" | "deleting" | "moving" {
     const row = this.byRef(ref);
     if (!row) return "unknown";
     if (row.archived === DELETING) return "deleting";
+    if (this.moveOf(ref)) return "moving"; // its objects are changing hands (#415): finish the move first
     this.sql.exec("UPDATE channels SET archived = ? WHERE ref = ?", archived ? ARCHIVED : IN_USE, ref);
     this.sql.exec("INSERT INTO changes (n) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM changes)");
     const change = this.sql.exec<{ n: number }>("UPDATE changes SET n = n + 1 RETURNING n").one().n;
@@ -768,6 +910,55 @@ export class Account extends DurableObject<Env> {
     this.radios.dropChannel(ref);
     this.record(admin, "deleted", { ref, name: row.name });
     return true;
+  }
+
+  /**
+   * Starts moving a Channel in use to `region` (#415), one of src/region.ts's the caller
+   * has checked, or goes on with its move under way: the objects it is leaving and going
+   * to, the new one named once here, so a move started again goes to the same object. A
+   * move under way to another region is refused until it is finished.
+   */
+  startMove(ref: string, region: string): Move | MoveRefusal {
+    const row = this.byRef(ref);
+    if (!row) return "unknown";
+    const going = this.moveOf(ref);
+    if (going) return going.region === region ? going : { moving: going.region };
+    if (row.archived === DELETING) return "deleting";
+    if (row.archived) return "archived";
+    if (row.region === region) return "same";
+    this.sql.exec("INSERT INTO channel_moves (ref, from_object, to_object, region) VALUES (?, ?, ?, ?)", ref, row.object, newRef(), region);
+    return this.moveOf(ref)!;
+  }
+
+  /**
+   * Switches a Channel's row to its move's new object, in the move's region, once its kept
+   * things are there (#415): from now its joins and Transcripts go there. One `region
+   * changed` entry, naming the region before and after. Done already, it writes nothing.
+   */
+  switchMove(ref: string, admin: string): ChannelEntry | "unknown" {
+    const row = this.byRef(ref);
+    const move = this.moveOf(ref);
+    if (!row || !move) return "unknown";
+    if (move.switched) return entry(row);
+    this.sql.exec("UPDATE channels SET object = ?, region = ? WHERE ref = ?", move.to, move.region, ref);
+    this.sql.exec("UPDATE channel_moves SET switched = 1 WHERE ref = ?", ref);
+    this.record(admin, "region changed", { ref, name: row.name, ...(row.region !== null && { from: row.region }), region: move.region });
+    return entry(this.byRef(ref)!);
+  }
+
+  /** Ends a switched move once its old object is forgotten (#415): the Channel as it is now. */
+  endMove(ref: string): ChannelEntry | "unknown" {
+    const row = this.byRef(ref);
+    if (!row || !this.moveOf(ref)?.switched) return "unknown";
+    this.sql.exec("DELETE FROM channel_moves WHERE ref = ?", ref);
+    return entry(row);
+  }
+
+  private moveOf(ref: string): Move | null {
+    const m = this.sql
+      .exec<{ from_object: string; to_object: string; region: string; switched: number }>("SELECT from_object, to_object, region, switched FROM channel_moves WHERE ref = ?", ref)
+      .toArray()[0];
+    return m ? { from: m.from_object, to: m.to_object, region: m.region, switched: m.switched === 1 } : null;
   }
 
   /** The daily quota of transcribed minutes (#342): a Steward's, or the default. */
@@ -874,7 +1065,7 @@ export class Account extends DurableObject<Env> {
   startDeletion(typed: unknown, id: string, by: string, now: number): { changed: boolean; deletion: Deletion; objects: string[] } | { wrong: string } {
     const was = this.deletion();
     if (was !== null) return { changed: false, deletion: was, objects: this.channelObjects() };
-    const want = this.name() ?? id;
+    const want = this.accountName() ?? id;
     if (typeof typed !== "string" || typed.trim() !== want) return { wrong: want };
     const deletion: Deletion = { started: now, by: by.toLowerCase() };
     this.sql.exec("INSERT INTO settings (key, value) VALUES ('deleting', ?)", JSON.stringify(deletion));
@@ -902,9 +1093,15 @@ export class Account extends DurableObject<Env> {
     return d && { started: new Date(d.started).toISOString(), erases: new Date(d.started + DELETE_MS).toISOString() };
   }
 
-  /** Every Channel's object, archived ones and any being deleted included: for closing, opening and erasing them all. */
+  /**
+   * Every Channel's object, archived ones and any being deleted included, and both of a
+   * Channel's while it is moving (#415): for closing, opening and erasing them all.
+   */
   channelObjects(): string[] {
-    return this.sql.exec<Row>("SELECT object FROM channels").toArray().map((r) => r.object);
+    return this.sql
+      .exec<{ object: string }>("SELECT object FROM channels UNION SELECT from_object FROM channel_moves UNION SELECT to_object FROM channel_moves")
+      .toArray()
+      .map((r) => r.object);
   }
 
   /**
@@ -925,6 +1122,8 @@ export class Account extends DurableObject<Env> {
     for (const t of tables) this.sql.exec(`DELETE FROM "${t}"`);
     this.sql.exec("INSERT INTO settings (key, value) VALUES ('erased', ?)", String(now));
     this.lastList.clear();
+    this.registrations.clear();
+    this.pushes.clear();
     console.log("account erased");
     return true;
   }
@@ -982,7 +1181,7 @@ export class Account extends DurableObject<Env> {
       c.region ?? null,
     );
     const what = c.region !== undefined
-      ? c.name === undefined ? `${c.from ?? "none"} -> ${c.region}` : `${c.name} in ${c.region}`
+      ? c.name === undefined ? `${c.from ?? "none"} -> ${c.region}` : c.from !== undefined ? `${c.ref} ${c.name} ${c.from} -> ${c.region}` : `${c.name} in ${c.region}`
       : c.minutes !== undefined
       ? `${c.from} -> ${c.minutes} minutes`
       : c.order

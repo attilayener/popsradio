@@ -89,19 +89,55 @@ A debug build also reads `POPSRADIO_NAME`, `POPSRADIO_CHANNEL`, `POPSRADIO_TOKEN
 
 ### Talking
 
-Hold to talk (#300) is `TalkController` in PopsRadioKit: `press()` and `release()` in, with the service's messages (`heard(_:)`) and the link (`linkChanged(up:)`); `floor`, `end` and codec 0 Frames out through the session. The Floor itself is `Floor`, a port of `core/ptt.c`, and the Pre-roll is `PreRoll`, a port of `core/preroll.c`, both with core's test cases. The microphone is an `AudioCapture`: `MicrophoneCapture` in the app (an `AVAudioEngine` tap, resampled to 16 kHz mono 16-bit, opened at each press), a fake in `swift test`, and `ToneCapture` (a 440 Hz tone) where there's no microphone.
+Hold to talk (#300) is `TalkController` in PopsRadioKit: `press()` and `release()` in, with the service's messages (`heard(_:)`) and the link (`linkChanged(up:)`); `floor`, `end` and Frames out through the session, codec 1 unless settings say codec 0 (see below). The Floor itself is `Floor`, a port of `core/ptt.c`, and the Pre-roll is `PreRoll`, a port of `core/preroll.c`, both with core's test cases. The microphone is an `AudioCapture`: `MicrophoneCapture` in the app (an `AVAudioEngine` tap, resampled to 16 kHz mono 16-bit, opened at each press), a fake in `swift test`, and `ToneCapture` (a 440 Hz tone) where there's no microphone.
 
 The app logs how long the microphone took to give its first Frame after the button went down (`Microphone: first Frame N ms after the button went down`), and each Turn it sends.
 
-CI's simulator has no microphone, so a debug build launched with `POPSRADIO_TEST_TURN=<seconds>` takes one Turn by itself, a second after it joins, with `ToneCapture` in place of the microphone. CI records it with `service/test/recorder.mjs` and checks its length, and `ci/second-member.mjs` counts its Frames. `LiveChannelTests` sends a tone Turn from one session to another through the same local service.
+CI's simulator has no microphone, so a debug build launched with `POPSRADIO_TEST_TURN=<seconds>` takes one Turn by itself, a second after it joins, with `ToneCapture` in place of the microphone. CI records it with `service/test/recorder.mjs --opus decode`, which decodes it with ffmpeg's libopus, and checks its length and level, and `ci/second-member.mjs` counts its Frames. `LiveChannelTests` sends a tone Turn from one session to another through the same local service, and decodes it.
+
+### Codec 1, Opus
+
+Turns go out as codec 1 (#303, RFC 0002, docs/protocol.md "Codec 1"), and the iPhone plays both codecs whichever it sends.
+
+- **libopus 1.5.2 is vendored** in `PopsRadioKit/Sources/COpus` as a plain C target: the portable floating-point C, no SIMD, none of 1.5's optional neural network parts. The same sources build on Linux and iOS, with no package to fetch. `Sources/COpus/README.md` says how to update it. Apple's own Opus converter isn't used: it gives no control over constant bitrate, the VoIP application, FEC or DTX.
+- **`Codec1Encoder`** has RFC 0002's settings: 16 kHz mono, 20 ms, 24 kbit/s constant bitrate, `OPUS_APPLICATION_VOIP`, in-band FEC off with 0% expected loss, DTX off. So every packet is 60 bytes, a 68-byte Frame. `COpusControl` wraps `opus_encoder_ctl`, which Swift can't call because it's variadic.
+- **Sending:** `TalkController` makes a fresh encoder at each `floor`. The Pre-roll holds encoded Frames and is thrown away with the encoder on `denied`. If no encoder can be made, that Turn goes as codec 0. It logs `Sending codec 1 (Opus)` at each join, and `Turn sent: … codec 1` after each Turn.
+- **The setting:** "Send Opus" in the settings sheet, on by default, switches to codec 0 from the next Turn. A debug build also takes `POPSRADIO_CODEC=0` or `1` from its environment.
+- **Playing:** `HeardFrames`, on the session's queue, makes every heard Frame into 16 kHz PCM for the playout. It uses a fresh `Codec1Decoder` for each Turn (a new `sender` or `spurt`). A Frame the decoder rejects is dropped. Each missing `seq` before a codec 1 Frame gets 20 ms of libopus's packet loss concealment, up to 100 ms; past that, the playout plays the gap as silence. A codec 1 Turn's log line adds `codec 1, N concealed`.
+
+CI sends a codec 1 Turn with `service/test/opus-talker.mjs --drop 10,11` and checks the app played it with `0 gaps` and `2 concealed`.
 
 ### Transcripts
 
-Each Turn's words (#304) are `TranscriptsController` in PopsRadioKit. `TalkController.onTurn` hands over this Radio's own Turn as it was sent, Pre-roll included, when it ends; `OwnTurn.wav` makes it a 16 kHz mono 16-bit WAV, cut at 62 s; and `turnEnded(_:)` POSTs it to `/transcribe` once, inside a `beginBackgroundTask` (`App/Sources/BackgroundWork.swift`). It isn't sent while the Channel is Private or the Account's Transcripts are paused, and a refused Turn is never sent again. `TranscriptsService` makes the requests: by Channel name with the token for now, or by reference and signed through `ServiceSigner`, which is the same call with the other initialiser (#308).
+Each Turn's words (#304) are `TranscriptsController` in PopsRadioKit. `TalkController.onTurn` hands over this Radio's own Turn as it was sent, Pre-roll included, when it ends, as the 16 kHz PCM it captured whichever codec the Frames went in (#303); `OwnTurn.wav` makes it a 16 kHz mono 16-bit WAV, cut at 62 s; and `turnEnded(_:)` POSTs it to `/transcribe` once, inside a `beginBackgroundTask` (`App/Sources/BackgroundWork.swift`). It isn't sent if the Channel was Private at any moment since the press (see Private, below) or while the Account's Transcripts are paused, and a refused Turn is never sent again. `TranscriptsService` makes the requests: by Channel name with the token for now, or by reference and signed through `ServiceSigner`, which is the same call with the other initialiser (#308).
 
 The controller keeps the list newest first. A `transcripts` message on joining replaces it, each `transcript` goes on top, and `loadOlder()` fetches older ones with `GET /transcripts?before=` until it gets an empty list. It also keeps the paused state: `paused` and a 429 `Transcripts paused` set it; `paused` off, every `joined`, and reaching `resumes` by the service's clock clear it. `SaidAt` formats the times ("7:51", "Yesterday 7:51", "Tue 3 Dec 7:51") and the "Transcripts paused until 13:00" line in the phone's time zone, as the R1 and talk.html do.
 
 `LiveTranscriptsTests` sends a tone Turn through a local `wrangler dev` started with `--var "FAKE_TRANSCRIPT:Dinner's at six"`, and checks that both Members get its `transcript`. Set `POPSRADIO_LIVE_TRANSCRIPT` to those words to check the text too. CI does both. CI then checks that the app's own test Turn comes back with those words and shows on screen. It also sets the Account's quota to 0 to screenshot the paused line.
+
+### Private
+
+The Channel's mode (#305) is `ChannelMode` in PopsRadioKit, kept by `TranscriptsController` from `joined` and `private`. `TalkController.onTurnStarted` fires when a press sends `floor`, and from then to the Turn's end any moment of Private marks the Turn, so `turnEnded(_:)` never POSTs it, even if the Channel is back in Transcribe by then. A 409 from `/transcribe` is quiet. On screen, the Private chip sits beside Settings ("Private: off" with an open padlock, or "Private: on" filled with a closed one); a tap sends `{"t":"private","on":…}` and the chip changes when the service's `private` comes back. Each flip shows "Bob turned Private on" or "Bob turned transcripts back on" for 5 s and plays `Chime` (falling for Private, rising for Transcribe) through `Playback.play`.
+
+CI turns Private on as a scripted Member ([`ci/flip-private.mjs`](ci/flip-private.mjs)), checks that the app's next test Turn goes out but isn't POSTed, then has the app tap its own chip (`POPSRADIO_TEST_TAP_PRIVATE`) and screenshots both chip states.
+
+### Sounds and screen states
+
+The iPhone sounds and looks like every other Radio (#302; docs/client-behaviour.md, "States and sounds").
+
+- **The five sounds** are `RadioSound` in PopsRadioKit, a port of `core/sounds.c`: chirp, kerchunk, busy, no-link and roger, at 16 kHz with core's notes, lengths, 5 ms fades and 0.3 gain. `RadioSoundTests` reads the values from `core/sounds.h` and checks samples against `make -C core wavs`; on Linux they match sample for sample. Set `POPSRADIO_SOUNDS_WAV=/path/sounds.wav` for `swift test` to write the five as `Playback` mixes them out.
+- **When:** `TalkController.onSound` gives the chirp on `granted` (none if the button came up first), the busy tone on `denied`, and the low double buzz for a press with no connection. `Playback` plays each heard Turn's kerchunk before its first Frame and its roger once it has played out, in line with the speech as the R1 does, so the Talker never hears their own. `Playback.onSound` says each as it starts, and the app logs `Sound: <name>`.
+- **Under Push to Talk** (#310), `TalkController.soundsUnderPushToTalk` skips the chirp and keeps the rest, as decided on #294.
+- **The chirp isn't sent:** while it plays, and for 340 ms in all, what the microphone hears goes out as silence, as the R1 does for its own (#90).
+- **The screen:** `RadioState` is the one place each state gets its colour and word, from the Channel's screen, the Floor's and who is heard: CONNECTING, READY, …, TALKING, LISTENING with the Talker's name, WAIT, NOT CONNECTED, CLOSED. `RadioStateTests` reads the colours from client-behaviour.md. While a Turn is on or the button is down the iPhone doesn't dim or lock, and a Private flip brightens a dimmed screen (`App/Sources/ScreenAwake.swift`).
+
+CI screenshots every state: a debug build launched with `POPSRADIO_TEST_STATE=wait` (or `connecting`, `ready`, `asking`, `talking`, `not-connected`, `closed`, `listening:Nana`) shows it in place of the real one. It then plays a scripted Turn and checks the order of the `Sound:` lines: a press off the Channel (`POPSRADIO_TEST_PRESS_OFFLINE`) buzzes; on it, the tone talker's Turn is `kerchunk`, a press during it (`POPSRADIO_TEST_PRESSES=5:2,16:2`) is `busy`, its end is `roger`, and the app's own Turn is `chirp`.
+
+### A closed Account
+
+When its Account is closed (#450, RFC 0008; docs/protocol.md "Closed Accounts"), the connection is closed with the reason `closed`, or a request gets 423 `Account closed`. `ChannelSession` gives up with `.accountClosed` (any other unknown close reason is still a drop), and `ChannelsController` goes to `.closed`: off the Channel, keeping its key, its Channel list and its Channel, never the pairing screen. It fetches its list again no sooner than `Retry-After` (60 s after a close, which carries none, and after a join's 423, whose header the WebSocket can't read), every `Retry-After` while in the front, once on coming back, and on a press at most once a minute (`pressed()`). A 200 list takes it back to its Channel quietly; a 403 to the pairing screen. No answer while closed stays CLOSED and checks a minute on. A 423 from `/transcribe` or `/transcripts` does the same through `TranscriptsController.onAccountClosed`, and while closed it doesn't fetch older Transcripts. Joined by name, the session checks again itself, by joining, on the same waits.
+
+The screen is `RadioState.closed`, CLOSED on `#555555`, with `AccountClosed.line` ("This Account isn't open just now. Ask its Owner.") where the newest Transcript sits. No sound when it closes; a press gives the no-connection buzz and stays CLOSED. CI screenshots it with `POPSRADIO_TEST_STATE=closed`.
 
 ## What needs a person
 

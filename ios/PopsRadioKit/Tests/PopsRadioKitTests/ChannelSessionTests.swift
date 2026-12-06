@@ -367,4 +367,72 @@ final class ChannelSessionTests: XCTestCase {
         XCTAssertEqual(connector.sockets.count, 2)
         XCTAssertEqual(s.state, .connecting)
     }
+
+    // MARK: - A closed Account (RFC 0008; docs/protocol.md "Closed Accounts")
+
+    func testAnUnknownCloseReasonIsADrop() {
+        let s = session()
+        s.start()
+        connector.last.open()
+        connector.last.join()
+        connector.last.drop(code: 1000, reason: "frobbed")
+        XCTAssertEqual(s.state, .reconnecting)
+        clock.advance(by: 1)
+        XCTAssertEqual(connector.sockets.count, 2, "rejoined with the usual backoff")
+    }
+
+    func testClosedShowsTheAccountClosedAndJoinsAgainNoSoonerThan60s() {
+        let s = session()
+        var why: [ChannelSession.Refusal] = []
+        s.onClosed = { why.append($0) }
+        s.start()
+        connector.last.open()
+        connector.last.join()
+        connector.last.drop(code: 1000, reason: "closed")
+        XCTAssertEqual(s.state, .closed(.accountClosed))
+        XCTAssertEqual(s.screen, .closed(.accountClosed))
+        XCTAssertEqual(why, [.accountClosed])
+        clock.advance(by: 59.9)
+        XCTAssertEqual(connector.sockets.count, 1, "nothing sent for 60 s")
+        clock.advance(by: 0.1)
+        XCTAssertEqual(connector.sockets.count, 2, "joined by name, it checks again by joining")
+        XCTAssertEqual(s.screen, .closed(.accountClosed), "still CLOSED while it checks")
+        connector.last.open()
+        connector.last.join()
+        XCTAssertEqual(s.screen, .ready, "open again: back on its Channel")
+    }
+
+    func testA423JoinIsTheAccountClosedAndChecksAgainEvery60s() {
+        let s = session()
+        s.start()
+        connector.last.refuse(423)
+        XCTAssertEqual(s.screen, .closed(.accountClosed))
+        for n in 2...4 {
+            clock.advance(by: 59)
+            XCTAssertEqual(connector.sockets.count, n - 1, "never sooner than 60 s")
+            clock.advance(by: 1)
+            XCTAssertEqual(connector.sockets.count, n)
+            connector.last.refuse(423)
+            XCTAssertEqual(s.screen, .closed(.accountClosed))
+        }
+    }
+
+    func testStartingAgainWhileClosedWaitsOutThe60s() {
+        let s = session()
+        s.start()
+        connector.last.refuse(423)
+        clock.advance(by: 20)
+        s.stop()
+        clock.advance(by: 10)
+        s.start() // back to the front 30 s after the 423
+        XCTAssertEqual(connector.sockets.count, 1, "never sooner than the wait")
+        XCTAssertEqual(s.screen, .closed(.accountClosed))
+        clock.advance(by: 30)
+        XCTAssertEqual(connector.sockets.count, 2)
+        connector.last.refuse(423)
+        s.stop()
+        clock.advance(by: 300)
+        s.start() // back after the wait: checks at once
+        XCTAssertEqual(connector.sockets.count, 3)
+    }
 }

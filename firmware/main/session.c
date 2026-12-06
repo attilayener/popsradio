@@ -3,10 +3,12 @@
  * and every send to the Channel service comes from the same task, in order. */
 #include "session.h"
 
+#include <assert.h>
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
@@ -22,9 +24,13 @@
 #include "freertos/task.h"
 
 #include "audio.h"
+#include "closed.h"
 #include "frame.h"
+#include "pairing.h"
 #include "preroll.h"
 #include "ptt.h"
+#include "radio.h"
+#include "sign.h"
 
 _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "codec 0 is little-endian; samples are copied as they lie in memory");
 
@@ -38,10 +44,27 @@ _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "codec 0 is little-end
 #define MAX_MEMBERS 10
 #define WS_OP_TEXT 1
 #define WS_OP_BINARY 2
+#define WS_OP_CLOSE 8
+#define URL_MAX 768
 
 static const char *TAG = "session";
 
-typedef enum { MSG_BUTTON, MSG_PCM, MSG_WS_OPEN, MSG_WS_DOWN, MSG_WS_TEXT, MSG_WS_FRAME } msg_kind;
+/* The wait after a close, or a refusal we can't read a Retry-After from. */
+static const uint32_t CLOSED_WAIT = PR_CLOSED_WAIT_MS;
+
+typedef enum {
+    MSG_BUTTON, MSG_PCM, MSG_JOIN, MSG_LEAVE, MSG_CLOSED, MSG_OPENED,
+    MSG_WS_OPEN, MSG_WS_DOWN, MSG_WS_TEXT, MSG_WS_FRAME, MSG_WS_REFUSED, MSG_WS_CLOSE
+} msg_kind;
+
+/* Where the session is joined to. */
+typedef struct {
+    bool set;
+    bool by_ref;
+    char ref[PR_REF_MAX + 1];
+    char channel[PR_CHANNEL_NAME_MAX + 1];
+    char name[PR_RADIO_NAME_MAX + 1];
+} target;
 
 /* data starts 8 bytes in and inbox items are word-aligned, so a Frame's audio (8 more bytes in)
  * can be read as int16_t where it lies. */
@@ -49,7 +72,7 @@ typedef struct {
     uint8_t kind;
     uint8_t down;  /* MSG_BUTTON */
     uint16_t len;
-    uint32_t conn; /* MSG_WS_*: which connection it came from */
+    uint32_t conn; /* MSG_WS_*: which run of the client it came from */
     uint8_t data[];
 } msg;
 
@@ -66,6 +89,7 @@ static struct {
     uint16_t talker;       /* who else has the Floor, 0 for nobody */
     bool private_on;       /* the Channel's mode: while Private, no Turn is sent for a Transcript */
     const char *link_note; /* why there is no link, for the screen */
+    pr_closed closed;      /* the Account is closed, and when to check again */
 
     struct {
         bool open;
@@ -78,10 +102,19 @@ static struct {
         char name[48];
     } members[MAX_MEMBERS];
 
-    uint32_t conn; /* the open connection; 0 when there is none */
+    target to;
+    bool refused; /* the service refused the join for a reason a retry won't change: wait for the next join */
+    uint32_t conn; /* the run of the client that is open; 0 when there is none */
     int64_t ping_at, pong_due; /* ms since boot; pong_due 0 when no pong is owed */
+    int64_t connect_at;        /* when to connect again; 0 for not */
     int backoff_ms;
 } s = {.spurt = UINT16_MAX, .backoff_ms = BACKOFF_MIN_MS, .link_note = "connecting"};
+
+/* Each connection is a fresh run of the client, signed afresh: a signature's nonce is good for one
+ * request and its ts for 5 minutes, so the client can't simply reconnect to the same URL. The
+ * WebSocket task stamps what it posts with the run, and the session ignores runs it has moved on
+ * from. */
+static atomic_uint s_run;
 
 static esp_websocket_client_handle_t s_ws;
 static RingbufHandle_t s_inbox;
@@ -112,7 +145,9 @@ static struct {
     size_t pcm_bytes;
     bool skip;             /* this Turn began while the last one was still uploading */
     atomic_bool uploading; /* the upload task is reading wav */
+    atomic_bool begun;     /* a Turn has begun since the upload took wav: it can't be sent again */
     uint16_t who, spurt;   /* of the Turn being uploaded */
+    target to;             /* the Channel it was on */
     TaskHandle_t task;
 } rec;
 
@@ -120,7 +155,10 @@ static size_t url_encode(char *out, size_t cap, const char *in);
 
 static void rec_begin(void) {
     /* ponytail: one recording. A Turn that starts while the last is still uploading (a second or
-     * two) gets no Transcript; give the upload its own copy if that shows up in use. */
+     * two) gets no Transcript; give the upload its own copy if that shows up in use.
+     * begun is set before uploading is read, and the upload task sets uploading before it reads
+     * begun, so they can't both go ahead with wav (rec_resend). */
+    atomic_store(&rec.begun, true);
     rec.skip = atomic_load(&rec.uploading);
     if (rec.skip) {
         /* pcm_bytes stays as it is: the upload task may not have read it yet. */
@@ -173,56 +211,149 @@ static void rec_send(uint16_t who, uint16_t spurt, bool private_on) {
 
     rec.who = who;
     rec.spurt = spurt;
+    rec.to = s.to;
     rec.skip = true; /* until the next rec_begin: this Turn is handed over */
     atomic_store(&rec.uploading, true);
     xTaskNotifyGive(rec.task);
 }
 
+/* The upload's answer: its status, Date and the start of its body, for 401 Clock, and its
+ * Retry-After, for 423. */
+typedef struct {
+    int status; /* -1: no answer */
+    char date[48];
+    char retry_after[16];
+    char body[64];
+    size_t len;
+} rec_answer;
+
+static esp_err_t rec_on_http(esp_http_client_event_t *e) {
+    rec_answer *a = e->user_data;
+    if (e->event_id != HTTP_EVENT_ON_HEADER) return ESP_OK;
+    if (strcasecmp(e->header_key, "Date") == 0) {
+        strlcpy(a->date, e->header_value, sizeof a->date);
+    } else if (strcasecmp(e->header_key, "Retry-After") == 0) {
+        strlcpy(a->retry_after, e->header_value, sizeof a->retry_after);
+    }
+    return ESP_OK;
+}
+
+/* One POST of the recording to /transcribe, signed afresh when by reference. Frees wav for the
+ * next Turn once it is written. */
+static void rec_post(unsigned who, unsigned spurt, size_t total, rec_answer *a) {
+    static char url[URL_MAX];
+    memset(a, 0, sizeof *a);
+    a->status = -1;
+
+    /* wss://host becomes https://host, and ws://host becomes http://host.
+     * TEMPORARY(hack day): the shared test token goes in the URL, inside the signed query. */
+    size_t n = (size_t)snprintf(url, sizeof url, "http%s/transcribe?token=", CONFIG_PR_SERVER_URL + 2);
+    n += url_encode(url + n, sizeof url - n, CONFIG_PR_TOKEN);
+    if (rec.to.by_ref) {
+        /* By reference, signed over the WAV: the body's SHA-256 is the signed text's fifth line. */
+        snprintf(url + n, sizeof url - n, "&ref=%s&who=%u&spurt=%u", rec.to.ref, who, spurt);
+        uint8_t hash[32];
+        pr_sha256(rec.wav, total, hash);
+        if (radio_sign_url("POST", url, sizeof url, hash) < 0) {
+            ESP_LOGE(TAG, "Transcript of Turn %u: the signed URL doesn't fit", spurt);
+            atomic_store(&rec.uploading, false);
+            return;
+        }
+    } else {
+        n += (size_t)snprintf(url + n, sizeof url - n, "&channel=");
+        n += url_encode(url + n, sizeof url - n, rec.to.channel);
+        snprintf(url + n, sizeof url - n, "&who=%u&spurt=%u", who, spurt);
+    }
+    const esp_http_client_config_t cfg = {
+        .url = url,
+        .method = HTTP_METHOD_POST,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = REC_TIMEOUT_MS,
+        .event_handler = rec_on_http,
+        .user_data = a,
+    };
+    esp_http_client_handle_t http = esp_http_client_init(&cfg);
+    if (!http) {
+        ESP_LOGE(TAG, "Transcript of Turn %u: no HTTP client", spurt);
+        atomic_store(&rec.uploading, false);
+        return;
+    }
+    esp_http_client_set_header(http, "Content-Type", "audio/wav");
+    int64_t began = now_ms();
+    bool sent = esp_http_client_open(http, (int)total) == ESP_OK;
+    for (size_t done = 0; sent && done < total;) {
+        int wrote = esp_http_client_write(http, (const char *)rec.wav + done, (int)(total - done));
+        if (wrote <= 0) sent = false;
+        else done += (size_t)wrote;
+    }
+    atomic_store(&rec.uploading, false); /* the recording is free for the next Turn */
+
+    if (sent && esp_http_client_fetch_headers(http) >= 0) {
+        a->status = esp_http_client_get_status_code(http);
+        int got = esp_http_client_read(http, a->body, (int)sizeof a->body - 1);
+        a->len = got > 0 ? (size_t)got : 0;
+        a->body[a->len] = '\0';
+    }
+    esp_http_client_cleanup(http);
+    radio_saw_date(a->date);
+    if (a->status == 200) {
+        ESP_LOGI(TAG, "Transcript of Turn %u: sent %u bytes, answered in %d ms", spurt, (unsigned)total, (int)(now_ms() - began));
+    } else if (a->status == 409) {
+        /* The service judges Private when the upload arrives, not when the Turn ended. Not a fault: no retry. */
+        ESP_LOGI(TAG, "Transcript of Turn %u not kept: the Channel went Private before it arrived", spurt);
+    } else {
+        ESP_LOGW(TAG, "Transcript of Turn %u failed: %s %d %s (403 Not paired, 404 Channel gone, 410 Removed, "
+                 "413 too long, 423 Account closed, 429 Transcripts paused, 502 transcription failed)", spurt,
+                 sent ? "HTTP" : "could not send, status", a->status, a->body);
+    }
+}
+
+/* Takes wav back to send it again, unless a Turn has begun since: see rec_begin. */
+static bool rec_resend(void) {
+    atomic_store(&rec.uploading, true);
+    if (!atomic_load(&rec.begun)) return true;
+    atomic_store(&rec.uploading, false);
+    return false;
+}
+
 static void rec_task(void *arg) {
-    static char url[640];
+    static rec_answer a;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        /* A Turn that began since rec_send saw uploading set and skips: it never writes wav, so
+         * forgetting that it began is safe. */
+        atomic_store(&rec.begun, false);
         const unsigned who = rec.who, spurt = rec.spurt;
         const size_t total = WAV_HEADER_BYTES + rec.pcm_bytes;
+        const bool by_ref = rec.to.by_ref; /* read now: once wav is free, the next Turn may change rec.to */
+        rec_post(who, spurt, total, &a);
 
-        /* wss://host becomes https://host, and ws://host becomes http://host.
-         * TEMPORARY(hack day): the shared test token goes in the URL. */
-        size_t n = (size_t)snprintf(url, sizeof url, "http%s/transcribe?token=", CONFIG_PR_SERVER_URL + 2);
-        n += url_encode(url + n, sizeof url - n, CONFIG_PR_TOKEN);
-        snprintf(url + n, sizeof url - n, "&channel=%s&who=%u&spurt=%u", CONFIG_PR_CHANNEL, who, spurt);
-        const esp_http_client_config_t cfg = {
-            .url = url,
-            .method = HTTP_METHOD_POST,
-            .crt_bundle_attach = esp_crt_bundle_attach,
-            .timeout_ms = REC_TIMEOUT_MS,
-        };
-        esp_http_client_handle_t http = esp_http_client_init(&cfg);
-        if (!http) {
-            ESP_LOGE(TAG, "Transcript of Turn %u: no HTTP client", spurt);
-            atomic_store(&rec.uploading, false);
+        pr_answer_kind kind = pr_answer(a.status, a.body, a.len);
+        if (by_ref && kind == PR_ANS_CLOCK) {
+            /* RFC 0003, "Clocks": its Date set the clock; sign again and try once more. */
+            if (!rec_resend()) {
+                ESP_LOGW(TAG, "Transcript of Turn %u: 401 Clock, and the next Turn has the recording", spurt);
+                continue;
+            }
+            ESP_LOGW(TAG, "Transcript of Turn %u: 401 Clock, trying again by the service's clock", spurt);
+            rec_post(who, spurt, total, &a);
+            kind = pr_answer(a.status, a.body, a.len);
+        }
+        if (kind == PR_ANS_CLOSED) {
+            /* The Account is closed (docs/protocol.md, "Closed Accounts"). The connection goes too, with `closed`. */
+            uint32_t retry_ms = pr_closed_retry_ms(a.retry_after[0] ? a.retry_after : NULL);
+            ESP_LOGW(TAG, "Transcript of Turn %u refused: the Account is closed (Retry-After %s)", spurt, a.retry_after);
+            post(MSG_CLOSED, false, 0, &retry_ms, sizeof retry_ms, portMAX_DELAY);
             continue;
         }
-        esp_http_client_set_header(http, "Content-Type", "audio/wav");
-        int64_t began = now_ms();
-        bool sent = esp_http_client_open(http, (int)total) == ESP_OK;
-        for (size_t done = 0; sent && done < total;) {
-            int wrote = esp_http_client_write(http, (const char *)rec.wav + done, (int)(total - done));
-            if (wrote <= 0) sent = false;
-            else done += (size_t)wrote;
+        /* By reference, the answer is about this Radio's key and its list too (RFC 0004). */
+        if (!by_ref) continue;
+        switch (kind) {
+        case PR_ANS_NOT_PAIRED: radio_nudge(PR_LEV_NOT_PAIRED); break;
+        case PR_ANS_REMOVED: radio_nudge(PR_LEV_REMOVED); break;
+        case PR_ANS_GONE: radio_nudge(PR_LEV_REF_GONE); break;
+        default: break; /* 409 Private, 413, 429 Transcripts paused, 502: this Turn only */
         }
-        atomic_store(&rec.uploading, false); /* the recording is free for the next Turn */
-
-        int status = sent && esp_http_client_fetch_headers(http) >= 0 ? esp_http_client_get_status_code(http) : -1;
-        if (status == 200) {
-            ESP_LOGI(TAG, "Transcript of Turn %u: sent %u bytes, answered in %d ms", spurt, (unsigned)total, (int)(now_ms() - began));
-        } else if (status == 409) {
-            /* The service judges Private when the upload arrives, not when the Turn ended. Not a fault: no retry. */
-            ESP_LOGI(TAG, "Transcript of Turn %u not kept: the Channel went Private before it arrived", spurt);
-        } else {
-            ESP_LOGW(TAG, "Transcript of Turn %u failed: %s %d (413 too long, 502 transcription failed)", spurt,
-                     sent ? "HTTP" : "could not send, status", status);
-        }
-        esp_http_client_cleanup(http);
     }
 }
 
@@ -393,8 +524,9 @@ static void on_joined(const cJSON *m) {
         if (at < sizeof list) at += (size_t)snprintf(list + at, sizeof list - at, "%s%d %s", at ? ", " : "", id, name_of(id));
     }
     int talking = num(m, "talking");
-    ESP_LOGI(TAG, "joined Channel %s as %s, id %u. Members: %s. Talker: %s", CONFIG_PR_CHANNEL, CONFIG_PR_NAME, s.you,
-             list, talking > 0 ? name_of(talking) : "none");
+    ESP_LOGI(TAG, "joined Channel %s as %s, id %u. Members: %s. Talker: %s", s.to.channel, s.to.name, s.you, list,
+             talking > 0 ? name_of(talking) : "none");
+    if (s.to.by_ref) radio_nudge(PR_LEV_JOINED);
     run(pr_ptt_event(&s.ptt, PR_EV_LINK_UP));
     if (talking > 0 && talking != you) {
         s.talker = (uint16_t)talking;
@@ -447,6 +579,10 @@ static void on_text(const char *text, size_t len) {
         }
     } else if (strcmp(t, "end") == 0) {
         on_end(num(m, "who"), str(m, "reason"));
+    } else if (strcmp(t, "channels") == 0) {
+        /* RFC 0004: this Radio's Channel list changed. The Radio fetches it again. */
+        ESP_LOGI(TAG, "the Channel list changed");
+        if (s.to.by_ref) radio_nudge(PR_LEV_CHANNELS);
     } else if (strcmp(t, "private") == 0) {
         s.private_on = cJSON_IsTrue(cJSON_GetObjectItem(m, "on"));
         ESP_LOGI(TAG, "%s turned Private %s", str(m, "name"), s.private_on ? "on" : "off");
@@ -469,47 +605,190 @@ static void link_down(const char *why) {
     s.you = 0;
 }
 
-static void next_backoff(void) {
-    /* Protocol "Reconnecting": 1 s doubling to 30 s, plus up to 1 s of random delay. The client
-     * reads this while it waits, so setting it after the drop still shapes this wait. */
-    esp_websocket_client_set_reconnect_timeout(s_ws, s.backoff_ms + (int)(esp_random() % 1000));
-    s.backoff_ms = s.backoff_ms * 2 > BACKOFF_MAX_MS ? BACKOFF_MAX_MS : s.backoff_ms * 2;
+/* Ends the client's run, if it has one, and starts counting the next. The old run's last events
+ * are stamped with its number, so they are ignored when they come out of the inbox. */
+static void ws_stop(void) {
+    if (esp_websocket_client_is_connected(s_ws)) esp_websocket_client_close(s_ws, pdMS_TO_TICKS(1000));
+    esp_websocket_client_stop(s_ws); /* says "Client was not started" if the run ended by itself */
+    atomic_fetch_add(&s_run, 1);
+}
+
+static void connect_now(void) {
+    static char url[URL_MAX];
+    s.connect_at = 0;
+    ws_stop();
+    if (!s.to.set) return;
+
+    /* TEMPORARY(hack day): the shared test token goes in the URL. */
+    size_t n;
+    if (s.to.by_ref) {
+        n = (size_t)snprintf(url, sizeof url, "%s/ref/%s/ws?token=", CONFIG_PR_SERVER_URL, s.to.ref);
+        url_encode(url + n, sizeof url - n, CONFIG_PR_TOKEN);
+        if (radio_sign_url("GET", url, sizeof url, NULL) < 0) {
+            ESP_LOGE(TAG, "the signed URL doesn't fit");
+            s.connect_at = now_ms() + BACKOFF_MAX_MS;
+            return;
+        }
+    } else {
+        n = (size_t)snprintf(url, sizeof url, "%s/channel/%s/ws?token=", CONFIG_PR_SERVER_URL, s.to.channel);
+        n += url_encode(url + n, sizeof url - n, CONFIG_PR_TOKEN);
+        n += (size_t)snprintf(url + n, sizeof url - n, "&name=");
+        url_encode(url + n, sizeof url - n, s.to.name);
+    }
+    if (esp_websocket_client_set_uri(s_ws, url) != ESP_OK || esp_websocket_client_start(s_ws) != ESP_OK) {
+        ESP_LOGE(TAG, "could not start the WebSocket client");
+        s.connect_at = now_ms() + BACKOFF_MAX_MS;
+    }
+}
+
+/* Protocol "Reconnecting": 1 s doubling to 30 s, plus up to 1 s of random delay. While the Account
+ * is closed, a join by name waits for Retry-After instead ("Closed Accounts"), every time and no
+ * more. A join by reference doesn't come here then: the Radio asks with its list (MSG_CLOSED). */
+static void connect_later(void) {
+    if (!s.to.set || s.refused || s.connect_at) return;
+    uint32_t closed_ms = pr_closed_wait_left(&s.closed, (uint32_t)now_ms());
+    s.connect_at = now_ms() + (closed_ms ? (int64_t)closed_ms : s.backoff_ms) + (int)(esp_random() % 1000);
+    if (!closed_ms) s.backoff_ms = s.backoff_ms * 2 > BACKOFF_MAX_MS ? BACKOFF_MAX_MS : s.backoff_ms * 2;
 }
 
 static void pong_missed(void) {
     link_down("no pong within 10 s");
-    /* ponytail: restarting the client reconnects at once, not after the protocol's backoff; a
-     * failed attempt then backs off as usual. Add a delayed start if a pong timeout storm shows up. */
-    esp_websocket_client_stop(s_ws);
-    esp_websocket_client_start(s_ws);
+    /* ponytail: this reconnects at once, not after the protocol's backoff; a failed attempt then
+     * backs off as usual. Add a delay if a pong timeout storm shows up. */
+    connect_now();
+}
+
+/* The service refused the join before the upgrade (RFC 0004, "Joining by reference"). */
+static void refused(int status) {
+    ESP_LOGE(TAG, "the Channel service refused us: HTTP %d (400 bad reference or unsigned, 401 token, signature or "
+             "clock, 403 Not paired, 404 No such Channel or archived, 409 Channel full, 410 Removed)", status);
+    if (!s.to.by_ref) return; /* by name, as before: keep trying */
+    pr_link_event ev;
+    switch (status) {
+    case 403: ev = PR_LEV_NOT_PAIRED; break;
+    case 410: ev = PR_LEV_REMOVED; break;
+    /* 404: the list is out of date. 401: the token, the signature or the clock. esp_websocket_client
+     * gives a refused upgrade's status but not its Date or body, so this can't tell Clock from the
+     * others or take the time from it. Instead the Radio fetches the list, whose Date sets the
+     * clock, and joins the same Channel again with a new ts and nonce: RFC 0003's one retry, by
+     * way of the list. A 401 that keeps coming backs off, 5 s doubling to a minute
+     * (PR_LEV_JOIN_REFUSED). */
+    case 401: ev = PR_LEV_JOIN_REFUSED; break;
+    case 404: ev = PR_LEV_JOIN_GONE; break;
+    default: return; /* 409 full, a 5xx: try again later */
+    }
+    s.refused = true;
+    s.link_note = status == 404 ? "Channel gone" : "refused";
+    radio_nudge(ev);
 }
 
 static void handle(const msg *m) {
     switch ((msg_kind)m->kind) {
     case MSG_BUTTON:
         run(pr_ptt_event(&s.ptt, m->down ? PR_EV_DOWN : PR_EV_UP));
+        /* Closed, a press checks again (at most once a minute, never before Retry-After), so
+         * someone just told it's open again can try at once. It buzzed as with no link. */
+        if (m->down && s.ptt.state == PR_NO_LINK && pr_closed_press_checks(&s.closed, (uint32_t)now_ms())) {
+            ESP_LOGI(TAG, "the Account is closed: a press checks again now");
+            if (s.to.set && !s.to.by_ref) connect_now();
+            else radio_nudge(PR_LEV_CHECK_CLOSED); /* a paired Radio checks with its list */
+        }
         return;
     case MSG_PCM:
         on_pcm(m->data);
         return;
+    case MSG_JOIN:
+        link_down("joining");
+        memcpy(&s.to, m->data, sizeof s.to);
+        s.refused = false;
+        s.backoff_ms = BACKOFF_MIN_MS;
+        s.link_note = "connecting";
+        ESP_LOGI(TAG, "joining Channel %s as %s, %s", s.to.channel, s.to.name, s.to.by_ref ? "by reference" : "by name");
+        connect_now();
+        return;
+    case MSG_LEAVE:
+        if (!s.to.set) return;
+        ESP_LOGI(TAG, "leaving Channel %s", s.to.channel);
+        s.to.set = false;
+        link_down("not on a Channel");
+        connect_now(); /* with no target: only stops */
+        return;
+    case MSG_CLOSED: {
+        /* docs/protocol.md, "Closed Accounts": keep everything, show CLOSED, and don't ask again
+         * before Retry-After. By name, the join asks: the drop that follows (MSG_WS_DOWN) sets its
+         * wait. By reference the Radio asks, with its Channel list, and joins again once that
+         * answers, so the session waits to be told. down is set when the Radio is the one telling. */
+        uint32_t retry_ms;
+        memcpy(&retry_ms, m->data, sizeof retry_ms);
+        uint32_t wait = pr_closed_closed(&s.closed, (uint32_t)now_ms(), retry_ms);
+        s.link_note = "the Account is closed";
+        ESP_LOGW(TAG, "the Account is closed: checking again in %u s", (unsigned)(wait / 1000));
+        if (s.to.set && !s.to.by_ref) {
+            if (s.connect_at && !s.conn) {
+                s.connect_at = 0;
+                connect_later(); /* the drop came first: wait for Retry-After, not the backoff */
+            }
+        } else {
+            s.refused = true;
+            s.connect_at = 0;
+            link_down(s.link_note);
+            ws_stop(); /* the service closes it too, with `closed` */
+            if (!m->down) radio_closed(wait);
+        }
+        return;
+    }
+    case MSG_OPENED:
+        /* The Radio's list answered with something other than 423. */
+        if (s.closed.closed) ESP_LOGI(TAG, "the Account is open again");
+        pr_closed_opened(&s.closed);
+        return;
+    default:
+        break;
+    }
+    /* From the WebSocket task. A run that has been replaced can still have messages in the inbox. */
+    if (m->conn != atomic_load(&s_run)) return;
+    switch ((msg_kind)m->kind) {
     case MSG_WS_OPEN:
         s.conn = m->conn;
         s.backoff_ms = BACKOFF_MIN_MS;
         s.ping_at = now_ms() + PING_MS;
         s.pong_due = 0;
         s.link_note = "joining";
+        if (s.closed.closed) ESP_LOGI(TAG, "the Account is open again");
+        pr_closed_opened(&s.closed); /* the join was not refused with 423 */
         ESP_LOGI(TAG, "connected, waiting for joined");
         return;
     case MSG_WS_DOWN:
-        next_backoff();
-        if (m->conn == s.conn) link_down(s.conn ? "connection lost" : "no answer from the service");
+        link_down(s.refused ? s.link_note : s.conn ? "connection lost" : "no answer from the service");
+        connect_later();
         return;
+    case MSG_WS_REFUSED: {
+        int status;
+        memcpy(&status, m->data, sizeof status);
+        refused(status);
+        return;
+    }
+    case MSG_WS_CLOSE: {
+        /* RFC 0004: closed because the Channel was archived or deleted. The Radio fetches its list. */
+        char reason[32];
+        size_t n = m->len < sizeof reason - 1 ? m->len : sizeof reason - 1;
+        memcpy(reason, m->data, n);
+        reason[n] = '\0';
+        ESP_LOGI(TAG, "the service closed the connection: %s", reason);
+        if (s.to.by_ref && (strcmp(reason, "archived") == 0 || strcmp(reason, "deleted") == 0)) {
+            s.refused = true; /* until the Radio joins again */
+            s.link_note = "Channel gone";
+            radio_nudge(PR_LEV_CLOSED_GONE);
+        }
+        return;
+    }
     case MSG_WS_TEXT:
+        if (m->conn == s.conn) on_text((const char *)m->data, m->len);
+        return;
     case MSG_WS_FRAME:
-        /* A connection that has been replaced can still have messages in the inbox. */
-        if (m->conn != s.conn) return;
-        if (m->kind == MSG_WS_TEXT) on_text((const char *)m->data, m->len);
-        else on_frame(m->data, m->len);
+        if (m->conn == s.conn) on_frame(m->data, m->len);
+        return;
+    default:
         return;
     }
 }
@@ -521,6 +800,7 @@ static void publish_view(void) {
     v.state = s.ptt.state;
     v.held = s.ptt.held;
     v.private_on = s.private_on;
+    v.closed = s.closed.closed;
     if (s.ptt.other_talking) strlcpy(v.talker, name_of(s.talker), sizeof v.talker);
     if (v.state == PR_NO_LINK) strlcpy(v.detail, s.link_note, sizeof v.detail);
     if (memcmp(&v, &shown, sizeof v) == 0) return;
@@ -531,9 +811,11 @@ static void publish_view(void) {
 static void session_task(void *arg) {
     for (;;) {
         publish_view();
+        int64_t due = INT64_MAX;
+        if (s.conn) due = s.pong_due && s.pong_due < s.ping_at ? s.pong_due : s.ping_at;
+        if (s.connect_at && s.connect_at < due) due = s.connect_at;
         TickType_t wait = portMAX_DELAY;
-        if (s.conn) {
-            int64_t due = s.pong_due && s.pong_due < s.ping_at ? s.pong_due : s.ping_at;
+        if (due != INT64_MAX) {
             int64_t ms = due - now_ms();
             wait = ms > 0 ? pdMS_TO_TICKS(ms) + 1 : 0;
         }
@@ -543,8 +825,9 @@ static void session_task(void *arg) {
             handle(m);
             vRingbufferReturnItem(s_inbox, m);
         }
-        if (!s.conn) continue;
         int64_t now = now_ms();
+        if (s.connect_at && now >= s.connect_at) connect_now();
+        if (!s.conn) continue;
         if (s.pong_due && now >= s.pong_due) {
             pong_missed();
         } else if (now >= s.ping_at) {
@@ -557,14 +840,14 @@ static void session_task(void *arg) {
 }
 
 static void on_ws(void *arg, esp_event_base_t base, int32_t id, void *event) {
-    static uint32_t conn; /* only the WebSocket task runs this */
     const esp_websocket_event_data_t *e = event;
+    const uint32_t conn = atomic_load(&s_run); /* only the session task changes it, between runs */
     msg_kind kind;
     const void *data = NULL;
     size_t len = 0;
+    int status;
     switch (id) {
     case WEBSOCKET_EVENT_CONNECTED:
-        conn++;
         kind = MSG_WS_OPEN;
         break;
     case WEBSOCKET_EVENT_DISCONNECTED:
@@ -572,12 +855,29 @@ static void on_ws(void *arg, esp_event_base_t base, int32_t id, void *event) {
         kind = MSG_WS_DOWN;
         break;
     case WEBSOCKET_EVENT_ERROR:
-        if (e->error_handle.esp_ws_handshake_status_code >= 400) {
-            ESP_LOGE(TAG, "the Channel service refused us: HTTP %d (401 wrong token, 400 bad Channel or name, 409 Channel full)",
-                     e->error_handle.esp_ws_handshake_status_code);
+        status = e->error_handle.esp_ws_handshake_status_code;
+        if (status < 400) return;
+        if (status == 423) {
+            /* ponytail: esp_websocket_client only hands over a refusal's headers from ESP-IDF 6 (its
+             * header callback), so a 423 on the join waits the minute the service sends today. The
+             * client sends this before the disconnect, so MSG_CLOSED is in the inbox first. */
+            ESP_LOGE(TAG, "the Channel service refused us: HTTP 423, the Account is closed");
+            kind = MSG_CLOSED;
+            break;
         }
-        return;
+        kind = MSG_WS_REFUSED;
+        data = &status;
+        len = sizeof status;
+        break;
     case WEBSOCKET_EVENT_DATA:
+        if (e->op_code == WS_OP_CLOSE) {
+            /* The close frame: a 2-byte code, then the reason. A close carries no Retry-After. */
+            if (e->payload_offset != 0 || e->data_len <= 2) return;
+            kind = pr_closed_reason(e->data_ptr + 2, (size_t)e->data_len - 2) ? MSG_CLOSED : MSG_WS_CLOSE;
+            data = e->data_ptr + 2;
+            len = (size_t)e->data_len - 2;
+            break;
+        }
         if (e->op_code != WS_OP_TEXT && e->op_code != WS_OP_BINARY) return;
         if (e->payload_offset != 0 || e->data_len != e->payload_len) {
             ESP_LOGD(TAG, "dropped part of a %d-byte message, too big", e->payload_len);
@@ -590,6 +890,7 @@ static void on_ws(void *arg, esp_event_base_t base, int32_t id, void *event) {
     default:
         return;
     }
+    if (kind == MSG_CLOSED) data = &CLOSED_WAIT, len = sizeof CLOSED_WAIT;
     /* ponytail: the WebSocket task holds the client's lock here, so it must not wait forever on
      * a session task that may itself be waiting to send. After 500 ms of a full inbox (over 1.5 s
      * of unprocessed Frames) the message is lost; force a reconnect here if that ever shows up. */
@@ -614,6 +915,26 @@ void session_set_view_cb(session_view_cb cb) {
     s_view_cb = cb;
 }
 
+void session_join(const char *ref, const char *channel, const char *name) {
+    target t = {.set = true, .by_ref = ref != NULL};
+    if (ref) strlcpy(t.ref, ref, sizeof t.ref);
+    strlcpy(t.channel, channel, sizeof t.channel);
+    strlcpy(t.name, name, sizeof t.name);
+    if (!post(MSG_JOIN, false, 0, &t, sizeof t, portMAX_DELAY)) ESP_LOGE(TAG, "join lost");
+}
+
+void session_leave(void) {
+    if (!post(MSG_LEAVE, false, 0, NULL, 0, portMAX_DELAY)) ESP_LOGE(TAG, "leave lost");
+}
+
+void session_closed(uint32_t retry_ms) {
+    if (!post(MSG_CLOSED, true, 0, &retry_ms, sizeof retry_ms, portMAX_DELAY)) ESP_LOGE(TAG, "closed lost");
+}
+
+void session_opened(void) {
+    if (!post(MSG_OPENED, false, 0, NULL, 0, portMAX_DELAY)) ESP_LOGE(TAG, "opened lost");
+}
+
 static size_t url_encode(char *out, size_t cap, const char *in) {
     size_t n = 0;
     for (; *in && n + 4 <= cap; in++) {
@@ -628,6 +949,7 @@ static size_t url_encode(char *out, size_t cap, const char *in) {
 
 void session_start(void) {
     pr_ptt_init(&s.ptt);
+    pr_closed_init(&s.closed);
     uint8_t *storage = heap_caps_malloc(PR_PREROLL_FRAMES * PR_PCM16_BYTES, MALLOC_CAP_SPIRAM);
     s_inbox = xRingbufferCreateWithCaps(INBOX_BYTES, RINGBUF_TYPE_NOSPLIT, MALLOC_CAP_SPIRAM);
     rec.wav = heap_caps_malloc(WAV_HEADER_BYTES + REC_MAX_BYTES, MALLOC_CAP_SPIRAM);
@@ -636,27 +958,20 @@ void session_start(void) {
     xTaskCreateWithCaps(rec_task, "transcript", 8 * 1024, NULL, 4, &rec.task, MALLOC_CAP_SPIRAM);
     pr_preroll_init(&s.preroll, storage, PR_PREROLL_FRAMES);
 
-    /* TEMPORARY(hack day): the shared test token goes in the URL. */
-    static char url[512];
-    size_t n = (size_t)snprintf(url, sizeof url, "%s/channel/%s/ws?token=", CONFIG_PR_SERVER_URL, CONFIG_PR_CHANNEL);
-    assert(n < sizeof url);
-    n += url_encode(url + n, sizeof url - n, CONFIG_PR_TOKEN);
-    n += (size_t)snprintf(url + n, sizeof url - n, "&name=");
-    url_encode(url + n, sizeof url - n, CONFIG_PR_NAME);
-
-    /* TEMPORARY(hack day): TLS only, no end-to-end sealing. The certificate bundle is only used for wss://. */
+    /* TEMPORARY(hack day): TLS only, no end-to-end sealing. The certificate bundle is only used for
+     * wss://. The URI is set afresh for every connection (connect_now), so the client never
+     * reconnects by itself. */
     const esp_websocket_client_config_t cfg = {
-        .uri = url,
+        .uri = CONFIG_PR_SERVER_URL,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .buffer_size = WS_BUFFER_BYTES,
-        .reconnect_timeout_ms = BACKOFF_MIN_MS,
-        .enable_close_reconnect = true,
+        .disable_auto_reconnect = true,
         .task_stack = 6 * 1024,
     };
     s_ws = esp_websocket_client_init(&cfg);
     assert(s_ws);
     ESP_ERROR_CHECK(esp_websocket_register_events(s_ws, WEBSOCKET_EVENT_ANY, on_ws, NULL));
+    atomic_store(&s_run, 1);
     xTaskCreate(session_task, "session", 8 * 1024, NULL, 6, NULL);
-    ESP_LOGI(TAG, "connecting to %s, Channel %s, as %s", CONFIG_PR_SERVER_URL, CONFIG_PR_CHANNEL, CONFIG_PR_NAME);
-    ESP_ERROR_CHECK(esp_websocket_client_start(s_ws));
+    ESP_LOGI(TAG, "Channel service %s", CONFIG_PR_SERVER_URL);
 }

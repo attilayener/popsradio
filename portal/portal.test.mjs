@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { portalApi, nameProblem, asName, talkLink, inOrder, moved, deleteWarning, SIGNED_OUT } from "./portal.js";
 import { changeText, changeParts, adminText, whenText, moreLimit, CHANGES_FIRST } from "./portal.js";
-import { TABS, tabFromHash, tabAfterKey, archivedLabel } from "./portal.js";
+import { TABS, tabFromHash, tabAfterKey, archivedTitle, opensArchived } from "./portal.js";
 import { chooseAccount, switcherOptions, roleText, canManage, noRoleNote } from "./portal.js";
 import { rolesToGive, roleChoice, emailProblem, channelsText, peopleInOrder, inviteMadeText, expiresText, revokeWarning, inviteFromUrl, withoutInvite, acceptedText, roleSetText, newAccountInvite } from "./portal.js";
 import { asCode, codeProblem, radioNameProblem, agoText, foundText, tickedInOrder, radioChannelsText, removeWarning, CODE_ALPHABET } from "./portal.js";
@@ -13,6 +13,7 @@ import { hasChannel, notMembers, membersText, channelsEditorNote } from "./porta
 import { mayRemove, removePersonWarning, signOutWarning, myAccounts, myChannelsNote, myRadiosNote } from "./portal.js";
 import { linkExtra, linkedText, editsOwnChannels, linkChoices, linkConfirmText } from "./portal.js";
 import { quotaText, deletionTarget, deletionConfirmLabel, deletionProblem, deleteAccountWarning, deletingText } from "./portal.js";
+import { signInState, signInTrouble, stillSettingUp, addedText } from "./portal.js";
 
 const ch = (ref, name, position, archived = false) => ({ ref, name, position, archived });
 
@@ -202,13 +203,13 @@ test("Show more: 20 more each time, up to 500, while a page came back full", () 
   assert.equal(moreLimit(500, 500), null);
 });
 
-// The menu (#253): Channels, Archived, People (#338) and Recent changes, one shown at a time.
+// The menu (#253): Channels, Radios, People (#338) and Recent changes, one shown at a time.
+// Archived Channels are a section at the bottom of the Channels tab (#417), not a tab.
 
 test("the tab comes from the URL's hash, and is Channels for anything else", () => {
-  assert.deepEqual(TABS, ["channels", "radios", "archived", "people", "changes"]);
+  assert.deepEqual(TABS, ["channels", "radios", "people", "changes"]);
   assert.equal(tabFromHash("#channels"), "channels");
   assert.equal(tabFromHash("#radios"), "radios");
-  assert.equal(tabFromHash("#archived"), "archived");
   assert.equal(tabFromHash("#people"), "people");
   assert.equal(tabFromHash("#changes"), "changes");
   assert.equal(tabFromHash(""), "channels");
@@ -218,16 +219,25 @@ test("the tab comes from the URL's hash, and is Channels for anything else", () 
   assert.equal(tabFromHash(undefined), "channels");
 });
 
+test("an old #archived link opens the Channels tab with the Archived Channels section open", () => {
+  assert.equal(tabFromHash("#archived"), "channels");
+  assert.equal(opensArchived("#archived"), true);
+  assert.equal(opensArchived("archived"), true);
+  assert.equal(opensArchived("#channels"), false);
+  assert.equal(opensArchived("#Archived"), false);
+  assert.equal(opensArchived(""), false);
+  assert.equal(opensArchived(undefined), false);
+});
+
 test("arrow keys move between the tabs and wrap; Home and End go to the ends", () => {
   assert.equal(tabAfterKey("channels", "ArrowRight"), "radios");
-  assert.equal(tabAfterKey("radios", "ArrowRight"), "archived");
-  assert.equal(tabAfterKey("archived", "ArrowRight"), "people");
+  assert.equal(tabAfterKey("radios", "ArrowRight"), "people");
   assert.equal(tabAfterKey("people", "ArrowRight"), "changes");
   assert.equal(tabAfterKey("changes", "ArrowRight"), "channels");
   assert.equal(tabAfterKey("channels", "ArrowLeft"), "changes");
   assert.equal(tabAfterKey("changes", "ArrowLeft"), "people");
-  assert.equal(tabAfterKey("archived", "Home"), "channels");
-  assert.equal(tabAfterKey("archived", "End"), "changes");
+  assert.equal(tabAfterKey("radios", "Home"), "channels");
+  assert.equal(tabAfterKey("radios", "End"), "changes");
 });
 
 test("other keys don't move between the tabs", () => {
@@ -236,10 +246,10 @@ test("other keys don't move between the tabs", () => {
   assert.equal(tabAfterKey("channels", "a"), null);
 });
 
-test("the Archived tab counts the archived Channels when there are any", () => {
-  assert.equal(archivedLabel(0), "Archived");
-  assert.equal(archivedLabel(1), "Archived (1)");
-  assert.equal(archivedLabel(2), "Archived (2)");
+test("the Archived Channels section's title counts them, and there's no section when none are archived", () => {
+  assert.equal(archivedTitle(0), null);
+  assert.equal(archivedTitle(1), "Archived Channels (1)");
+  assert.equal(archivedTitle(2), "Archived Channels (2)");
 });
 
 // The Account switcher (#337).
@@ -740,4 +750,54 @@ test("starting and cancelling a deletion are worded in Recent changes", () => {
   const e = (action) => ({ at: "2026-12-05T01:00:00.000Z", admin: "bea@x.nz", action, ref: null, name: null });
   assert.equal(changeText(e("deletion started")), "started deleting the Account");
   assert.equal(changeText(e("deletion cancelled")), "cancelled deleting the Account");
+});
+
+// Whether each person can sign in yet (#491): the service's sync of the Access group (#490).
+
+const waitingFor = (...waiting) => ({ on: true, failed: false, waiting });
+
+test("the sign-in status and an Owner's retry go to their routes, naming the chosen Account", async () => {
+  const f = fakeFetch({ body: waitingFor("nan@x.nz") }, { body: { ...waitingFor("nan@x.nz"), failed: true } });
+  const api = portalApi(f, () => "acct-1");
+  assert.deepEqual(await api.signIn(), waitingFor("nan@x.nz"));
+  assert.equal((await api.retrySignIn()).failed, true);
+  assert.deepEqual(f.calls, [
+    { url: "/portal/api/sign-in", method: "GET", body: undefined, account: "acct-1" },
+    { url: "/portal/api/sign-in/retry", method: "POST", body: undefined, account: "acct-1" },
+  ]);
+});
+
+test("each person: Can sign in once the group has them; Setting up sign-in… while it's pending or retrying", () => {
+  assert.deepEqual(signInState("pat@x.nz", waitingFor("nan@x.nz")), { key: "ready", text: "Can sign in" });
+  assert.deepEqual(signInState("Nan@X.nz", waitingFor("nan@x.nz")), { key: "waiting", text: "Setting up sign-in…" });
+  assert.deepEqual(signInState("nan@x.nz", { on: true, failed: true, waiting: ["nan@x.nz"] }), { key: "waiting", text: "Setting up sign-in…" }, "retrying");
+  assert.equal(signInState("nan@x.nz", { on: false, failed: false, waiting: [] }), null, "the sync is off: nothing to say");
+  assert.equal(signInState("nan@x.nz", null), null, "not known yet");
+  assert.equal(signInState("service:a-script.access", waitingFor()), null, "a script signs in its own way");
+});
+
+test("after a failed sync with someone waiting, the Owner gets Try again; an Admin is told an Owner can", () => {
+  const failed = { on: true, failed: true, waiting: ["nan@x.nz"] };
+  assert.deepEqual(signInTrouble(failed, "owner"), { text: "Setting up sign-in hasn't worked yet. It tries again by itself, or you can try now.", retry: true });
+  assert.deepEqual(signInTrouble(failed, "admin"), { text: "Setting up sign-in hasn't worked yet. It tries again by itself, or an Owner can try now.", retry: false });
+  assert.equal(signInTrouble(waitingFor("nan@x.nz"), "owner"), null, "pending, not failed");
+  assert.equal(signInTrouble({ on: true, failed: true, waiting: [] }, "owner"), null, "nobody here waits on it");
+  assert.equal(signInTrouble({ on: false, failed: false, waiting: [] }, "owner"), null);
+  assert.equal(signInTrouble(null, "owner"), null);
+});
+
+test("the People tab looks again while someone waits, and stops once everyone can sign in", () => {
+  assert.equal(stillSettingUp(waitingFor("nan@x.nz")), true);
+  assert.equal(stillSettingUp({ on: true, failed: true, waiting: ["nan@x.nz"] }), true);
+  assert.equal(stillSettingUp(waitingFor()), false);
+  assert.equal(stillSettingUp({ on: false, failed: false, waiting: [] }), false);
+  assert.equal(stillSettingUp(null), false);
+});
+
+test("after adding someone, the Portal says where and how they sign in", () => {
+  const portal = "https://popsradio.chrisbarlow.nz/portal/";
+  assert.equal(addedText("nan@x.nz", portal, true),
+    "Added nan@x.nz. They sign in at https://popsradio.chrisbarlow.nz/portal/ with a one-time PIN sent to that email, once the list says they can. We've emailed them to say so.");
+  assert.equal(addedText("nan@x.nz", portal, false),
+    "Added nan@x.nz. They sign in at https://popsradio.chrisbarlow.nz/portal/ with a one-time PIN sent to that email, once the list says they can. We couldn't email them, so tell them yourself.");
 });

@@ -1,8 +1,13 @@
 # CI for Pop's Radio (issue #39): on every pull request, whatever its base,
 # and on every push to main.
 #   service: typecheck, then the protocol v0.1 smoke checks against `wrangler dev`
-#   android: the R1 app's debug build
-# No real token is used or stored: the service job makes a throwaway one per run.
+#   android: both flavours of the Android app (r1 and phone, #428): unit tests and debug builds,
+#     and the phone's signed release build, with a throwaway key (#431)
+#   android-emulator: the phone flavour on an emulator, paired against `wrangler dev`, hearing
+#     and sending Turns, with screenshots (#429), and with the screen off (#430)
+#   core: the shared C core's host tests, under the sanitizers (#461)
+#   firmware: the ESP32-S3 firmware with ESP-IDF 5.5, for the puck and for the radio (#455)
+# No real token is used or stored: the service and emulator jobs make a throwaway one per run.
 name: CI
 
 on:
@@ -18,6 +23,50 @@ permissions:
   contents: read
 
 jobs:
+  # Every test_*.c in core/ under ASan and UBSan. On every PR, so a firmware change that
+  # breaks the core it shares shows up too.
+  core:
+    name: Core (C) tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: make -C core test
+        run: make -C core test
+
+  # The ESP32-S3 firmware, once for each board (#455): the puck with sdkconfig.defaults as it is,
+  # and the radio with sdkconfig.radio on top, as firmware/README.md builds them.
+  firmware:
+    name: Firmware (${{ matrix.board }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: espressif/idf:v5.5.6
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [puck, radio]
+    defaults:
+      run:
+        shell: bash
+        working-directory: firmware
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: idf.py build
+        run: |
+          . "$IDF_PATH/export.sh" >/dev/null
+          # version.cmake asks git for the commit; the checkout belongs to another user here.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if [ "${{ matrix.board }}" = radio ]; then
+            idf.py -B build-radio -D SDKCONFIG=build-radio/sdkconfig \
+              -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.radio" build
+            grep -q '^CONFIG_PR_BOARD_RADIO=y' build-radio/sdkconfig
+          else
+            idf.py build
+            grep -q '^CONFIG_PR_BOARD_PUCK=y' sdkconfig
+          fi
+
   service:
     name: Channel service
     runs-on: ubuntu-latest
@@ -53,7 +102,8 @@ jobs:
         run: |
           # No Workers AI under --local: FAKE_TRANSCRIPT stands in for Whisper's words (#104).
           # ADMIN_PLACEHOLDER turns on the admin API, which the smoke checks make their Channels with (#203).
-          nohup npx wrangler dev --local --port 8787 --ip 127.0.0.1 --var "FAKE_TRANSCRIPT:Dinner's at six" --var ADMIN_PLACEHOLDER:on > wrangler-dev.log 2>&1 &
+          # ACCESS_CERTS_URL: test/sign-in.mjs plays Access with its own key, served there (#321).
+          nohup npx wrangler dev --local --port 8787 --ip 127.0.0.1 --var "FAKE_TRANSCRIPT:Dinner's at six" --var ADMIN_PLACEHOLDER:on --var ACCESS_CERTS_URL:http://127.0.0.1:8798/certs > wrangler-dev.log 2>&1 &
           for i in $(seq 1 60); do
             if [ "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/")" = "200" ]; then
               echo "wrangler dev is up after ${i} s"; exit 0
@@ -74,16 +124,34 @@ jobs:
           fi
 
       # talk.html's tests (#137) use the same local service, and read the token from service/.dev.vars.
-      - name: Web tests (talk.html, the Portal and the beta page)
+      # The Portal on a phone (#420) drives the runner's Google Chrome, headless, over the DevTools protocol.
+      - name: Web tests (talk.html, the Portal, the beta page and the Android install page)
         working-directory: .
-        run: node --test talk/*.test.mjs portal/*.test.mjs beta/*.test.mjs
+        run: node --test talk/*.test.mjs portal/*.test.mjs beta/*.test.mjs android-page/*.test.mjs
+
+      # talk.html with its Account closed (#449, #450): a Steward suspends the first Account
+      # through the local Steward API, and talk.html, by name and paired by reference, shows
+      # CLOSED with the line; restored, it rejoins by itself. It suspends the Account every
+      # other check here uses, so it runs on its own, after them. About two minutes.
+      - name: talk.html CLOSED while the Account is suspended, then back on its Channel
+        working-directory: .
+        env:
+          SHOTS: talk-closed-live
+        run: node --test talk/talk-closed-live.mjs
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: talk-closed-live
+          path: talk-closed-live/
+          if-no-files-found: warn
 
       - name: wrangler dev log
         if: always()
         run: cat wrangler-dev.log || true
 
   android:
-    name: R1 app
+    name: Android app (r1 and phone)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -108,11 +176,126 @@ jobs:
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           echo "popsradio.token=ci-dummy" > secrets.properties
 
-      - name: Debug build
-        run: ./gradlew assembleDebug --no-daemon
+      # A change to src/main is checked on both flavours (#427).
+      - name: Unit tests and debug builds, both flavours
+        run: ./gradlew testR1DebugUnitTest testPhoneDebugUnitTest assembleR1Debug assemblePhoneDebug --no-daemon
+
+      # The phone release's steps (#431), as android-phone-release.yml runs them, with a
+      # throwaway key made here, which never leaves this step. It also checks the release APK
+      # doesn't carry the dummy test token written above.
+      - name: Phone release, signed with a throwaway key
+        working-directory: .
+        run: |
+          key="$RUNNER_TEMP/throwaway.jks"
+          pass=$(openssl rand -hex 24)
+          echo "::add-mask::$pass"
+          keytool -genkeypair -keystore "$key" -storetype PKCS12 -alias throwaway -keyalg RSA -keysize 2048 \
+            -validity 1 -dname "CN=Throwaway CI key" -storepass "$pass" -keypass "$pass" -noprompt
+          ANDROID_KEYSTORE_B64=$(base64 -w0 "$key") ANDROID_KEYSTORE_PASSWORD="$pass" ANDROID_KEY_ALIAS=throwaway \
+            ANDROID_KEY_PASSWORD="$pass" VERSION_CODE=${{ github.run_number }} OUT=build/release \
+            bash android/ci/phone-release.sh
+          rm -f "$key"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: app-debug
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: app-r1-debug
+          path: android/app/build/outputs/apk/r1/debug/app-r1-debug.apk
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-phone-debug
+          path: android/app/build/outputs/apk/phone/debug/app-phone-debug.apk
+          retention-days: 7
+
+  android-emulator:
+    name: Phone app on an emulator
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-phone-debug
+
+      # A local Channel service, as ios.yml starts one, with a throwaway token made for this run.
+      # The emulator reaches it at 10.0.2.2, over the debug build's plain ws://.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: service/package-lock.json
+
+      - name: Start wrangler dev
+        working-directory: service
+        env:
+          CI: "true"
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          npm ci
+          token=$(openssl rand -hex 24)
+          echo "::add-mask::$token"
+          echo "TEST_TOKEN=$token" > .dev.vars
+          echo "POPSRADIO_LIVE_TOKEN=$token" >> "$GITHUB_ENV"
+          # No Workers AI under --local: FAKE_TRANSCRIPT is every Turn's words (#104).
+          # ACCESS_CERTS_URL: android/ci/play-access.mjs plays Access, with Managed OAuth, for the sign-in (#435).
+          nohup npx wrangler dev --local --port 8787 --ip 127.0.0.1 --var "FAKE_TRANSCRIPT:Dinner's at six" --var ADMIN_PLACEHOLDER:on --var ACCESS_CERTS_URL:http://127.0.0.1:8798/certs > wrangler-dev.log 2>&1 &
+          for i in $(seq 1 90); do
+            if [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/)" = "200" ]; then
+              echo "wrangler dev is up after ${i} s"; exit 0
+            fi
+            sleep 1
+          done
+          echo "wrangler dev did not answer within 90 s"; cat wrangler-dev.log; exit 1
+
+      - name: Turn on KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # android/ci/phone-on-channel.sh (#429): the app pairs through the admin API and joins its
+      # first Channel by reference; it hears a scripted Member's Turn (its log counts the Frames);
+      # its own Turn, a test tone in place of the emulator's missing microphone, held on the
+      # talk button by touch, reaches the scripted Member Nana. With the screen off (#430), its
+      # foreground service keeps it on: a scripted Member's Turn is heard and played (the log
+      # counts the Frames), and a headset button's press-to-talk reaches Nana. A swipe changes
+      # Channel. A Steward suspends the Account (#465): CLOSED with its line, the service let go
+      # and its notification saying CLOSED; restored, it's back on its Channel. Leave stops the
+      # service.
+      # Screenshots of pairing, READY, LISTENING, TALKING, the Transcripts, the notification,
+      # large text, CLOSED and its notification, and the Channel list.
+      # Then android/ci/phone-sign-in.sh (#435): Sign in runs Access's Managed OAuth, played by
+      # android/ci/play-access.mjs, in a Chrome Custom Tab (discovery from the 401, a public client,
+      # PKCE S256), and POST /radio/sign-in with the token as Authorization: Bearer. Signed in with
+      # no Channels it asks for some; given one it joins it, talks, and signs out to the pairing
+      # screen with a new key. Screenshots in sign-in/.
+      - name: The phone app on a Channel
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          BASE: http://127.0.0.1:8787
+          EMU_BASE: ws://10.0.2.2:8787
+          TOKEN: ${{ env.POPSRADIO_LIVE_TOKEN }}
+          APK: app-phone-debug.apk
+          OUT: build/phone
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -camera-back none
+          script: bash android/ci/phone-on-channel.sh && OUT=build/phone/sign-in bash android/ci/phone-sign-in.sh
+
+      - name: wrangler dev log
+        if: always()
+        run: cat service/wrangler-dev.log || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phone-emulator
+          path: build/phone
+          if-no-files-found: warn
           retention-days: 7

@@ -33,6 +33,9 @@ struct RadioView: View {
     @ObservedObject var radio: RadioModel
     @State private var showingSettings = false
     @State private var showingChannels = false
+    /// The state word's size: 44 points at the usual text size, and bigger with Dynamic Type,
+    /// so it stays the biggest thing on the screen.
+    @ScaledMetric(relativeTo: .largeTitle) private var wordSize: CGFloat = 44
 
     /// A paired iPhone: its Channels come from its list, not the settings.
     private var paired: Bool { radio.route == .channels }
@@ -45,25 +48,35 @@ struct RadioView: View {
                     if paired && !radio.channels.isEmpty {
                         Button { if radio.talk == nil { showingChannels = true } } label: {
                             HStack(spacing: 6) {
-                                Text(title).font(.title2.bold())
+                                Text(title).font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.6)
                                 Image(systemName: "chevron.down").font(.headline)
                             }
                         }
                         .accessibilityLabel("Channel \(radio.channel). Show all Channels")
                     } else {
-                        Text(title).font(.title2.bold())
+                        Text(title).font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.6)
                     }
                     Spacer()
+                    if canTalk {
+                        PrivateChip(on: radio.isPrivate, text: radio.privateChip) { radio.togglePrivate() }
+                    }
                     Button { showingSettings = true } label: {
                         Image(systemName: "gearshape").font(.title2)
                     }
                     .accessibilityLabel("Settings")
                 }
+                if let line = radio.privateLine {
+                    Text(line)
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("private-line")
+                }
                 if paired && radio.channels.count > 1 {
                     ChannelDots(channels: radio.channels, current: radio.current)
                 }
                 stateArea
-                if canTalk && (!radio.transcripts.isEmpty || radio.pausedLine != nil) {
+                // The closed Account's line shows even before any Channel was joined (#450).
+                if radio.closedLine != nil || canTalk && (!radio.transcripts.isEmpty || radio.pausedLine != nil) {
                     TranscriptsView(radio: radio)
                         .frame(maxHeight: 260)
                 }
@@ -72,6 +85,8 @@ struct RadioView: View {
                 }
             }
             .foregroundStyle(textColour)
+            // The largest accessibility sizes would push the talk button off the screen.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             .padding()
         }
         .sheet(isPresented: $showingSettings) {
@@ -92,11 +107,17 @@ struct RadioView: View {
     private var stateArea: some View {
         VStack(spacing: 24) {
             Spacer()
-            Text(headline)
-                .font(.system(size: 44, weight: .heavy))
+            // The state word stays big whatever the text size, and on one line: NOT CONNECTED
+            // shrinks to fit a narrow iPhone, as it does on the R1. The names follow Dynamic Type.
+            Text(radio.state.look.word)
+                .font(.system(size: wordSize, weight: .heavy))
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .layoutPriority(1)
                 .multilineTextAlignment(.center)
-            if let talker = radio.listeningTo {
-                Text("\(talker) is talking").font(.title2.bold()).multilineTextAlignment(.center)
+                .accessibilityIdentifier("state")
+            if let talker = radio.state.talkerLine {
+                Text(talker).font(.title2.bold()).lineLimit(2).minimumScaleFactor(0.6).multilineTextAlignment(.center)
             }
             if let detail {
                 Text(detail).font(.body).multilineTextAlignment(.center)
@@ -132,43 +153,11 @@ struct RadioView: View {
         paired ? radio.current != nil : radio.settings.isComplete
     }
 
-    private var background: Color {
-        switch radio.talk {
-        case .waiting: return Color(hex: 0x6A6A6A)
-        case .talking: return Color(hex: 0xC62828)
-        case .wait, .notConnected: return Color(hex: 0xC77C02)
-        case nil: break
-        }
-        if radio.listeningTo != nil { return Color(hex: 0x2E7D32) }
-        switch radio.screen {
-        case .ready: return Color(hex: 0x4A4A4A)
-        default: return Color(hex: 0x555555)
-        }
-    }
+    /// The state's colour (docs/client-behaviour.md, "The same on every Radio"), from RadioState.
+    private var background: Color { Color(hex: radio.state.look.background) }
 
-    /// White, but dark on amber, where white is only about 3:1 (docs/client-behaviour.md).
-    private var textColour: Color {
-        switch radio.talk {
-        case .wait, .notConnected: return Color(hex: 0x1C1C1C)
-        default: return .white
-        }
-    }
-
-    private var headline: String {
-        switch radio.talk {
-        case .waiting: return "…"
-        case .talking: return "TALKING"
-        case .wait: return "WAIT"
-        case .notConnected: return "NOT CONNECTED"
-        case nil: break
-        }
-        if radio.listeningTo != nil { return "LISTENING" }
-        switch radio.screen {
-        case .ready: return "READY"
-        case .connecting: return "CONNECTING"
-        case .closed: return "NOT CONNECTED"
-        }
-    }
+    /// White, but dark on amber, where white is only about 3:1.
+    private var textColour: Color { Color(hex: radio.state.look.text) }
 
     private var detail: String? {
         if radio.talk != nil { return nil }
@@ -182,6 +171,34 @@ struct RadioView: View {
         case .closed(.channelGone): return "\(radio.channel) was archived or deleted."
         default: return nil
         }
+    }
+}
+
+/// The Private control (#305, docs/client-behaviour.md "Private"): "Private: off" with an open
+/// padlock, quiet, or "Private: on" with a closed padlock, filled, the same width both ways. The
+/// filled chip is the steady marker while the Channel is Private. One tap flips it, no confirm.
+struct PrivateChip: View {
+    let on: Bool
+    /// ChannelMode's words for it.
+    let text: String
+    let tap: () -> Void
+
+    var body: some View {
+        Button(action: tap) {
+            HStack(spacing: 6) {
+                Image(systemName: on ? "lock.fill" : "lock.open")
+                    .frame(width: 18)
+                Text(text)
+                    .font(.subheadline.weight(on ? .bold : .regular))
+            }
+            .frame(width: 136, height: 32)
+            .foregroundStyle(on ? Color.black : Color.white.opacity(0.85))
+            .background(on ? Color.white : Color.clear, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.white.opacity(on ? 1 : 0.5), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(on ? "Private is on: tap to transcribe" : "Private is off: tap for Private")
+        .accessibilityIdentifier("private-chip")
     }
 }
 
@@ -267,6 +284,16 @@ struct SettingsView: View {
                     Text("Token")
                 } footer: {
                     Text("Typed once and kept in this iPhone's Keychain.")
+                }
+                Section {
+                    Toggle("Send Opus", isOn: Binding(
+                        get: { settings.sendCodec == .opus },
+                        set: { settings.sendCodec = $0 ? .opus : .pcm16 }
+                    ))
+                } header: {
+                    Text("Audio")
+                } footer: {
+                    Text("Opus is codec 1, about 27 kbit/s. Off sends raw sound, codec 0, ten times as much. Every Radio plays both.")
                 }
                 #if DEBUG
                 Section {

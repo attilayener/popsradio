@@ -20,13 +20,13 @@ export async function world() {
   await w.seat("bea@example.com", B, "owner");
 
   const objects = new Map(); // a Channel's object name -> fake-channel
-  for (const name of ["family", "test", "puck-test"]) objects.set(name, await channel(new Map()));
+  for (const name of ["family", "test", "puck-test"]) objects.set(name, await channel(new Map(), w.env));
   w.env.CHANNEL = { idFromName: (n) => n, get: (n) => objects.get(n).ch };
 
   /** A new Channel in `account`, with its object. */
   const make = async (name, account = FIRST) => {
     const c = w.register(account).create(name, OWNER[account]);
-    objects.set(w.register(account).resolve(name).object, await channel(new Map()));
+    objects.set(w.register(account).resolve(name).object, await channel(new Map(), w.env));
     return c;
   };
   /** The fake-channel of the Channel `name` in `account`. */
@@ -41,7 +41,7 @@ export async function world() {
     const added = await w.call("/portal/api/radios", { method: "POST", as: OWNER[account], headers: { "Pops-Account": account }, body: { code, name, channels } });
     assert.equal(added.status, 201, `${name} is added`);
     const { ref } = await added.json();
-    return { key: radio.key, ref, call: signer(radio) };
+    return { key: radio.key, ref, radio, call: signer(radio) };
   }
 
   /** A way to send `path` (with any query of its own) signed with `radio`'s key. `signedBody`: sign over this instead of what is sent. */

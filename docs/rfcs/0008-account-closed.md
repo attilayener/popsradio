@@ -1,6 +1,6 @@
 # RFC 0008: Telling a Radio its Account is closed
 
-Status: draft
+Status: accepted; folded into the spec by #434
 Issue: #390
 Authors: Chris Barlow (drafted by Chris's agent)
 
@@ -204,7 +204,20 @@ The second sentence states what every Radio already does, so it costs nothing, a
 
 ## Decision
 
-Empty while in draft.
+Accepted on 6 December 2026 by Chris Barlow and Richard Fortune. PR #391 brought it in as a draft.
+
+The open questions, each settled as recommended:
+
+1. One word, `closed`, for a suspension and a deletion alike. The reason belongs to the Account's Persons in the Portal.
+2. `/radio/channels` answers 423 `Account closed` with `Retry-After`, in place of the list: not an empty list, and not the list with a flag.
+3. 423 Locked.
+4. No message when the Account opens again. A Radio checks every `Retry-After` (60 s) while in use, and once when it comes back into use.
+5. No erase date and no reason reach a Radio.
+6. A Person may not sign a Radio in to a closed Account: `POST /radio/sign-in` answers 423 `Account closed` and writes nothing. `choose` still lists the Account.
+7. `overline.v1`, with close reasons added to the first Versioning exception and the rule, in Connecting, that a Radio treats a close with a reason it does not know as a drop. The `closed` reason stays.
+8. After erasure, 403 `Not paired`, as today.
+
+The wire is in `docs/protocol.md` (Closed Accounts, a new section; the `closed` close reason and the unknown-reason rule in Connecting; the 423 row in the answers of the join, `/radio/channels`, `/radio/sign-in`, `/radio/push`, `/transcribe` and `/transcripts`; where the check sits in Unknown and Removed Keys; Versioning; Security and Privacy Considerations). The fold-in also adds what RFC 0005's Decision left for this one: the 423 row on `/radio/push`, and no push while the Account is closed. What a Radio shows is in `docs/client-behaviour.md` (Account closed).
 
 [RFC 4918]: https://www.rfc-editor.org/rfc/rfc4918
 [RFC 9110]: https://www.rfc-editor.org/rfc/rfc9110

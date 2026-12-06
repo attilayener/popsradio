@@ -97,5 +97,12 @@
         "reason": "Richard confirmed in chat 2026-12-05: intentional"
       }
     ]
+  },
+  "hook": {
+    "enabled": false,
+    "limits": {
+      "maxFindings": 5,
+      "maxChars": 8000
+    }
   }
 }

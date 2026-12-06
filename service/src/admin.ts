@@ -41,30 +41,47 @@
 //                                   suspended). 409 if it isn't being deleted; 410 once the 30
 //                                   days are up and it is being erased
 //
-// Its Radios see it as a suspended Account's do (the protocol has no answer of its own):
-// every Channel closed with 1000 `archived`, joins and Transcripts refused as archived. Once
-// erased, their keys are in no Account: 403 `Not paired` (docs/protocol.md, "Unknown and
-// Removed Keys"), and they show their pairing screen.
+// Its Radios see it closed, as a suspended Account's do (#447, RFC 0008, src/closed.ts):
+// every connection closed with 1000 `closed`, and every request answered 423 `Account
+// closed` with Retry-After, saying neither why nor when. Once erased, their keys are in no
+// Account: 403 `Not paired` (docs/protocol.md, "Unknown and Removed Keys"), and they show
+// their pairing screen.
 //
 //   GET    /channels                {"list": [Channel, …]} in order, archived ones included     Owner, Admin
-//   POST   /channels                {"name"} → 201 Channel, last in the order; 409 if taken      Owner, Admin
+//   POST   /channels                {"name", "region"?} → 201 Channel, last in the order, made   Owner, Admin
+//                                   in "region" (#414), or with none the Account's region. 400
+//                                   for a region not one of src/region.ts's; 409 if taken
 //   PATCH  /channels/<ref>          {"name"} renames; {"archived": true|false}                  Owner, Admin
 //   PUT    /channels/order          {"refs": [every Channel's ref, each once]} → {"list"}       Owner, Admin
 //   DELETE /channels/<ref>          204; 409 unless archived. Removes its Transcripts           Owner, Admin
+//   PUT    /channels/<ref>/region   {"region"} → Channel: moves the Channel in use to another     Owner, Admin
+//                                   region (#415). Its new object there keeps its reference, name,
+//                                   Transcripts and Private; its Members are closed and join again
+//                                   at once. 400 for a region not one of src/region.ts's; 409 if
+//                                   it is in that region already, archived, or still moving to
+//                                   another region; 503 if the move stopped part way: send it
+//                                   again to finish, and nothing is lost. Archiving it is 409 until
+//                                   then
 //   GET    /changes?limit=N         {"list": [ChangeEntry, …]} newest first; N 1 to 500, def. 50 Owner, Admin
 //   GET    /people                  {"list": [{"who", "role", "channels"}, …]}                  Owner, Admin
-//   POST   /people                  {"who", "role", "channels"} → 201 {"who", "role", "channels"}: Owner, Admin
+//   POST   /people                  {"who", "role", "channels"} → 201 {"who", "role", "channels", "emailed"}: Owner, Admin
 //                                   adds a Person by email (#338). 409 if they're in the Account
 //   GET    /invites                 {"list": [Invite, …]} the pending ones, oldest first         Owner, Admin
 //   POST   /invites                 {"email", "role", "channels"} → 201 Invite with "link" and    Owner, Admin
 //                                   "emailed": made, and emailed through the outbox. 409 if
 //                                   they're in the Account, or have a pending Invite to it
 //   DELETE /invites/<id>             204: revoked. 409 if used, revoked or expired already         Owner, Admin
+//   GET    /sign-in                 {"on", "failed", "waiting": [email, …]}: whether its Persons   Owner, Admin
+//                                   and pending Invites can sign in yet (#491): "waiting" are
+//                                   those the Access group didn't take at its last good sync
+//                                   (#490); "failed" if the last sync failed; "on" false, and
+//                                   nobody waiting, while the sync is off
+//   POST   /sign-in/retry           → the same: after a failed sync, the next try is now          Owner
 //
 // An Invite (#338, spec #327 "Invites") is {"id", "email", "role", "channels", "by",
 // "made", "expires"}: one use, for 7 days. Its link, /portal/?invite=<token>, is in the
 // answer that makes it and in its email, and nowhere else: the service keeps only the
-// token's SHA-256. "emailed" is false when the outbox couldn't send it (until #329, always),
+// token's SHA-256. "emailed" is false when the outbox didn't send it (src/outbox.ts),
 // and the Portal shows the link to copy.
 //
 // Accepting an Invite names no Account, like /accounts: any Person signed in may try.
@@ -105,9 +122,10 @@
 //                                   today's use (the UTC day), and the next 00:00 UTC. Only a
 //                                   Steward sets the quota
 //
-// A Channel is {"ref", "name", "position", "archived"}. Names follow the join URL's
-// rule: 1 to 32 of a-z, 0-9 and '-'. 400 for a bad body, 404 for an unknown ref or
-// Person, 405 for a method a path doesn't have. <who> is the Person's email (or
+// A Channel is {"ref", "name", "position", "archived", "region"}: "region" is where its
+// object is (#414), which changes only when an Owner or Admin moves it (#415); Channels
+// made before #414 have the Account's region then. Names follow the join URL's rule: 1 to 32 of a-z, 0-9 and '-'.
+// 400 for a bad body, 404 for an unknown ref or Person, 405 for a method a path doesn't have. <who> is the Person's email (or
 // `service:<client id>`), URL-encoded. An Account always has an Owner: making the last
 // Owner anything else, or the last Owner leaving, is 409.
 //
@@ -186,7 +204,7 @@
 // answers 404, as if there were no admin API. (Under `wrangler dev` the request's host is
 // the deployed domain, so the host can't tell this laptop from production.)
 
-import type { Account, AddRefusal, Change, Deleting, PersonRefusal, Role } from "./account.ts";
+import type { Account, AddRefusal, Change, ChannelEntry, Deleting, Move, MoveRefusal, PersonRefusal, Role } from "./account.ts";
 import type { Refused } from "./radios.ts";
 import { CHANNEL_RE } from "./params.ts";
 import { hasTestToken, identify } from "./identity.ts";
@@ -194,7 +212,7 @@ import { ACCOUNT_HEADER, accountOf, directory, registerOf, seatOf } from "./whic
 import { changed } from "./channel-list.ts";
 import type { Invite, InviteState } from "./directory.ts";
 import { INVITE_DAYS, now } from "./clock.ts";
-import { outboxOf } from "./outbox.ts";
+import { EMAILS_A_DAY, letter, outboxOf, redacted, type Email } from "./outbox.ts";
 import { hashOf, newId, newToken } from "./random.ts";
 import { isRegion, regionFrom, REGIONS, type Whereabouts } from "./region.ts";
 
@@ -203,12 +221,15 @@ type Register = DurableObjectStub<Account>;
 const json = (body: object | null, status = 200) =>
   new Response(body === null ? null : JSON.stringify(body), { status, headers: body === null ? {} : { "Content-Type": "application/json" } });
 
-const REFUSED: Record<Exclude<Change, object> | PersonRefusal | AddRefusal, [number, string]> = {
+const REFUSED: Record<Exclude<Change, object> | PersonRefusal | AddRefusal | Exclude<MoveRefusal, object> | "moving", [number, string]> = {
   taken: [409, "That name is taken in the Account"],
   unknown: [404, "No such Channel"],
   "not archived": [409, "Archive the Channel before deleting it"],
   "bad order": [400, "Give every Channel's ref, each once"],
   deleting: [409, "The Channel is being deleted"],
+  moving: [409, "The Channel is moving to another region: move it there again to finish"], // #415
+  same: [409, "The Channel is in that region already"],
+  archived: [409, "Bring the Channel back before moving it"],
   "no person": [404, "No such Person in the Account"],
   "last owner": [409, "An Account always has an Owner: make someone else an Owner first"],
   "in already": [409, "They're already in the Account"],
@@ -293,12 +314,17 @@ export const ROUTES: readonly Route[] = [
   { method: "PUT", path: /^\/channels\/order$/, roles: ADMINS, run: reorder },
   { method: "PATCH", path: new RegExp(`^/channels/${REF}$`), roles: ADMINS, run: patchChannel },
   { method: "DELETE", path: new RegExp(`^/channels/${REF}$`), roles: ADMINS, run: deleteChannel },
+  // Moving a Channel to another region (#415).
+  { method: "PUT", path: new RegExp(`^/channels/${REF}/region$`), roles: ADMINS, run: moveChannel },
   { method: "GET", path: /^\/changes$/, roles: ADMINS, run: changes },
   { method: "GET", path: /^\/people$/, roles: ADMINS, run: async (c) => json({ list: await c.reg.people() }) },
   { method: "POST", path: /^\/people$/, roles: ADMINS, run: addPerson },
   { method: "GET", path: /^\/invites$/, roles: ADMINS, run: async (c) => json({ list: (await directory(c.env).invitesOf(c.account, now(c.env))).map(shown) }) },
   { method: "POST", path: /^\/invites$/, roles: ADMINS, run: makeInvite },
   { method: "DELETE", path: new RegExp(`^/invites/${REF}$`), roles: ADMINS, run: revokeInvite },
+  // Whether its people can sign in yet (#491), and an Owner's "Try again" after a failed sync.
+  { method: "GET", path: /^\/sign-in$/, roles: ADMINS, run: signIn },
+  { method: "POST", path: /^\/sign-in\/retry$/, roles: OWNERS, run: retrySignIn },
   { method: "PATCH", path: /^\/people\/([^/]+)$/, roles: OWNERS, run: setRole },
   { method: "DELETE", path: /^\/people\/([^/]+)$/, roles: ANYONE, run: removePerson },
   { method: "GET", path: /^\/me$/, roles: ANYONE, run: async (c) => json(await c.reg.mine(c.by)) },
@@ -403,7 +429,7 @@ async function accounts(env: Env, who: string, steward: boolean): Promise<Respon
       const role = await reg.roleOf(who);
       if (role === null) return null;
       const deleting = await reg.deleting();
-      return { account, name: await reg.name(), role, ...(role === "owner" && { suspended: await reg.suspended() }), ...(deleting && { deleting }) };
+      return { account, name: await reg.accountName(), role, ...(role === "owner" && { suspended: await reg.suspended() }), ...(deleting && { deleting }) };
     }),
   );
   return json({ who: who.toLowerCase(), steward, list: list.filter((a) => a !== null) });
@@ -624,21 +650,23 @@ async function setRegion(c: Ctx): Promise<Response> {
 async function create(c: Ctx): Promise<Response> {
   const b = await body(c.request);
   if (!goodName(b?.name)) return json({ error: "Give a name: 1 to 32 of a-z, 0-9 and -" }, 400);
-  const made = await c.reg.create(b.name, c.by);
+  const region = b?.region;
+  if (region !== undefined && !isRegion(region)) return badRegion();
+  const made = await c.reg.create(b.name, c.by, region);
   if (typeof made === "string") return answer(made);
-  await place(c, made.ref);
+  await place(c, made);
   return json(made, 201);
 }
 
 /**
- * Makes a new Channel's object in its Account's region (#336, spec #327 "Regions"): the
- * location hint counts only on an object's first get(), so it is got here, at once, and
- * keeps the region, so it exists where the hint put it. Existing Channels never move. If
- * this fails, the Channel is made anyway, and its object where its first join is.
+ * Makes a new Channel's object in its region (#336, #414, spec #327 "Regions"): the
+ * Account's, or the one chosen for it. The location hint counts only on an object's first
+ * get(), so it is got here, at once, and keeps the region, so it exists where the hint put
+ * it. An existing Channel moves only when an Owner or Admin moves it (#415). If this
+ * fails, the Channel is made anyway, and its object where its first join is.
  */
-async function place(c: Ctx, ref: string): Promise<void> {
+async function place(c: Ctx, { ref, region }: ChannelEntry): Promise<void> {
   try {
-    const region = await c.reg.region();
     if (!isRegion(region)) return;
     const found = await c.reg.resolveRef(ref);
     if (typeof found === "string") return;
@@ -661,7 +689,7 @@ async function patchChannel(c: Ctx, [, ref]: RegExpExecArray): Promise<Response>
   if (b.name !== undefined) return goodName(b.name) ? answer(await c.reg.rename(ref, b.name, c.by)) : json({ error: "Give a name: 1 to 32 of a-z, 0-9 and -" }, 400);
   if (typeof b.archived !== "boolean") return json({ error: "archived is true or false" }, 400);
   const done = await c.reg.setArchived(ref, b.archived, c.by);
-  if (typeof done === "string") return answer(done);
+  if (typeof done === "string") return done === "moving" ? refused(done) : answer(done);
   // The object closes every Member and refuses joins and Transcripts while archived, so
   // a join looked up just before the register changed can't get in after. It applies
   // only the newest change, so two requests that cross leave it as the register is
@@ -677,6 +705,52 @@ async function deleteChannel(c: Ctx, [, ref]: RegExpExecArray): Promise<Response
   // Transcripts first: if that fails, the Channel is still listed and can be deleted again.
   await c.env.CHANNEL.get(c.env.CHANNEL.idFromName(gone.object)).erase();
   return (await c.reg.remove(ref, c.by)) ? json(null, 204) : answer("unknown");
+}
+
+/**
+ * Moves a Channel to another region (#415, spec #327 "Regions"), in the order that lets a
+ * move that stopped part way start again and lose nothing, as a delete keeps to its order:
+ *
+ * 1. The register names the new object (once: a move started again gets the same one).
+ * 2. The new object, got first with the region as its hint so it is made there, takes over
+ *    what the old one keeps: its Transcripts, Private and Account. The Channel stays on the
+ *    air meanwhile, in the old object.
+ * 3. The register switches the Channel's row to the new object, with its `region changed`
+ *    entry: joins and Transcripts go there from now.
+ * 4. The old object closes its Members, who join again at the new one, and hands over what
+ *    it kept since step 2, which the new one adds.
+ * 5. The old object is erased, and the register ends the move.
+ *
+ * Until step 5 the old object holds every Transcript it had, so a failure anywhere leaves
+ * them in one object or both, never neither. Sent again, the move goes on from its step.
+ */
+async function moveChannel(c: Ctx, [, ref]: RegExpExecArray): Promise<Response> {
+  const b = await body(c.request);
+  if (!isRegion(b?.region)) return badRegion();
+  const move = await c.reg.startMove(ref, b.region);
+  if (typeof move === "string") return refused(move);
+  if ("moving" in move) return json({ error: `${REFUSED.moving[1]} (${move.moving})` }, 409);
+  try {
+    return json(await carryOut(c, ref, move));
+  } catch (e) {
+    console.log(`moving Channel ${ref} to ${move.region} stopped: ${e}`);
+    return json({ error: "The move stopped part way. Move it again to finish: nothing is lost" }, 503);
+  }
+}
+
+/** Steps 2 to 5 of moveChannel, from wherever `move` is. */
+async function carryOut(c: Ctx, ref: string, move: Move): Promise<ChannelEntry> {
+  const old = c.env.CHANNEL.get(c.env.CHANNEL.idFromName(move.from));
+  const made = c.env.CHANNEL.get(c.env.CHANNEL.idFromName(move.to), { locationHint: move.region as DurableObjectLocationHint });
+  if (!move.switched) {
+    await made.takeOver(await old.keptForMove(), move.region);
+    if ((await c.reg.switchMove(ref, c.by)) === "unknown") throw new Error("not moving");
+  }
+  await made.takeOver(await old.moveOut(), move.region);
+  await old.erase(true); // anyone who reached it late is closed as a drop too
+  const done = await c.reg.endMove(ref);
+  if (done === "unknown") throw new Error("not moving");
+  return done;
 }
 
 /** <who> from the path, in lower case; null if it isn't good URL-encoding. */
@@ -719,7 +793,45 @@ async function addPerson(c: Ctx): Promise<Response> {
   await dir.index(done.who, c.account, done.role);
   // They're in now, so a pending Invite of theirs to the Account is no use: revoked, with its entry.
   for (const gone of await dir.revokeInvitesFor(c.account, done.who, now(c.env))) await c.reg.noteInvite(c.by, "invite revoked", gone.email, gone.role);
-  return json(done, 201);
+  // They're told (#496); one that didn't go changes nothing: they're in either way.
+  const emailed = await emailFrom(c, async () => addedEmail(c, done.who, done.role, await c.reg.accountName()));
+  return json({ ...done, emailed }, 201);
+}
+
+/**
+ * Sends one of the Account's emails through the outbox, if the Account is under its limit
+ * (EMAILS_A_DAY, src/outbox.ts): whether it went. Over the limit, or failing anywhere on
+ * the way, it didn't, and the caller carries on without it: the action is done already.
+ */
+async function emailFrom(c: Ctx, make: () => Email | Promise<Email>): Promise<boolean> {
+  try {
+    const email = await make();
+    const t = now(c.env);
+    if (!(await c.reg.mayEmail(t))) {
+      console.log(`outbox: not sent, the Account has sent ${EMAILS_A_DAY} emails in 24 hours: to ${redacted(email.to)}`);
+      return false;
+    }
+    const sent = await outboxOf(c.env).send(email);
+    if (sent) await c.reg.emailSent(t);
+    return sent;
+  } catch (e) {
+    console.log(`outbox: not sent (${(e as Error).name})`);
+    return false;
+  }
+}
+
+/** The Account as an email names it: by its name, or "their Account" for the first, which has none. */
+const accountWords = (name: string | null) => (name === null ? "their Account" : `the Account "${name}"`);
+
+/** "You've been added" (#496): who added them, to which Account, as what, and how to sign in. */
+function addedEmail(c: Ctx, who: string, role: Role, name: string | null): Email {
+  return letter(who, "You've been added to Pop's Radio", [
+    `${c.by} has added you to ${accountWords(name)} on Pop's Radio, as ${ROLE_WORDS[role]}.`,
+    "To see it, open the Portal:",
+    { link: new URL("/portal/", c.url.origin).href },
+    `Sign in there as ${who}. There's no password: each time, a one-time PIN is sent to this email.`,
+    "If you weren't expecting this, you can ignore it, or ask whoever added you to take you out.",
+  ]);
 }
 
 /** An Invite as the Portal sees it: its target Account and state are the route's to say. */
@@ -728,19 +840,26 @@ const shown = ({ id, email, role, channels, by, made, expires }: Invite) => ({ i
 const ROLE_WORDS: Record<Role, string> = { owner: "an Owner", admin: "an Admin", none: "a Person with their Channels" };
 
 /** The Invite's email: who sent it, what it gives, and its link. */
-function inviteEmail(i: Invite, link: string) {
-  return {
-    to: i.email,
-    subject: "You're invited to Pop's Radio",
-    text: [
-      `${i.by} has invited you into their Account on Pop's Radio, as ${ROLE_WORDS[i.role]}.`,
-      "",
-      `To accept, open this link and sign in as ${i.email}. It works once, within ${INVITE_DAYS} days:`,
-      link,
-      "",
-      "If you weren't expecting this, you can ignore it.",
-    ].join("\n"),
-  };
+function inviteEmail(i: Invite, link: string): Email {
+  return letter(i.email, "You're invited to Pop's Radio", [
+    `${i.by} has invited you into their Account on Pop's Radio, as ${ROLE_WORDS[i.role]}.`,
+    `To accept, open this link and sign in as ${i.email}. It works once, within ${INVITE_DAYS} days:`,
+    { link },
+    "If you weren't expecting this, you can ignore it.",
+  ]);
+}
+
+/** Whether the Account's Persons and pending Invites can sign in yet (#491). */
+async function signIn(c: Ctx): Promise<Response> {
+  const dir = directory(c.env);
+  const [people, invites] = await Promise.all([c.reg.people(), dir.invitesOf(c.account, now(c.env))]);
+  return json(await dir.signInOf([...people.map((p) => p.who), ...invites.map((i) => i.email)]));
+}
+
+/** An Owner's "Try again" (#491): after a failed sync, the next try is now. Answers the status, as GET /sign-in. */
+async function retrySignIn(c: Ctx): Promise<Response> {
+  await directory(c.env).retryAccess();
+  return signIn(c);
 }
 
 /**
@@ -763,8 +882,8 @@ async function makeInvite(c: Ctx): Promise<Response> {
   if (made === "pending") return json({ error: "They have a pending Invite already: revoke it to make another" }, 409);
   await c.reg.noteInvite(c.by, "invite made", made.email, made.role);
   const link = new URL(`/portal/?invite=${token}`, c.url.origin).href;
-  // An outbox that fails outright is one that didn't send: the link is still there to copy.
-  const emailed = await outboxOf(c.env).send(inviteEmail(made, link)).catch(() => false);
+  // An email that didn't go leaves the link to copy.
+  const emailed = await emailFrom(c, () => inviteEmail(made, link));
   if (emailed) await c.reg.noteInvite(c.by, "invite sent", made.email, made.role);
   return json({ ...shown(made), link, emailed }, 201);
 }
@@ -950,7 +1069,7 @@ async function cancelDeletion(c: Ctx): Promise<Response> {
 
 /**
  * Tells each of these Channel objects whether its Account is closed (#343, #345): closed, it
- * closes its Members with 1000 `archived` and refuses joins; open, it lets them in again.
+ * closes its Members with 1000 `closed` and refuses joins 423 (#447); open, it lets them in again.
  */
 export async function closeChannels(env: Env, objects: string[], closed: boolean): Promise<void> {
   await Promise.all(

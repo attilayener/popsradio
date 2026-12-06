@@ -1,0 +1,6 @@
+# The radio (spec #452), read after sdkconfig.defaults: an ESP32-S3 N16R8 dev board, 16 MB flash
+# and 8 MB octal PSRAM. See README.md, "Picking the board", for how to build with it.
+CONFIG_PR_BOARD_RADIO=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+# The screen's state word, for the words too wide at 48 (main/board/radio/ui.c).
+CONFIG_LV_FONT_MONTSERRAT_40=y

@@ -13,7 +13,7 @@ The app for the flashed Rabbit R1s. It talks to the [channel service](../service
   Under it are the channel and the members.
 - **Talking:** hold the **side button** (F9, from our [Magisk module](../tools/r1/magisk-module-ptt)) or the on-screen **HOLD TO TALK**. That sends `floor`, and the microphone's Frames go out once `granted` until release, then `end`. Frames keep coming while the button is held, quiet or not, because the service ends a turn after 1.5 s with no frames.
 - **Listening:** plays the Talker's voice, and shows their name and counts their frames.
-- **The audio seam** (`AudioSeam.kt`, #63). The Channel client (`ChannelClient`) has no audio code. While the Talker holds the Floor it sends whatever a **Frame source** gives it every 20 ms, and it hands each heard Frame's audio, with its header, to a **Frame sink**. The source starts when the button goes down, so Pre-roll can live in it. `TurnSender` holds the Talker's side of a Turn (Pre-roll out from `seq` 0 on `granted`, thrown away on `denied`, sent then `end` if the button comes up before `granted`), and `FrameHeader` the 8-byte header. Both are plain Kotlin with JVM tests: `./gradlew testDebugUnitTest`.
+- **The audio seam** (`AudioSeam.kt`, #63). The Channel client (`ChannelClient`) has no audio code. While the Talker holds the Floor it sends whatever a **Frame source** gives it every 20 ms, and it hands each heard Frame's audio, with its header, to a **Frame sink**. The source starts when the button goes down, so Pre-roll can live in it. `TurnSender` holds the Talker's side of a Turn (Pre-roll out from `seq` 0 on `granted`, thrown away on `denied`, sent then `end` if the button comes up before `granted`), and `FrameHeader` the 8-byte header. Both are plain Kotlin with JVM tests: `./gradlew testR1DebugUnitTest testPhoneDebugUnitTest`.
 
 - **Playback** (`PlaybackSink`, `Playout`, #43). Each heard Turn plays on the **media stream**, whose volume the home screen pins on every R1, so both R1s play at the same loudness. A Turn starts 80 ms after its first Frame arrives, gaps in `seq` play as silence, and a new `sender` or `spurt` is a new Turn, played once the one before has drained. If the network stalls, it plays silence and waits for the late Frame rather than skipping it, because Frames arrive in order over one WebSocket. After `end`, it plays out what's left and stops the AudioTrack. Each Turn's counts go to logcat: `adb logcat -s PopsPlayback` gives lines like `Turn played: 150 Frames, 0 gaps, 0 stalls, 0 underruns`.
 
@@ -101,10 +101,71 @@ echo "popsradio.token=<the shared test token>" > secrets.properties   # ask Chri
 Then build:
 
 ```
-JAVA_HOME=$(mise where java) ANDROID_HOME=~/Android/Sdk ./gradlew assembleDebug
+JAVA_HOME=$(mise where java) ANDROID_HOME=~/Android/Sdk ./gradlew assembleR1Debug
 ```
 
-That gives `app/build/outputs/apk/debug/app-debug.apk`, about 11 MB (4 MB before Bouncy Castle and ZXing). The first build downloads Gradle and the plugin. After that it takes about 30 s.
+That gives `app/build/outputs/apk/r1/debug/app-r1-debug.apk`, about 11 MB (4 MB before Bouncy Castle and ZXing). The first build downloads Gradle and the plugin. After that it takes about 30 s.
+
+### Two flavours: `r1` and `phone`
+
+The same code builds two apps (#427, #428), both with the application id `nz.chrisbarlow.popsradio`, so an R1 updated from an older build keeps its Radio key:
+
+| Flavour | What it is | Its own code |
+|---|---|---|
+| `r1` | This app, for the R1: the radio screen, home screen, wheel, side button and `RadioService` | `app/src/r1/`, with its JVM tests in `app/src/testR1/` |
+| `phone` | The app for an ordinary Android phone: pairing, the Channel list, a big HOLD TO TALK button and the Transcripts (#429). See below | `app/src/phone/`, with its JVM tests in `app/src/testPhone/` |
+
+Everything else, the Channel client, Radio key, pairing screen, screen states and colours (`RadioState`), audio, sounds and Transcripts, is shared in `app/src/main/`, with its tests in `app/src/test/`. A change there is checked on both flavours:
+
+```
+./gradlew testR1DebugUnitTest testPhoneDebugUnitTest assembleR1Debug assemblePhoneDebug
+```
+
+CI runs that and keeps both debug APKs with the run (`app-r1-debug`, `app-phone-debug`). Then [`ci/phone-on-channel.sh`](ci/phone-on-channel.sh) runs the phone APK on an emulator against `wrangler dev`: it pairs through the admin API, joins its first Channel by reference, hears a scripted Member's Turn, sends its own, hears and plays one with the screen off and talks there with a headset button, changes Channel with a swipe and leaves. [`ci/phone-sign-in.sh`](ci/phone-sign-in.sh) then signs in (#435), with Access and its Managed OAuth played by [`ci/play-access.mjs`](ci/play-access.mjs), through Chrome's Custom Tab: no Channels yet, then given one, a Turn on it, and Sign out to the pairing screen with a new key. Its screenshots and logs are the `phone-emulator` artifact. `wrangler dev` needs `--var ACCESS_CERTS_URL:http://127.0.0.1:8798/certs` for the sign-in.
+
+### The phone app
+
+The same Radio as the R1, laid out for a touch screen in portrait, from 320 dp wide and with large text:
+
+- **Pairing:** with no Channels it shows its Pairing code, large, and its QR code. Once an Admin adds it in the Portal it joins the first Channel on its Channel list. It sends `model` `Android`.
+- **Sign in** (#435, RFC 0006), beneath the code: "Or sign in, if an Admin has added you", a name for the Radio (the phone's model to start with) and **Sign in**. Pairing stays first. The words and states are talk.html's (#324).
+  - **The provider** is Cloudflare Access's Managed OAuth, as #319 found it (`ManagedOAuth`): the sign-in URL's 401 names its `resource_metadata`, which names the authorization server; the app registers itself there once as a public client for `nz.chrisbarlow.popsradio:/oauth/callback`, then runs the authorization-code flow with PKCE S256 in a Custom Tab (the browser's own sheet, opened with the Custom Tabs extra, so no library). Access sends the Custom Tab back to the app with the code, which it swaps for a token.
+  - **Then** it sends `POST /radio/sign-in` to `https://popsradio.chrisbarlow.nz/radio/sign-in` with the token as `Authorization: Bearer`, signed with the Radio key and with no `Origin`, and revokes the token. It never stores the token or asks for a refresh token. `choose` shows the Person's Accounts; every refusal has talk.html's words.
+  - **Signed in,** its Channels are the Person's. Tap the Channel name: the list says "Signed in as …, in …", with **Sign out**, which asks once ("This Radio will leave all your Channels"), leaves the Channel, gives up the key with `POST /radio/sign-out`, makes a new one and shows the pairing screen. With no Channels it says "Signed in as …. Ask an Admin to give you Channels", never a Pairing code, and looks again every 15 s. Removed (410), it forgets the sign-in and never signs in again by itself.
+  - A debug build takes `--es signin <url>` for another sign-in URL (`default` goes back), as `--es service` does.
+- **Channels:** swipe left for the next Channel on the list, right for the one before. Tap the Channel name for the whole list, and **Leave**.
+- **Talking:** hold HOLD TO TALK. Every state's word and colour is the R1's. The microphone is asked for at the first press, and opened only while the button is down. Turns go out as Opus (codec 1).
+- **Transcripts:** newest first, with the paused line where the newest sits, and the Private chip.
+- **With the screen off** (#430): once on a Channel it stays on, with the screen off or the app in the background, until the person leaves. `RadioService`, a foreground service typed `microphone|mediaPlayback` (`mediaPlayback` alone until the microphone is allowed), keeps it going; `PhoneRadio` holds the Channel connection, and the screen draws it. Heard Turns play, holding the audio focus so music ducks under them, and not while another app has taken it, such as a phone call. The service's notification names the Channel and the Talker, with **Talk** (press, then press **End**) and **Leave**. Notifications are asked for the first time it's on a Channel.
+- **A headset's button** talks: a wired headset's button or a Bluetooth one's play/pause, through a MediaSession. Press to talk, press again to end. A Turn left talking ends at 60 s.
+
+A debug build takes the same `--es service` as the R1, and `--es mic tone` sends a 440 Hz tone in place of the microphone, for an emulator with none:
+
+```
+./gradlew assemblePhoneDebug
+adb install -r app/build/outputs/apk/phone/debug/app-phone-debug.apk
+adb shell am start -n nz.chrisbarlow.popsradio/.MainActivity --es service ws://10.0.2.2:8787 --es mic tone
+```
+
+Install the phone APK only on a phone: it has the same application id as the R1 app, so on an R1 it would replace it.
+
+### The phone's release APK (#431)
+
+Family install the phone app from [android.html](https://popsradio.chrisbarlow.nz/android.html), which links to the newest GitHub Release tagged `android-phone-v<n>`. To make one, run the **Android phone release** workflow by hand, from `main` (Actions → Android phone release → Run workflow, or `gh workflow run android-phone-release.yml --ref main`). It runs [`ci/phone-release.sh`](ci/phone-release.sh): `assemblePhoneRelease` with the run number as `versionCode`, `apksigner verify`, then a Release with `pops-radio-phone.apk` and its SHA-256.
+
+- **The release key** is four GitHub secrets: `ANDROID_KEYSTORE_B64` (the keystore, base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Gradle reads them from the environment only. Without all four there's no release signing config, and a release build comes out unsigned; debug builds never use it.
+- **Keep the same key for good.** Android installs a new APK over an old one only if the same key signed both, and Play's upload key will be this one too. Chris keeps the keystore and its passwords outside the repo, in `~/.popsradio-keys/`, with a backup.
+- **A release APK carries no test token** (`TEST_TOKEN` is set in debug builds only): it's public, and the phone signs every request with its Radio key. `phone-release.sh` fails if the token from `secrets.properties` is in it.
+- **Over a debug build:** the debug key isn't the release key, so Android refuses to install a release over a debug build (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). Uninstall the debug build first; the phone then needs adding again.
+- **CI checks the same steps** on every pull request, with a throwaway key made on the runner (`ci.yml`, the android job).
+
+To build one here with the real key, without printing it. The brackets are a subshell, so the key leaves your shell with it, and no later `./gradlew` (with its daemon and configuration cache) sees it:
+
+```
+( set -a; . ~/.popsradio-keys/android-release.txt
+  ANDROID_KEYSTORE_B64=$(base64 -w0 ~/.popsradio-keys/android-release.jks)
+  VERSION_CODE=2 OUT=build/release bash android/ci/phone-release.sh )   # from the repo root, with ANDROID_HOME set
+```
 
 ## Install on an R1
 
@@ -133,7 +194,7 @@ From then on, with the R1 and the laptop on **the same network** (an R1 on a pho
 
 ```
 adb connect <ip>:5555
-adb -s <ip>:5555 install -r -g app/build/outputs/apk/debug/app-debug.apk
+adb -s <ip>:5555 install -r -g app/build/outputs/apk/r1/debug/app-r1-debug.apk
 ```
 
 To find an R1 whose address you don't know, look for the port on the network, then check which R1 answered:

@@ -5,7 +5,7 @@
 // The API is at the same origin, behind the same Cloudflare Access sign-in as the page,
 // so there's no token and no CORS. Every answer is JSON; an error is {"error": "..."}.
 
-import { regionText } from "./region.js?v=345-delete";
+import { regionText } from "./region.js?v=491-sign-in";
 
 const API = "/portal/api/channels";
 const CHANGES = "/portal/api/changes"; // the record of Admins' changes (#252)
@@ -21,6 +21,7 @@ const ME = "/portal/api/me"; // a Person's own view: My Channels, and signing th
 const QUOTA = "/portal/api/quota"; // today's use of the daily quota of transcribed minutes (#342)
 const DELETION = "/portal/api/account/deletion"; // deleting the Account, and cancelling that (#345)
 const REGION = "/portal/api/region"; // the Account's region, where its new Channels are made (#344)
+const SIGN_IN = "/portal/api/sign-in"; // whether the Account's people can sign in yet (#491)
 const NAME_RE = /^[a-z0-9-]{1,32}$/;
 
 /** What the Admin is told when Access's sign-in has run out. */
@@ -69,9 +70,10 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account
   }
   return {
     list: async () => (await call("GET")).list,
-    create: (name) => call("POST", "", { name }),
+    create: (name, region) => call("POST", "", { name, ...(region && { region }) }), // in the Account's region unless one is chosen (#414)
     rename: (ref, name) => call("PATCH", `/${ref}`, { name }),
     archive: (ref, archived) => call("PATCH", `/${ref}`, { archived }),
+    move: (ref, region) => call("PUT", `/${ref}/region`, { region }), // to another region (#415)
     reorder: async (refs) => (await call("PUT", "/order", { refs })).list,
     remove: (ref) => call("DELETE", `/${ref}`),
     changes: async (limit) => (await call("GET", `?limit=${limit}`, undefined, CHANGES)).list,
@@ -110,6 +112,9 @@ export function portalApi(fetchImpl = globalThis.fetch.bind(globalThis), account
     // The Account's region (#344): an Owner or Admin sees it; only an Owner changes it.
     region: async () => (await call("GET", "", undefined, REGION)).region,
     setRegion: (region) => call("PUT", "", { region }, REGION),
+    // Whether the Account's people can sign in yet (#491): {on, failed, waiting}; and an Owner's "Try again".
+    signIn: () => call("GET", "", undefined, SIGN_IN),
+    retrySignIn: () => call("POST", "/retry", undefined, SIGN_IN),
   };
 }
 
@@ -243,6 +248,33 @@ export function inviteMadeText(inv) {
   return inv.emailed
     ? `Emailed an Invite to ${inv.email}. It works once, within 7 days. You can copy its link too:`
     : `Email isn't set up yet, so copy this link and send it to ${inv.email} yourself. It works once, within 7 days, and only for them:`;
+}
+
+// Whether each person can sign in yet (#491). Bringing someone in puts their email in the
+// Access group the service keeps (#490), a few seconds later; until then Access won't send
+// them a PIN. GET /portal/api/sign-in says whose emails the group hasn't taken yet.
+
+/** A Person's or an Invite's sign-in, as a badge: null while the sync is off or not known, or for a script. */
+export function signInState(email, status) {
+  if (!status?.on || !email.includes("@") || email.startsWith("service:")) return null;
+  return status.waiting.includes(email.toLowerCase()) ? { key: "waiting", text: "Setting up sign-in…" } : { key: "ready", text: "Can sign in" };
+}
+
+/** After a failed sync that someone here waits on: what to say, and whether to offer "Try again" (an Owner's). Null otherwise. */
+export function signInTrouble(status, role) {
+  if (!status?.on || !status.failed || status.waiting.length === 0) return null;
+  const owner = role === "owner";
+  return { text: `Setting up sign-in hasn't worked yet. It tries again by itself, or ${owner ? "you" : "an Owner"} can try now.`, retry: owner };
+}
+
+/** Whether anyone is still waiting, so the People tab looks again in a while. */
+export function stillSettingUp(status) {
+  return Boolean(status?.on && status.waiting.length > 0);
+}
+
+/** What the Owner or Admin is told once they've added someone: where and how they sign in. */
+export function addedText(email, portal, emailed) {
+  return `Added ${email}. They sign in at ${portal} with a one-time PIN sent to that email, once the list says they can. ${emailed ? "We've emailed them to say so." : "We couldn't email them, so tell them yourself."}`;
 }
 
 /** When an Invite runs out, plainly: "Expires today", "Expires tomorrow", "Expires in 6 days". */
@@ -457,12 +489,15 @@ export function changeParts(e) {
       return ["cancelled deleting the Account"];
     case "created Account": // its first entry (#336), by its first Owner
       return ["started the Account ", name, ...(e.region ? [` in ${regionText(e.region)}`] : [])];
-    case "region changed": // by an Owner (#344): for new Channels only
+    case "region changed": // by an Owner (#344): for new Channels only; or a Channel moved (#415)
+      if (e.ref) return ["moved ", name, ` from ${regionText(e.from)} to ${regionText(e.region)}`];
       return e.from
         ? [`changed the Account's region from ${regionText(e.from)} to ${regionText(e.region)}, for new Channels`]
         : [`set the Account's region to ${regionText(e.region)}, for new Channels`];
     case "quota changed": // by a Steward (#342)
       return [`set the daily Transcripts quota from ${e.from} to ${minutesText(e.minutes)}`];
+    case "created": // in its region (#414); older entries name none
+      return ["created ", name, ...(e.region ? [` in ${regionText(e.region)}`] : [])];
     case "renamed":
       return ["renamed ", { name: e.from }, " to ", name];
     case "reordered": {
@@ -489,10 +524,10 @@ export function adminText(admin = "") {
 // The menu (#253): the page's parts, one shown at a time, the chosen one kept in
 // the URL's hash so a reload or a link opens it.
 
-/** The menu's tabs, in order; each is also its hash (#channels, #radios, #archived, #people, #changes). */
-export const TABS = ["channels", "radios", "archived", "people", "changes"];
+/** The menu's tabs, in order; each is also its hash (#channels, #radios, #people, #changes). */
+export const TABS = ["channels", "radios", "people", "changes"];
 
-/** The tab a URL's hash names, or Channels when it names none. */
+/** The tab a URL's hash names, or Channels when it names none (an old #archived link among them). */
 export function tabFromHash(hash = "") {
   const tab = String(hash).replace(/^#/, "");
   return TABS.includes(tab) ? tab : TABS[0];
@@ -511,9 +546,16 @@ export function tabAfterKey(tab, key) {
   }
 }
 
-/** The Archived tab's words: with a count when there are any. */
-export function archivedLabel(count) {
-  return count > 0 ? `Archived (${count})` : "Archived";
+// Archived Channels (#417): a section at the bottom of the Channels tab, closed at first.
+
+/** Whether a URL's hash is an old link to the Archived tab, which opens the section. */
+export function opensArchived(hash = "") {
+  return String(hash).replace(/^#/, "") === "archived";
+}
+
+/** The section's title, with its count; null when none are archived, so it's left out. */
+export function archivedTitle(count) {
+  return count > 0 ? `Archived Channels (${count})` : null;
 }
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];

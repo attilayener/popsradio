@@ -1,0 +1,44 @@
+# Keeps docs/architecture.md in step (AGENTS.md, "When a change alters the architecture"):
+# a pull request that changes service/wrangler.jsonc's routes, Durable Objects, migrations or
+# bindings, adds a top-level folder, or adds a Durable Object class, must change
+# docs/architecture.md too. The label `architecture-unchanged` skips it. The rules are in
+# .github/architecture-check.mjs.
+name: Architecture
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+concurrency:
+  group: architecture-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  architecture:
+    name: Architecture doc kept up to date
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Skipped by the architecture-unchanged label
+        if: contains(github.event.pull_request.labels.*.name, 'architecture-unchanged')
+        run: echo "Labelled architecture-unchanged, so docs/architecture.md isn't checked."
+
+      - uses: actions/checkout@v4
+        if: "!contains(github.event.pull_request.labels.*.name, 'architecture-unchanged')"
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        if: "!contains(github.event.pull_request.labels.*.name, 'architecture-unchanged')"
+        with:
+          node-version: "22"
+
+      - name: Check docs/architecture.md changes with the architecture
+        if: "!contains(github.event.pull_request.labels.*.name, 'architecture-unchanged')"
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: node .github/architecture-check.mjs "$BASE" "$HEAD"

@@ -1,5 +1,5 @@
-/* Draws the puck's screens on this computer, with no puck: the real main/ui.c and the real LVGL,
- * drawing into memory in place of the AMOLED. Writes one picture of every screen, each cut to the
+/* Draws the puck's screens on this computer, with no puck: the real main/board/puck/ui.c and the
+ * real LVGL, drawing into memory in place of the AMOLED. Writes one picture of every screen, each cut to the
  * round glass. It also presses the glass and checks which touches reach the talk button, and checks when the
  * screen sleeps and dims. `make`
  * here gives puck-screens.png. */
@@ -12,7 +12,7 @@
 #include "audio.h"
 #include "ui.h"
 
-enum { W = BSP_LCD_H_RES, H = BSP_LCD_V_RES, GAP = 24, COLS = 5, ROWS = 2 };
+enum { W = BSP_LCD_H_RES, H = BSP_LCD_V_RES, GAP = 24, COLS = 5, ROWS = 4 };
 enum { SHEET_W = COLS * (W + GAP) + GAP, SHEET_H = ROWS * (H + GAP) + GAP };
 #define SHEET_GREY 0x16
 
@@ -94,14 +94,9 @@ static int tap(int x, int y, bool talks, const char *where) {
 
 /* ---- the pictures */
 
-/* Shows a view, lets `ms` pass, and copies the screen into the next place on the sheet. */
-static void shot(pr_state state, bool held, const char *talker, const char *detail, bool wifi_up, int ms) {
+/* Lets `ms` pass, and copies the screen into the next place on the sheet. */
+static void snap(int ms) {
     static int taken;
-    session_view view = {.state = state, .held = held, .private_on = detail[0] == 'P'};
-    strlcpy(view.talker, talker, sizeof view.talker);
-    strlcpy(view.detail, detail, sizeof view.detail);
-    ui_show(&view);
-    ui_set_wifi(wifi_up);
     pass(ms);
     lv_refr_now(NULL);
     if (taken >= COLS * ROWS) return;
@@ -116,6 +111,16 @@ static void shot(pr_state state, bool held, const char *talker, const char *deta
     }
 }
 
+/* Shows a view and snaps it. */
+static void shot(pr_state state, bool held, const char *talker, const char *detail, bool wifi_up, int ms) {
+    session_view view = {.state = state, .held = held, .private_on = detail[0] == 'P', .closed = strcmp(detail, "closed") == 0};
+    strlcpy(view.talker, talker, sizeof view.talker);
+    strlcpy(view.detail, detail, sizeof view.detail);
+    ui_show(&view);
+    ui_set_wifi(wifi_up);
+    snap(ms);
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return fprintf(stderr, "usage: %s out.bmp\n", argv[0]), 2;
     memset(s_sheet, SHEET_GREY, sizeof s_sheet);
@@ -127,7 +132,8 @@ int main(int argc, char **argv) {
     lv_indev_set_read_cb(finger, finger_read);
 
     /* In the order a puck meets them, then Private, then a drop: CONNECTING only after the 2 s a
-     * short drop is given, and NOT CONNECTED while a press made off the Channel is held. */
+     * short drop is given, and NOT CONNECTED while a press made off the Channel is held. Then a
+     * closed Account, held down: CLOSED, a press and all. */
     shot(PR_NO_LINK, false, "", "", false, 400);
     shot(PR_READY, false, "", "", true, 100);
     shot(PR_REQUESTING, true, "", "", true, 100);
@@ -141,6 +147,29 @@ int main(int argc, char **argv) {
     ui_show(&(session_view){.state = PR_READY});
     shot(PR_NO_LINK, false, "", "connection lost", true, 2400);
     shot(PR_NO_LINK, true, "", "connection lost", true, 100);
+    ui_show(&(session_view){.state = PR_READY});
+    pass(100);
+    shot(PR_NO_LINK, true, "", "closed", true, 100);
+    /* No network: SET UP WI-FI over everything, and a tap on it does not talk (#406). */
+    ui_set_setup("Pop's Radio 3F2A", NULL);
+    shot(PR_NO_LINK, false, "", "", false, 100);
+    if (!tap(W / 2, H / 2, false, "SET UP WI-FI")) return 1;
+    ui_set_setup("Pop's Radio 3F2A", "Badgersden:\nwrong password"); /* a network from a phone failed */
+    snap(100);
+    ui_set_setup(NULL, NULL);
+
+    /* Pairing (RFC 0003): asking for a code, then the code and its QR code; then added, on the
+     * first Channel of its list. A touch on the pairing screen is not the talk button. */
+    ui_show(&(session_view){.state = PR_NO_LINK, .detail = "not on a Channel"});
+    ui_show_pairing("", "");
+    snap(100);
+    ui_show_pairing("K7P 2XM", "https://popsradio.chrisbarlow.nz/portal/add?code=K7P2XM");
+    snap(100);
+    if (!tap(W / 2, H / 2, false, "the pairing screen's QR code") || !tap(W / 2, 84, false, "the pairing screen's top")) return 1;
+    ui_show_pairing(NULL, NULL);
+    ui_set_channel("kitchen", "Hall puck");
+    shot(PR_READY, false, "", "", true, 100);
+    ui_set_channel("family", "Puck");
 
     /* The talk button is the glass between the two control bands, rim included; the bands and
      * their buttons are not. */

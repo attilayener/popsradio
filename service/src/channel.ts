@@ -20,13 +20,26 @@
 // so the same alarm also checks when each Member was last heard from: the
 // automatic pong's timestamp, or a message, or when it joined. A Member silent
 // for STALE_MS is closed and let go as if it had left (#87).
+//
+// It keeps one Turn's Frames, in memory only, so a Radio that joins with `replay=1`
+// hears that Turn from its start (#314, protocol "Hearing a Turn from Its Start").
+//
+// A Channel moved to another region (#415) gets a new object there: the old one hands
+// over what it keeps (keptForMove, then moveOut, which closes its Members so they join
+// again, now at the new one), the new one takes it over, and the old one is erased.
 
 import { DurableObject } from "cloudflare:workers";
 import { readHeader } from "./frame";
 import { agree, NO_VERSION } from "./subprotocol";
 import { pausedMessage } from "./quota";
+import { wake } from "./push";
+import { CLOSE_REASON, closedJoin } from "./closed";
 
 const MAX_MEMBERS = 10;
+/** The most Frames of a Turn kept for a late Radio: 60 s of them, the Turn limit. */
+export const KEPT_FRAMES = 3_000;
+/** How long an ended Turn is kept for a late Radio after its `end`. */
+export const KEEP_AFTER_END_MS = 10_000;
 export const SILENCE_MS = 1500;
 export const LIMIT_MS = 60_000;
 // Radios ping every 30 s, so this is two missed pings and a margin. wrangler.jsonc
@@ -69,15 +82,46 @@ const TRANSCRIPTS_PAGE = 20;
 const CLOSED_KEY = "closed";
 // The register's number for the last archive change applied (#256).
 const CHANGE_KEY = "archive-change";
-// Set while the Channel's Account is suspended (#343): it refuses joins as if archived.
+// Set while the Channel's Account is closed (#343, #345, #447): it refuses joins 423 `Account closed`.
 const SUSPENDED_KEY = "suspended";
 // What a join hears while it is set: the same answers the Worker gives.
 const CLOSED_ANSWER = { archived: "The Channel is archived\n", deleted: "No such Channel\n" };
+// The Channel's Account and reference (#312), from the Worker on each join, for waking Radios.
+const HOME_KEY = "home";
+interface Home {
+  account: string;
+  ref: string;
+}
+// Set once a Member flips the mode here (#415): a move's copy then leaves the mode alone.
+const FLIPPED_KEY = "private-flipped";
+// How a move closes Members (#415): 1012, Service Restart (RFC 6455, 7.4.1). It is a drop
+// to a Radio like any other, not archived, deleted or removed, so it joins again after its
+// usual second (docs/protocol.md, "Reconnecting"), and the Worker sends it to the new object.
+const MOVED_CLOSE = 1012;
 const TRANSCRIPT_PREFIX = "transcript:";
 // Zero-padded to the digits of Number.MAX_SAFE_INTEGER, so the keys sort by time.
 const transcriptKey = (at: number) => TRANSCRIPT_PREFIX + String(at).padStart(16, "0");
 
 type EndReason = "end" | "silence" | "limit" | "left";
+
+/**
+ * The Turn kept for a Radio that asks to hear it from its start: from `granted`, a copy
+ * of each Frame forwarded, until KEEP_AFTER_END_MS after its `end` (#314). Memory only.
+ */
+interface KeptTurn {
+  who: number;
+  name: string;
+  spurt?: number; // from its Frames
+  frames: ArrayBuffer[];
+  ended?: { reason: EndReason; at: number };
+}
+
+/** What a Channel's object hands over when the Channel moves to another region (#415). */
+export interface KeptForMove {
+  private: boolean;
+  transcripts: Transcript[];
+  home: Home | null;
+}
 
 /** What became of a Turn's words: sent to the Channel, or why not. */
 export type TranscriptOutcome = "sent" | "absent" | "private";
@@ -87,7 +131,9 @@ export class Channel extends DurableObject<Env> {
   private silenceTimer: number | null = null;
   private left = new WeakSet<WebSocket>();
   private heard = new WeakMap<WebSocket, number>(); // last Frame, while awake
+  private home: Home | undefined; // the Account and reference, once a join has said (#312)
   private staleMs: number;
+  private kept: KeptTurn | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -116,10 +162,16 @@ export class Channel extends DurableObject<Env> {
     const name = params.get("name") ?? "";
     const radio = params.get("radio") ?? undefined;
     const paused = params.has("paused") ? Number(params.get("paused")) : null;
+    const account = params.get("account");
+    const ref = params.get("ref");
+    const replay = params.get("replay") === "1"; // the Worker passes it only by reference
     const agreed = agree(request.headers.get("Sec-WebSocket-Protocol"));
     if (!agreed) return new Response(`${NO_VERSION}\n`, { status: 400 });
-    const closed = (await this.ctx.storage.get<"archived" | "deleted">(CLOSED_KEY)) ?? ((await this.ctx.storage.get(SUSPENDED_KEY)) ? "archived" : undefined);
+    // The Account comes before the Channel (docs/protocol.md, "Closed Accounts").
+    if (await this.ctx.storage.get(SUSPENDED_KEY)) return closedJoin();
+    const closed = await this.ctx.storage.get<"archived" | "deleted">(CLOSED_KEY);
     if (closed) return new Response(CLOSED_ANSWER[closed], { status: radio ? 404 : 400 });
+    if (account && ref) await this.setHome({ account, ref });
     await this.dropSilent(); // so joined never lists a Member that's gone
     const isPrivate = await this.isPrivate();
     const kept = await this.transcripts();
@@ -145,6 +197,8 @@ export class Channel extends DurableObject<Env> {
     });
     send(server, { t: "transcripts", list: kept });
     if (paused !== null) send(server, pausedMessage(paused));
+    // No await from joined to the last kept Frame, so no Frame lands between them.
+    if (replay) this.replayTo(server);
     this.broadcast({ t: "member", id, name, present: true }, server);
     await this.schedule();
     // RFC 0001: the runtime doesn't add the selected subprotocol for us, so the 101 carries it.
@@ -244,6 +298,46 @@ export class Channel extends DurableObject<Env> {
     await this.ctx.storage.put("region", region);
   }
 
+  /**
+   * Everything the Channel keeps, for its move to another region (#415): its mode, every
+   * Transcript, and its Account. Null once erased: it has handed everything over already,
+   * so a move sent again after the erase can't write an empty mode over the new object's.
+   */
+  async keptForMove(): Promise<KeptForMove | null> {
+    if ((await this.ctx.storage.get(CLOSED_KEY)) === "deleted") return null;
+    const all = await this.ctx.storage.list<Transcript>({ prefix: TRANSCRIPT_PREFIX });
+    const home = this.home ?? (await this.ctx.storage.get<Home>(HOME_KEY)) ?? null;
+    return { private: await this.isPrivate(), transcripts: [...all.values()], home };
+  }
+
+  /**
+   * The Channel's move away (#415): closes every Member, so each joins again, at the new
+   * object now that the register points there; then everything it keeps, as keptForMove().
+   */
+  async moveOut(): Promise<KeptForMove | null> {
+    await this.closeSockets("", MOVED_CLOSE);
+    return this.keptForMove();
+  }
+
+  /**
+   * The new object of a Channel moved to `region` (#415) takes over what the old one kept.
+   * Run again, it adds only what it hasn't got: a Transcript it has is skipped, and one
+   * whose time is taken by another of its own is kept just after, as transcript() does.
+   * The mode is the old one's unless a Member has flipped it here since.
+   */
+  async takeOver(kept: KeptForMove | null, region: string): Promise<void> {
+    await this.place(region);
+    if (!kept) return; // the old object was erased: it handed everything over before
+    if (!(await this.ctx.storage.get(FLIPPED_KEY))) await this.ctx.storage.put("private", kept.private);
+    if (kept.home && !(await this.ctx.storage.get(HOME_KEY))) await this.ctx.storage.put(HOME_KEY, kept.home);
+    for (const t of kept.transcripts) {
+      let at = t.at;
+      let here: Transcript | undefined;
+      while ((here = await this.ctx.storage.get<Transcript>(transcriptKey(at))) !== undefined && !sameWords(here, t)) at++;
+      if (here === undefined) await this.ctx.storage.put(transcriptKey(at), { ...t, at });
+    }
+  }
+
   /** The Channel's mode: true for Private, false for Transcribe, which it starts as. */
   async isPrivate(): Promise<boolean> {
     return (await this.ctx.storage.get<boolean>("private")) ?? false;
@@ -267,22 +361,22 @@ export class Channel extends DurableObject<Env> {
   /**
    * Its Account is closed, or open again: suspended by a Steward (#343) or being deleted by
    * an Owner (#345); the register says which, and tells it `on` only while either holds.
-   * Closed, it closes every Member as an archived Channel does (the protocol has no answer
-   * of its own for a closed Account) and refuses joins until opened. Its archived or
-   * deleted state is its own, and stays.
+   * Closed, it closes every Member with 1000 `closed` and refuses joins 423 `Account closed`
+   * until opened (#447, docs/protocol.md "Closed Accounts"). Its archived or deleted state is
+   * its own, and stays.
    */
   async suspend(on: boolean): Promise<void> {
     if (!on) return void (await this.ctx.storage.delete(SUSPENDED_KEY));
     await this.ctx.storage.put(SUSPENDED_KEY, true);
-    await this.closeSockets("archived");
+    await this.closeSockets(CLOSE_REASON);
   }
 
-  /** Closes every Member's connection with status 1000 and `reason`, and lets each go. */
-  private async closeSockets(reason: string): Promise<void> {
+  /** Closes every Member's connection with status `code` (1000 unless said) and `reason`, and lets each go. */
+  private async closeSockets(reason: string, code = 1000): Promise<void> {
     for (const ws of this.openSockets()) {
       await this.onLeave(ws);
       try {
-        ws.close(1000, reason);
+        ws.close(code, reason);
       } catch {
         // already closed
       }
@@ -297,11 +391,15 @@ export class Channel extends DurableObject<Env> {
 
   /**
    * Closes every Member and removes everything kept: its Transcripts and mode (#203).
-   * It stays closed for good: a deleted Channel's object is never used again.
+   * It stays closed for good: a deleted Channel's object is never used again. `moved`: the
+   * Channel moved to another region (#415), so a Member that reached this object late is
+   * closed as a drop, as moveOut() closes them, and joins the new object.
    */
-  async erase(): Promise<void> {
+  async erase(moved = false): Promise<void> {
+    if (moved) await this.closeSockets("", MOVED_CLOSE);
     await this.closeAll("deleted");
     this.floor = null;
+    this.kept = null;
     this.clearSilence();
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
@@ -349,6 +447,7 @@ export class Channel extends DurableObject<Env> {
   async alarm(): Promise<void> {
     if (this.floor && Date.now() - this.floor.grantedAt >= LIMIT_MS - 100) await this.endTurn("limit");
     await this.dropSilent();
+    this.dropKeptIfOld();
     await this.schedule();
   }
 
@@ -356,8 +455,11 @@ export class Channel extends DurableObject<Env> {
     if (this.floor === null) {
       this.floor = { who: me.id, grantedAt: Date.now() };
       // granted goes out before any of the turn's frames are accepted
+      this.kept = { who: me.id, name: me.name, frames: [] }; // the last Turn's are dropped at once
       send(ws, { t: "granted" });
       this.broadcast({ t: "talking", who: me.id }, ws);
+      // Only now the pushes (#312): they never hold up granted or talking.
+      this.ctx.waitUntil(this.wake());
       this.armSilence(); // silence is counted from the grant
       await this.ctx.storage.put("floor", this.floor);
       await this.schedule();
@@ -368,10 +470,32 @@ export class Channel extends DurableObject<Env> {
     }
   }
 
+  /** Keeps which Account the Channel is in and its reference, as the Worker says on each join (#312). */
+  private async setHome(home: Home): Promise<void> {
+    if (this.home?.account === home.account && this.home.ref === home.ref) return;
+    this.home = home;
+    await this.ctx.storage.put(HOME_KEY, home);
+  }
+
+  /**
+   * Wakes the Radios registered for this Channel that aren't on it now (#312, RFC 0005):
+   * one push each, for the Turn just granted. A failure is logged and the Turn goes on.
+   */
+  private async wake(): Promise<void> {
+    try {
+      const home = this.home ?? (await this.ctx.storage.get<Home>(HOME_KEY));
+      if (!home) return;
+      await wake(this.env, home.account, home.ref, await this.radiosOn());
+    } catch (e) {
+      console.error("push: not sent", e);
+    }
+  }
+
   /** A Member flips the mode: kept, then told to every Member, the one who flipped it included. */
   private async onPrivate(me: Member, on: unknown): Promise<void> {
     if (typeof on !== "boolean" || on === (await this.isPrivate())) return;
     await this.ctx.storage.put("private", on);
+    await this.ctx.storage.put(FLIPPED_KEY, true);
     this.broadcast({ t: "private", on, who: me.id, name: me.name });
   }
 
@@ -382,6 +506,7 @@ export class Channel extends DurableObject<Env> {
     if (!header || header.sender !== me.id || this.floor?.who !== me.id) return;
     this.floor.spurt = header.spurt;
     this.broadcast(frame, ws); // the exact bytes, never back to the talker
+    this.keep(me, header.spurt, frame);
     this.armSilence();
   }
 
@@ -416,10 +541,11 @@ export class Channel extends DurableObject<Env> {
     return Math.max(seen, pinged, this.heard.get(ws) ?? 0);
   }
 
-  /** Sets the alarm for the next deadline: the Turn's 60 s limit, or a Member going silent. */
+  /** Sets the alarm for the next deadline: the Turn's 60 s limit, a Member going silent, or dropping the kept Turn. */
   private async schedule(): Promise<void> {
     const deadlines = this.openSockets().map((ws) => this.lastHeard(ws) + this.staleMs);
     if (this.floor) deadlines.push(this.floor.grantedAt + LIMIT_MS);
+    if (this.kept?.ended) deadlines.push(this.kept.ended.at + KEEP_AFTER_END_MS);
     if (deadlines.length === 0) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(Math.min(...deadlines));
   }
@@ -433,9 +559,40 @@ export class Channel extends DurableObject<Env> {
       talker.serializeAttachment({ ...attachmentOf(talker)!, ended: { spurt, at: Date.now() } } satisfies Attachment);
     }
     this.clearSilence();
+    if (this.kept?.who === who && !this.kept.ended) this.kept.ended = { reason, at: Date.now() };
     this.broadcast({ t: "end", who, reason }); // everyone, the talker included
     await this.ctx.storage.delete("floor");
     await this.schedule();
+  }
+
+  /** Keeps a copy of a forwarded Frame of the Turn, up to KEPT_FRAMES. */
+  private keep(me: Member, spurt: number, frame: ArrayBuffer): void {
+    // Not this Turn's copy (woken from hibernation mid-Turn, it was lost): keep none of
+    // it, rather than a Turn that doesn't start at seq 0.
+    if (this.kept?.who !== me.id || this.kept.ended) return;
+    this.kept.spurt ??= spurt;
+    if (this.kept.frames.length < KEPT_FRAMES) this.kept.frames.push(frame);
+  }
+
+  /** Sends `replay` and the kept Turn's Frames from seq 0, all at once. */
+  private replayTo(ws: WebSocket): void {
+    this.dropKeptIfOld();
+    const kept = this.kept;
+    if (!kept || kept.frames.length === 0) return send(ws, { t: "replay", frames: 0 });
+    send(ws, {
+      t: "replay",
+      who: kept.who,
+      name: kept.name,
+      spurt: kept.spurt,
+      frames: kept.frames.length,
+      ...(kept.ended && { ended: kept.ended.reason }),
+    });
+    for (const frame of kept.frames) send(ws, frame);
+  }
+
+  /** Drops the kept Turn once KEEP_AFTER_END_MS have passed since its end. */
+  private dropKeptIfOld(): void {
+    if (this.kept?.ended && Date.now() - this.kept.ended.at >= KEEP_AFTER_END_MS) this.kept = null;
   }
 
   private armSilence(): void {
@@ -468,6 +625,11 @@ export class Channel extends DurableObject<Env> {
   private broadcast(message: object | ArrayBuffer, except?: WebSocket): void {
     for (const ws of this.openSockets(except)) send(ws, message);
   }
+}
+
+/** Whether two kept Transcripts are the same Turn's words, wherever each is kept. */
+function sameWords(a: Transcript, b: Transcript): boolean {
+  return a.who === b.who && a.name === b.name && a.spurt === b.spurt && a.text === b.text;
 }
 
 function attachmentOf(ws: WebSocket): Attachment | null {
