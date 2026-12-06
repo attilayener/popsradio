@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "esp_event.h"
 #include "esp_heap_caps.h"
@@ -206,22 +207,27 @@ static void send_escaped(httpd_req_t *req, const char *text) {
     "<!doctype html><html lang=en><meta charset=utf-8>"                                                           \
     "<meta name=viewport content=\"width=device-width,initial-scale=1\"><title>Pop's Radio</title>"               \
     "<style>body{font:18px/1.4 system-ui,sans-serif;max-width:26em;margin:2em auto;padding:0 1em}"                \
-    "label{display:block;margin:1em 0 .3em}input,button{font:inherit;width:100%;box-sizing:border-box;padding:.6em}" \
+    "label{display:block;margin:1em 0 .3em}input,select,button{font:inherit;width:100%;box-sizing:border-box;padding:.6em}" \
     "button{margin-top:1.4em}</style><h1>Pop's Radio</h1>"
 
 static esp_err_t page_form(httpd_req_t *req) {
     if (!from_access_point(req)) return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, NULL);
     httpd_resp_set_type(req, "text/html");
+    /* A plain select: a datalist's suggestions don't show in many phones' browsers, the one that
+     * opens by itself on joining included. The box under it is for a network not in the list. */
     httpd_resp_sendstr_chunk(req, PAGE_HEAD "<p>Which Wi-Fi should this radio use?</p><form method=post action=/join>"
-                                  "<label for=ssid>Wi-Fi name</label>"
-                                  "<input id=ssid name=ssid list=nets maxlength=32 required autocomplete=off>"
-                                  "<datalist id=nets>");
+                                  "<label for=pick>Wi-Fi name</label><select id=pick name=pick>");
     for (int i = 0; i < s_network_count; i++) {
         httpd_resp_sendstr_chunk(req, "<option value=\"");
         send_escaped(req, s_networks[i]);
         httpd_resp_sendstr_chunk(req, "\">");
+        send_escaped(req, s_networks[i]);
     }
-    httpd_resp_sendstr_chunk(req, "</datalist><label for=pass>Password</label>"
+    httpd_resp_sendstr_chunk(req, "<option value=\"\">Not in this list: type it below</select>"
+                                  "<label for=ssid>Or type its name</label>"
+                                  "<input id=ssid name=ssid maxlength=32 autocomplete=off autocapitalize=off "
+                                  "autocorrect=off spellcheck=false>"
+                                  "<label for=pass>Password</label>"
                                   "<input id=pass name=pass type=password maxlength=63 autocomplete=off>"
                                   "<button>Connect</button></form>");
     return httpd_resp_sendstr_chunk(req, NULL);
@@ -233,15 +239,24 @@ static bool in_sight(const char *ssid) {
     return false;
 }
 
-/* A phone keyboard adds a space after a word it completes, so "Badgersden " arrives for
- * Badgersden. Drop spaces at either end unless a network in sight has the name as typed. */
-static void trim_unless_in_sight(char *ssid) {
+/* A typed name, as a network in sight has it. A phone keyboard adds a space after a word it
+ * completes, and capitals come and go, so "badgersden " arrives for Badgersden. Unless a network
+ * in sight has the name as typed: drop spaces at either end, then take the one network in sight
+ * whose name differs only in case. */
+static void match_in_sight(char *ssid) {
     if (in_sight(ssid)) return;
     char *start = ssid, *end = ssid + strlen(ssid);
     while (*start == ' ') start++;
     while (end > start && end[-1] == ' ') end--;
     *end = '\0';
     memmove(ssid, start, end - start + 1);
+    int found = -1;
+    for (int i = 0; i < s_network_count; i++) {
+        if (strcasecmp(s_networks[i], ssid)) continue;
+        if (found >= 0) return; /* two differ only in case: leave it as typed */
+        found = i;
+    }
+    if (found >= 0) strlcpy(ssid, s_networks[found], 33);
 }
 
 static esp_err_t page_join(httpd_req_t *req) {
@@ -256,7 +271,8 @@ static esp_err_t page_join(httpd_req_t *req) {
     body[got] = '\0';
     char ssid[33], pass[65];
     bool got_ssid = form_value(body, "ssid", ssid, sizeof ssid);
-    if (got_ssid) trim_unless_in_sight(ssid);
+    if (got_ssid) match_in_sight(ssid);
+    if (got_ssid && !ssid[0]) got_ssid = form_value(body, "pick", ssid, sizeof ssid); /* nothing typed: the list's */
     if (!got_ssid || !ssid[0] || !form_value(body, "pass", pass, sizeof pass) ||
         (pass[0] && strlen(pass) < 8)) {
         httpd_resp_set_type(req, "text/html");
