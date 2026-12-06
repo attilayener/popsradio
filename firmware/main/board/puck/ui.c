@@ -6,6 +6,7 @@
 
 #include "bsp/esp-bsp.h"
 #include "driver/i2c_master.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -525,6 +526,29 @@ static void power_rails_on(void) {
     }
 }
 
+/* The board package draws strips 50 rows tall from PSRAM, and the SPI driver copies each one into a
+ * fresh internal DMA block before sending it. Once Wi-Fi and TLS are up there is often no single
+ * block that big, the draw fails with ESP_ERR_NO_MEM, and the screen stays on what it last showed.
+ * So send each strip in pieces of SEND_ROWS through two small DMA buffers taken at boot. Each draw
+ * first sends the panel its window, and esp_lcd waits for the color sent before it, so the buffer
+ * two pieces back is free to fill again. */
+#define SEND_ROWS 8 /* even: the CO5300 takes windows on even rows */
+static uint16_t *s_send[2];
+
+static esp_err_t draw_in_pieces(lv_display_t *disp, esp_lcd_panel_handle_t panel, int x_start, int y_start,
+                                int x_end, int y_end, const void *color_map, void *ctx) {
+    size_t row = (size_t)(x_end - x_start) * sizeof(uint16_t);
+    const uint8_t *from = color_map;
+    esp_err_t err = ESP_OK;
+    for (int y = y_start, i = 0; y < y_end && err == ESP_OK; y += SEND_ROWS, i ^= 1) {
+        int rows = y_end - y < SEND_ROWS ? y_end - y : SEND_ROWS;
+        memcpy(s_send[i], from, row * rows);
+        from += row * rows;
+        err = esp_lcd_panel_draw_bitmap(panel, x_start, y, x_end, y + rows, s_send[i]);
+    }
+    return err;
+}
+
 void ui_start(void (*on_touch)(bool down)) {
     s_on_touch = on_touch;
     s_lock = xSemaphoreCreateMutex();
@@ -534,6 +558,14 @@ void ui_start(void (*on_touch)(bool down)) {
     if (!display) {
         ESP_LOGE(TAG, "display did not start; BOOT still works as the talk button");
         return;
+    }
+    for (int i = 0; i < 2; i++)
+        s_send[i] = heap_caps_malloc(BSP_LCD_H_RES * SEND_ROWS * sizeof(uint16_t), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (s_send[0] && s_send[1]) {
+        const esp_lv_adapter_draw_bitmap_callbacks_t draw = {.custom_draw_bitmap = draw_in_pieces};
+        ESP_ERROR_CHECK(esp_lv_adapter_set_draw_bitmap_callbacks(display, &draw, NULL));
+    } else {
+        ESP_LOGW(TAG, "no memory to draw in pieces; drawing whole strips");
     }
     ESP_LOGI(TAG, "display %dx%d and touch started, brightness %d%%", BSP_LCD_H_RES, BSP_LCD_V_RES, bsp_display_brightness_get());
 
