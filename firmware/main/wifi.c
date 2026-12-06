@@ -26,7 +26,7 @@ static const char *TAG = "wifi";
 /* The rules of #406. The access point is open while the puck has no network: from the start when
  * none is saved, and after WIFI_GIVE_UP_MS off the saved one. It is also open for the first
  * AP_AFTER_BOOT_MS after boot, so a saved network that has gone away can be replaced without a
- * reflash. While it is open and no phone is on it, the puck tries the saved network again every
+ * reflash, and stays open past that while a phone is on it. While it is open and no phone is on it, the puck tries the saved network again every
  * RETRY_MS: a router that took longer than the puck to come back after a power cut still gets the
  * puck back. */
 #define WIFI_GIVE_UP_MS 30000
@@ -347,7 +347,7 @@ static void wifi_task(void *arg) {
         }
         if (s_up) {
             setup_set(false);
-            if (now >= AP_AFTER_BOOT_MS) ap_set(false);
+            if (now >= AP_AFTER_BOOT_MS && s_phones == 0) ap_set(false);
         } else if (!s_setup && (!s_have_network || now - s_down_since >= WIFI_GIVE_UP_MS)) {
             setup_set(true);
             last_try = now;
