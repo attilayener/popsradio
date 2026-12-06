@@ -24,12 +24,10 @@ void audio_heard(const pr_header *h, const uint8_t *pcm);
 /* The heard Turn is over: play out what is held. */
 void audio_heard_end(void);
 
-/* The speaker's volume, 0 to 100, and the microphone's gain, 0 to 37 dB. They start from the
- * Kconfig values. Setting one clamps it, applies it at once and keeps it across restarts. */
+/* The speaker's volume, 0 to 100. It starts from Kconfig's; setting it clamps it, applies it at
+ * once and keeps it across restarts. The microphone's gain is Kconfig's, fixed. */
 int audio_volume(void);
 void audio_set_volume(int volume);
-int audio_mic_gain(void);
-void audio_set_mic_gain(int db);
 
 /* The peak, 0 to 32767, of the last 20 ms: the microphone's while capturing, else the speaker's.
  * For a meter on the screen. */

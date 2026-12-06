@@ -17,7 +17,7 @@ enum { SHEET_W = COLS * (W + GAP) + GAP, SHEET_H = ROWS * (H + GAP) + GAP };
 #define SHEET_GREY 0x16
 
 /* Where settings' controls land: read off the sheet. */
-enum { SET_VOL_Y = 117, SET_MIC_Y = 197, SET_VOL_UP_X = 330, SET_MIC_DOWN_X = 136, SET_WIFI_Y = 316 };
+enum { SET_VOL_Y = 157, SET_VOL_UP_X = 330, SET_VOL_DOWN_X = 136, SET_WIFI_Y = 276 };
 
 static uint8_t s_screen[W * H * 4];           /* what the panel would be showing: B, G, R, unused */
 static uint8_t s_sheet[SHEET_W * SHEET_H * 3]; /* every screen side by side: B, G, R */
@@ -54,11 +54,9 @@ uint8_t render_pmic_read(uint8_t reg) {
 }
 
 /* The values main/Kconfig.projbuild starts the puck with. */
-static int s_volume = 85, s_mic_gain = 37;
+static int s_volume = 85;
 int audio_volume(void) { return s_volume; }
 void audio_set_volume(int volume) { s_volume = volume; }
-int audio_mic_gain(void) { return s_mic_gain; }
-void audio_set_mic_gain(int db) { s_mic_gain = db; }
 void audio_sound(pr_sound sound) {}
 
 /* A voice for the meter: loud and quiet by turns, the same every run. */
@@ -198,11 +196,11 @@ int main(int argc, char **argv) {
      * closes on another press, after a while untouched, on Set up Wi-Fi, or when a Turn comes in. */
     upper();
     snap(100);
-    int volume = s_volume, mic = s_mic_gain;
+    int volume = s_volume;
     right = tap(W / 2, H / 2, false, "settings") + tap(SET_VOL_UP_X, SET_VOL_Y, false, "settings' volume up") +
-            tap(SET_MIC_DOWN_X, SET_MIC_Y, false, "settings' mic down");
-    if (right != 3 || s_volume != volume + 5 || s_mic_gain != mic - 3)
-        return fprintf(stderr, "FAIL: settings' buttons: volume %d, mic %d\n", s_volume, s_mic_gain), 1;
+            tap(SET_VOL_DOWN_X, SET_VOL_Y, false, "settings' volume down") + tap(SET_VOL_DOWN_X, SET_VOL_Y, false, "settings' volume down");
+    if (right != 4 || s_volume != volume - 5)
+        return fprintf(stderr, "FAIL: settings' volume buttons: volume %d\n", s_volume), 1;
     upper();
     if (!tap(W / 2, H / 2, true, "the glass after settings closed")) return 1;
     upper();

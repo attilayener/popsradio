@@ -77,11 +77,9 @@ uint8_t render_pmic_read(uint8_t reg) {
 }
 
 /* The values main/Kconfig.projbuild starts the puck with. */
-static int s_volume = 85, s_mic_gain = 37;
+static int s_volume = 85;
 int audio_volume(void) { return s_volume; }
 void audio_set_volume(int volume) { s_volume = volume; }
-int audio_mic_gain(void) { return s_mic_gain; }
-void audio_set_mic_gain(int db) { s_mic_gain = db; }
 void audio_sound(pr_sound sound) {}
 int audio_level(void) { return rand() % 26000; } /* a voice for the meter */
 

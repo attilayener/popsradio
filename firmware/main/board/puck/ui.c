@@ -362,34 +362,25 @@ static void on_press(lv_event_t *e) {
 }
 
 /* ---- settings (#393): over the main screen, opened and closed by a short press of the upper
- * button, and closed after SETTINGS_IDLE_MS without a touch or by any Turn. Volume and microphone
- * gain, each a row of minus, value, plus; the Channel; Set up Wi-Fi; and which build this is. It
+ * button, and closed after SETTINGS_IDLE_MS without a touch or by any Turn. Volume, a row of
+ * minus, value, plus; the Channel; Set up Wi-Fi; and which build this is. Microphone gain is
+ * fixed, as every lower setting measured only quieter (Kconfig's PR_MIC_GAIN_DB). It
  * takes every touch, so nothing on it talks; the lower button still does. */
 #define SETTINGS_COLOUR 0x263238
 #define CTL_BUTTON 64
 #define UPPER_POLL_MS 100
 
-typedef enum { CTL_VOLUME, CTL_MIC } control;
-static const struct {
-    control which;
-    int step;
-} CTL_STEPS[] = {{CTL_VOLUME, -5}, {CTL_VOLUME, 5}, {CTL_MIC, -3}, {CTL_MIC, 3}};
-static lv_obj_t *s_settings, *s_ctl_value[2], *s_settings_channel;
+static const int VOLUME_STEPS[] = {-5, 5};
+static lv_obj_t *s_settings, *s_volume_value, *s_settings_channel;
 
-static void ctl_show(control which) {
-    if (which == CTL_VOLUME) lv_label_set_text_fmt(s_ctl_value[which], "VOL %d", audio_volume());
-    else lv_label_set_text_fmt(s_ctl_value[which], "MIC %d", audio_mic_gain());
+static void volume_show(void) {
+    lv_label_set_text_fmt(s_volume_value, "VOL %d", audio_volume());
 }
 
-static void on_ctl(lv_event_t *e) {
-    const typeof(CTL_STEPS[0]) *c = lv_event_get_user_data(e);
-    if (c->which == CTL_VOLUME) {
-        audio_set_volume(audio_volume() + c->step);
-        audio_sound(PR_SOUND_CHIRP); /* so the new volume is heard */
-    } else {
-        audio_set_mic_gain(audio_mic_gain() + c->step);
-    }
-    ctl_show(c->which);
+static void on_volume(lv_event_t *e) {
+    audio_set_volume(audio_volume() + *(const int *)lv_event_get_user_data(e));
+    audio_sound(PR_SOUND_CHIRP); /* so the new volume is heard */
+    volume_show();
 }
 
 static lv_obj_t *round_button(lv_obj_t *parent, int width, const char *text) {
@@ -407,7 +398,7 @@ static lv_obj_t *round_button(lv_obj_t *parent, int width, const char *text) {
     return button;
 }
 
-static void ctl_row(lv_obj_t *parent, control which) {
+static void volume_row(lv_obj_t *parent) {
     lv_obj_t *row = lv_obj_create(parent);
     lv_obj_remove_style_all(row);
     lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
@@ -415,17 +406,17 @@ static void ctl_row(lv_obj_t *parent, control which) {
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     for (int i = 0; i < 3; i++) {
         if (i == 1) {
-            s_ctl_value[which] = lv_label_create(row);
-            lv_obj_set_width(s_ctl_value[which], 130);
-            lv_obj_set_style_text_font(s_ctl_value[which], &lv_font_montserrat_28, 0);
-            lv_obj_set_style_text_align(s_ctl_value[which], LV_TEXT_ALIGN_CENTER, 0);
-            ctl_show(which);
+            s_volume_value = lv_label_create(row);
+            lv_obj_set_width(s_volume_value, 130);
+            lv_obj_set_style_text_font(s_volume_value, &lv_font_montserrat_28, 0);
+            lv_obj_set_style_text_align(s_volume_value, LV_TEXT_ALIGN_CENTER, 0);
+            volume_show();
             continue;
         }
         lv_obj_t *button = round_button(row, CTL_BUTTON, i == 2 ? LV_SYMBOL_PLUS : LV_SYMBOL_MINUS);
         /* Taps only. Holding a button used to repeat, and a thumb resting on minus took the
          * speaker to silent in two seconds. */
-        lv_obj_add_event_cb(button, on_ctl, LV_EVENT_SHORT_CLICKED, (void *)&CTL_STEPS[which * 2 + (i == 2)]);
+        lv_obj_add_event_cb(button, on_volume, LV_EVENT_SHORT_CLICKED, (void *)&VOLUME_STEPS[i == 2]);
     }
 }
 
@@ -437,8 +428,7 @@ static void settings_show(bool open, const char *channel, const char *radio) {
         const pr_detail_facts facts = {true, "", "", channel, radio};
         pr_detail_line(PR_DETAIL_CHANNEL, &facts, line, sizeof line);
         lv_label_set_text(s_settings_channel, line);
-        ctl_show(CTL_VOLUME);
-        ctl_show(CTL_MIC);
+        volume_show();
         lv_display_trigger_activity(NULL); /* the idle close counts from here */
     }
     ESP_LOGI(TAG, "screen: settings %s", open ? "open" : "closed");
@@ -463,8 +453,7 @@ static void settings_create(lv_obj_t *screen) {
     lv_obj_set_style_pad_row(s_settings, 16, 0);
     lv_obj_set_scrollable(s_settings, false);
 
-    ctl_row(s_settings, CTL_VOLUME);
-    ctl_row(s_settings, CTL_MIC);
+    volume_row(s_settings);
     s_settings_channel = lv_label_create(s_settings);
     lv_obj_set_width(s_settings_channel, 320);
     lv_obj_set_style_text_font(s_settings_channel, &lv_font_montserrat_20, 0);

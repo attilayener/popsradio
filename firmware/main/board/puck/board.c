@@ -126,6 +126,3 @@ void board_speaker_set_volume(int volume) {
     esp_codec_dev_set_out_vol(s_speaker, volume);
 }
 
-void board_mic_set_gain(int db) {
-    esp_codec_dev_set_in_gain(s_mic, db);
-}

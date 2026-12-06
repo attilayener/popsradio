@@ -76,5 +76,3 @@ bool board_mic_read(int16_t *pcm, size_t bytes) {
 void board_speaker_set_volume(int volume) {
 }
 
-void board_mic_set_gain(int db) {
-}

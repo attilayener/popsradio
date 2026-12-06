@@ -59,8 +59,7 @@ bool board_mic_open(int gain_db);
 bool board_speaker_write(const int16_t *pcm, size_t bytes);
 bool board_mic_read(int16_t *pcm, size_t bytes);
 
-/* The speaker's volume, 0 to 100, and the microphone's gain in dB. Only after its open. */
+/* The speaker's volume, 0 to 100. Only after its open. */
 void board_speaker_set_volume(int volume);
-void board_mic_set_gain(int db);
 
 #endif
