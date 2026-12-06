@@ -1,6 +1,6 @@
 # Pictures of the puck's and the radio's screens, drawn on this computer by the real
 # main/board/<board>/ui.c and LVGL.
-#   make        writes puck-screens.png and radio-screens.png (sips turns each BMP into a PNG on
+#   make        checks the setup form, then writes puck-screens.png and radio-screens.png (sips turns each BMP into a PNG on
 #               macOS, ImageMagick's magick elsewhere)
 #   make live   opens the screen in a window to press and play with (needs SDL2: brew install sdl2)
 # LVGL comes from ../managed_components, which `idf.py build` fetches.
@@ -14,7 +14,8 @@ PNG = $(if $(shell command -v sips),sips -s format png $(1) --out $(2) >/dev/nul
 
 all: puck-screens.png radio-screens.png
 
-puck-screens.png: $(OUT)/render
+puck-screens.png: $(OUT)/render $(OUT)/form_test
+	$(OUT)/form_test
 	$(OUT)/render $(OUT)/puck-screens.bmp
 	$(call PNG,$(OUT)/puck-screens.bmp,$@)
 
@@ -27,6 +28,11 @@ $(OUT)/radio: radio.c ../main/board/radio/ui.c ../../core/screen.c ../../core/sc
 
 $(OUT)/render: render.c ../main/board/puck/ui.c ../../core/screen.c ../../core/screen.h lv_conf.h $(shell find stubs -name "*.h") $(LVGL_OBJS)
 	$(CC) $(CFLAGS) render.c ../main/board/puck/ui.c ../../core/screen.c $(LVGL_OBJS) -lm -o $@
+
+# The setup page's form reading (main/form.c), which needs no LVGL.
+$(OUT)/form_test: form_test.c ../main/form.c ../main/form.h
+	@mkdir -p $(OUT)
+	$(CC) -O1 -Wall -I../main form_test.c ../main/form.c -o $@
 
 $(OUT)/lvgl/%.o: $(LVGL)/%.c lv_conf.h
 	@mkdir -p $(@D)

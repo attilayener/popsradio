@@ -6,6 +6,7 @@
 
 #include "bsp/esp-bsp.h"
 #include "driver/i2c_master.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -65,6 +66,8 @@ static const struct {
 static SemaphoreHandle_t s_lock;
 static session_view s_view = {.state = PR_NO_LINK};
 static bool s_wifi_up, s_changed = true;
+static char s_setup_name[33]; /* the access point's name while SET UP WI-FI is up, else empty */
+static char s_setup_why[64];  /* why the last network failed, or empty */
 
 /* The Channel and this Radio's name, for READY. They come from the Channel list; a build that
  * joins by name (the development fallback) starts with the ones it was given. */
@@ -94,6 +97,7 @@ static void (*s_on_touch)(bool down);
 #define POWER_POLL_MS 1000
 
 static i2c_master_dev_handle_t s_pmic;
+static lv_obj_t *s_setup, *s_setup_qr, *s_setup_name_label, *s_setup_hint;
 static lv_obj_t *s_curtain; /* over everything while asleep, so the waking touch reaches nothing under it */
 static bool s_plugged = true, s_asleep;
 
@@ -155,11 +159,71 @@ static void animate(lv_timer_t *timer) {
     vu_draw();
 }
 
+/* ---- SET UP WI-FI (#406): over everything but the curtain, and it takes every touch, so nothing
+ * under it talks. The QR code is a Wi-Fi code: a phone's camera joins the open access point with
+ * one tap, and the phone then opens the setup page by itself. */
+#define SETUP_COLOUR 0x1F4E8C
+#define SETUP_QR 176
+
+static void setup_create(lv_obj_t *screen) {
+    s_setup = lv_obj_create(screen);
+    lv_obj_remove_style_all(s_setup);
+    lv_obj_set_floating(s_setup, true);
+    lv_obj_set_size(s_setup, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(s_setup, lv_color_hex(SETUP_COLOUR), 0);
+    lv_obj_set_style_bg_opa(s_setup, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(s_setup, lv_color_white(), 0);
+    lv_obj_set_flex_flow(s_setup, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_setup, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(s_setup, 12, 0);
+    lv_obj_set_scrollable(s_setup, false);
+
+    lv_obj_t *title = lv_label_create(s_setup);
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_letter_space(title, 2, 0);
+    lv_label_set_text_static(title, "SET UP WI-FI");
+    /* White round the code: a camera needs the quiet zone, and the blue is too dark to be one. */
+    s_setup_qr = lv_qrcode_create(s_setup);
+    lv_qrcode_set_size(s_setup_qr, SETUP_QR);
+    lv_qrcode_set_dark_color(s_setup_qr, lv_color_black());
+    lv_qrcode_set_light_color(s_setup_qr, lv_color_white());
+    lv_obj_set_style_border_color(s_setup_qr, lv_color_white(), 0);
+    lv_obj_set_style_border_width(s_setup_qr, 10, 0);
+    s_setup_name_label = lv_label_create(s_setup);
+    lv_obj_set_style_text_font(s_setup_name_label, &lv_font_montserrat_28, 0);
+    s_setup_hint = lv_label_create(s_setup);
+    lv_obj_set_width(s_setup_hint, 260);
+    lv_obj_set_style_text_font(s_setup_hint, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_align(s_setup_hint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_hidden(s_setup, true);
+}
+
+/* The hint says what to do, or, after a network from a phone failed, why it failed, in amber. */
+static void setup_draw(const char *name, const char *why) {
+    static char shown[sizeof s_setup_name], shown_why[sizeof s_setup_why];
+    if (!strcmp(name, shown) && !strcmp(why, shown_why)) return;
+    strlcpy(shown, name, sizeof shown);
+    strlcpy(shown_why, why, sizeof shown_why);
+    lv_obj_set_hidden(s_setup, !name[0]);
+    if (!name[0]) return;
+    char code[64];
+    snprintf(code, sizeof code, "WIFI:T:nopass;S:%s;;", name); /* the name has no backslash, ; , : or quote to escape */
+    lv_qrcode_update(s_setup_qr, code, strlen(code));
+    lv_label_set_text(s_setup_name_label, name);
+    lv_label_set_text(s_setup_hint, why[0] ? why : "Join this network\non your phone");
+    lv_obj_set_style_text_color(s_setup_hint, why[0] ? lv_color_hex(0xFFC857) : lv_color_white(), 0);
+    lv_obj_set_style_text_opa(s_setup_hint, why[0] ? LV_OPA_COVER : LV_OPA_80, 0);
+    ESP_LOGI(TAG, "screen: SET UP WI-FI %s%s%s", name, why[0] ? ", " : "", why);
+}
+
 static void render(lv_timer_t *timer) {
     static pr_screen s_off; /* zero is pr_screen_init's start */
     xSemaphoreTake(s_lock, portMAX_DELAY);
     bool changed = s_changed, wifi_up = s_wifi_up;
     const session_view view = s_view;
+    char setup_name[sizeof s_setup_name], setup_why[sizeof s_setup_why];
+    strlcpy(setup_name, s_setup_name, sizeof setup_name);
+    strlcpy(setup_why, s_setup_why, sizeof setup_why);
     s_changed = false;
     const bool pairing = s_pairing;
     char channel[sizeof s_channel], radio[sizeof s_radio], code[sizeof s_pair_code], qr[sizeof s_pair_qr];
@@ -168,8 +232,11 @@ static void render(lv_timer_t *timer) {
     strlcpy(code, s_pair_code, sizeof code);
     strlcpy(qr, s_pair_qr, sizeof qr);
     xSemaphoreGive(s_lock);
-    /* The pairing screen stays lit: someone is reading the code off it. */
-    light(view.held || view.state > PR_READY || pairing);
+    /* SET UP WI-FI and the pairing screen stay lit: someone is reading a code off them. SET UP WI-FI
+     * goes over pairing, which can't go on without Wi-Fi. */
+    light(view.held || view.state > PR_READY || setup_name[0] || pairing);
+    if (changed) setup_draw(setup_name, setup_why);
+    if (setup_name[0]) return; /* the screen under it is drawn when it goes, as ui_set_setup marks a change */
 
     if (pairing) {
         if (!changed) return;
@@ -246,6 +313,14 @@ static void render(lv_timer_t *timer) {
 void ui_show(const session_view *view) {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_view = *view;
+    s_changed = true;
+    xSemaphoreGive(s_lock);
+}
+
+void ui_set_setup(const char *ap_name, const char *why) {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    strlcpy(s_setup_name, ap_name ? ap_name : "", sizeof s_setup_name);
+    strlcpy(s_setup_why, why ? why : "", sizeof s_setup_why);
     s_changed = true;
     xSemaphoreGive(s_lock);
 }
@@ -457,6 +532,29 @@ static void power_rails_on(void) {
     }
 }
 
+/* The board package draws strips 50 rows tall from PSRAM, and the SPI driver copies each one into a
+ * fresh internal DMA block before sending it. Once Wi-Fi and TLS are up there is often no single
+ * block that big, the draw fails with ESP_ERR_NO_MEM, and the screen stays on what it last showed.
+ * So send each strip in pieces of SEND_ROWS through two small DMA buffers taken at boot. Each draw
+ * first sends the panel its window, and esp_lcd waits for the color sent before it, so the buffer
+ * two pieces back is free to fill again. */
+#define SEND_ROWS 8 /* even: the CO5300 takes windows on even rows */
+static uint16_t *s_send[2];
+
+static esp_err_t draw_in_pieces(lv_display_t *disp, esp_lcd_panel_handle_t panel, int x_start, int y_start,
+                                int x_end, int y_end, const void *color_map, void *ctx) {
+    size_t row = (size_t)(x_end - x_start) * sizeof(uint16_t);
+    const uint8_t *from = color_map;
+    esp_err_t err = ESP_OK;
+    for (int y = y_start, i = 0; y < y_end && err == ESP_OK; y += SEND_ROWS, i ^= 1) {
+        int rows = y_end - y < SEND_ROWS ? y_end - y : SEND_ROWS;
+        memcpy(s_send[i], from, row * rows);
+        from += row * rows;
+        err = esp_lcd_panel_draw_bitmap(panel, x_start, y, x_end, y + rows, s_send[i]);
+    }
+    return err;
+}
+
 void ui_start(void (*on_touch)(bool down)) {
     s_on_touch = on_touch;
     s_lock = xSemaphoreCreateMutex();
@@ -466,6 +564,14 @@ void ui_start(void (*on_touch)(bool down)) {
     if (!display) {
         ESP_LOGE(TAG, "display did not start; BOOT still works as the talk button");
         return;
+    }
+    for (int i = 0; i < 2; i++)
+        s_send[i] = heap_caps_malloc(BSP_LCD_H_RES * SEND_ROWS * sizeof(uint16_t), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (s_send[0] && s_send[1]) {
+        const esp_lv_adapter_draw_bitmap_callbacks_t draw = {.custom_draw_bitmap = draw_in_pieces};
+        ESP_ERROR_CHECK(esp_lv_adapter_set_draw_bitmap_callbacks(display, &draw, NULL));
+    } else {
+        ESP_LOGW(TAG, "no memory to draw in pieces; drawing whole strips");
     }
     ESP_LOGI(TAG, "display %dx%d and touch started, brightness %d%%", BSP_LCD_H_RES, BSP_LCD_V_RES, bsp_display_brightness_get());
 
@@ -509,6 +615,7 @@ void ui_start(void (*on_touch)(bool down)) {
     ctl_row(screen, CTL_MIC, false);
     pair_create(screen);
     spinner_create(screen);
+    setup_create(screen);
     s_curtain = lv_obj_create(screen);
     lv_obj_remove_style_all(s_curtain);
     lv_obj_set_floating(s_curtain, true);

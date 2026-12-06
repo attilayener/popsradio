@@ -1,6 +1,6 @@
 /* The board layer: everything that differs between the puck and the radio. Kconfig's "Board"
  * picks one folder under board/ to build, and that folder defines everything here. Above it,
- * main.c (Wi-Fi), session.c (Overline) and audio.c (the playout buffer and the sounds) are the
+ * main.c, wifi.c (Wi-Fi and its setup page), session.c (Overline) and audio.c (the playout buffer and the sounds) are the
  * same on every board, and know no pins, screen or audio part. */
 #ifndef BOARD_H
 #define BOARD_H
@@ -27,10 +27,18 @@ void board_start(board_talk_cb on_talk);
  * after the audio codec's: another firmware for its board found GPIO 0 taken over by other parts. */
 void board_buttons_start(void);
 
+/* Whether the talk button is held now. Wi-Fi asks once as it starts: held then opens SET UP WI-FI. */
+bool board_talk_held(void);
+
 /* The screen. A session_view_cb, and whether Wi-Fi is up. Both are safe from any task and never
  * wait on the display. */
 void board_show(const session_view *view);
 void board_set_wifi(bool up);
+
+/* SET UP WI-FI (#406): the setup access point's name, to show with a QR code that joins it, or
+ * NULL when it is gone. why, when not empty, says why the last network from a phone failed
+ * ("Badgersden:\nwrong password"). Safe from any task. */
+void board_set_setup(const char *ap_name, const char *why);
 
 /* The pairing screen (RFC 0003): the Pairing code as it is shown ("K7P 2XM"), its QR code, which
  * carries qr, and "Ask an Admin to add this Radio". An empty code shows the screen while the Radio

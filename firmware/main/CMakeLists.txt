@@ -11,11 +11,11 @@ if(board STREQUAL "radio")
 endif()
 
 idf_component_register(
-    SRCS main.c session.c radio.c audio.c ${board_srcs}
+    SRCS main.c session.c radio.c audio.c wifi.c form.c ${board_srcs}
          ../../core/frame.c ../../core/ptt.c ../../core/preroll.c ../../core/playout.c ../../core/sounds.c
          ../../core/closed.c ../../core/screen.c ../../core/sign.c ../../core/json.c ../../core/pairing.c
     INCLUDE_DIRS . board/${board} ../../core
-    REQUIRES esp_wifi esp_event esp_netif nvs_flash json esp_driver_gpio esp_timer esp_ringbuf mbedtls esp_driver_i2c esp_http_client
+    REQUIRES esp_wifi esp_event esp_netif nvs_flash json esp_driver_gpio esp_timer esp_ringbuf mbedtls esp_driver_i2c esp_http_client esp_http_server
              esp_lcd esp_driver_spi esp_driver_ledc)
 
 # pr_version.h is rewritten on every build, so two builds never carry the same PR_VERSION. ESP-IDF's

@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Asks for the Wi-Fi name and password and writes them to sdkconfig (gitignored)."""
+"""Asks for the Wi-Fi name and password and writes them to sdkconfig (gitignored).
+
+The development fallback: a puck uses this network only when it has none saved. Pucks are set up
+from a phone (README.md, "Setting up Wi-Fi from a phone")."""
 import getpass, pathlib, re
 
 path = pathlib.Path(__file__).with_name("sdkconfig")

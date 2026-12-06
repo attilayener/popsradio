@@ -95,6 +95,9 @@ menu "Pop's Radio"
     config PR_WIFI_SSID
         string "Wi-Fi name"
         default ""
+        help
+            The development fallback: used only when the puck has no network saved. A puck is
+            set up from a phone (README.md).
 
     config PR_WIFI_PASSWORD
         string "Wi-Fi password"

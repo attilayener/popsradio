@@ -28,5 +28,6 @@ CONFIG_LV_FONT_MONTSERRAT_20=y
 CONFIG_LV_FONT_MONTSERRAT_28=y
 CONFIG_LV_FONT_MONTSERRAT_48=y
 
-# The pairing screen draws its QR code with LVGL (#285).
+# SET UP WI-FI (#406) and the pairing screen (#285) draw QR codes with LVGL. An sdkconfig made
+# before them needs it set by hand.
 CONFIG_LV_USE_QRCODE=y
