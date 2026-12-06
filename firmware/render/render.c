@@ -16,6 +16,9 @@ enum { W = BSP_LCD_H_RES, H = BSP_LCD_V_RES, GAP = 24, COLS = 5, ROWS = 4 };
 enum { SHEET_W = COLS * (W + GAP) + GAP, SHEET_H = ROWS * (H + GAP) + GAP };
 #define SHEET_GREY 0x16
 
+/* Where settings' controls land: read off the sheet. */
+enum { SET_VOL_Y = 157, SET_VOL_UP_X = 330, SET_VOL_DOWN_X = 136, SET_WIFI_Y = 276 };
+
 static uint8_t s_screen[W * H * 4];           /* what the panel would be showing: B, G, R, unused */
 static uint8_t s_sheet[SHEET_W * SHEET_H * 3]; /* every screen side by side: B, G, R */
 
@@ -42,16 +45,18 @@ static int s_brightness = 100;
 int bsp_display_brightness_get(void) { return s_brightness; }
 esp_err_t bsp_display_brightness_set(int percent) { return s_brightness = percent, ESP_OK; }
 
-/* The power chip: every rail on, and USB power there or not as s_usb says. */
-static bool s_usb = true;
-uint8_t render_pmic_read(uint8_t reg) { return reg == 0x00 ? s_usb << 5 : 0xFF; }
+/* The power chip: every rail on, USB power there or not as s_usb says, and a short press of the
+ * upper button when s_upper says, which the read clears as the puck's write back would. */
+static bool s_usb = true, s_upper;
+uint8_t render_pmic_read(uint8_t reg) {
+    if (reg == 0x49) return s_upper ? (s_upper = false, 1 << 3) : 0;
+    return reg == 0x00 ? s_usb << 5 : 0xFF;
+}
 
 /* The values main/Kconfig.projbuild starts the puck with. */
-static int s_volume = 85, s_mic_gain = 37;
+static int s_volume = 85;
 int audio_volume(void) { return s_volume; }
 void audio_set_volume(int volume) { s_volume = volume; }
-int audio_mic_gain(void) { return s_mic_gain; }
-void audio_set_mic_gain(int db) { s_mic_gain = db; }
 void audio_sound(pr_sound sound) {}
 
 /* A voice for the meter: loud and quiet by turns, the same every run. */
@@ -63,8 +68,10 @@ int audio_level(void) {
 
 /* ---- a finger */
 
-static int s_talk_presses;
+static int s_talk_presses, s_wifi_setups;
 static void on_touch(bool down) { s_talk_presses += down; }
+static void on_wifi_setup(void) { s_wifi_setups++; }
+
 
 static struct { int x, y; bool down; } s_finger;
 static void finger_read(lv_indev_t *indev, lv_indev_data_t *data) {
@@ -78,6 +85,12 @@ static void pass(int ms) {
         lv_tick_inc(10);
         lv_timer_handler();
     }
+}
+
+/* A short press of the upper button, and long enough for the puck to see it. */
+static void upper(void) {
+    s_upper = true;
+    pass(200);
 }
 
 /* Taps the glass at x, y. Returns 1 if the tap pressed the talk button as `talks` says it should. */
@@ -125,7 +138,7 @@ int main(int argc, char **argv) {
     if (argc != 2) return fprintf(stderr, "usage: %s out.bmp\n", argv[0]), 2;
     memset(s_sheet, SHEET_GREY, sizeof s_sheet);
     lv_init();
-    ui_start(on_touch);
+    ui_start(on_touch, on_wifi_setup);
 
     lv_indev_t *finger = lv_indev_create();
     lv_indev_set_type(finger, LV_INDEV_TYPE_POINTER);
@@ -171,20 +184,38 @@ int main(int argc, char **argv) {
     shot(PR_READY, false, "", "", true, 100);
     ui_set_channel("family", "Puck");
 
-    /* The talk button is the glass between the two control bands, rim included; the bands and
-     * their buttons are not. */
+    /* The whole glass is the talk button, rim to rim (#393). */
     ui_show(&(session_view){.state = PR_READY});
     pass(100);
     int right = tap(W / 2, H / 2, true, "the middle") + tap(8, H / 2, true, "the rim at nine o'clock") +
-                tap(W / 2, 84, false, "the volume value") + tap(170, 84, false, "volume down") +
-                tap(40, 84, false, "the volume band beside the buttons") + tap(W / 2, H - 84, false, "the mic value") +
-                tap(322, H - 84, false, "mic up") +
-                /* The bands run from the rim to 40 px past the buttons, so a near miss either side
-                 * of a control does nothing; the glass just inside them still talks. */
-                tap(W / 2, 6, false, "the rim above the volume row") + tap(W / 2, 148, false, "just below volume") +
-                tap(W / 2, H - 148, false, "just above mic") + tap(W / 2, H - 6, false, "the rim below the mic row") +
-                tap(W / 2, 160, true, "the top of the talk area") + tap(W / 2, H - 160, true, "the foot of the talk area");
-    if (right != 13) return 1;
+                tap(W / 2, 6, true, "the rim at twelve o'clock") + tap(W / 2, 84, true, "the top") +
+                tap(W / 2, H - 84, true, "the bottom") + tap(W / 2, H - 6, true, "the rim at six o'clock");
+    if (right != 6) return 1;
+
+    /* Settings, on a short press of the upper button: nothing on it talks, its buttons work, and it
+     * closes on another press, after a while untouched, on Set up Wi-Fi, or when a Turn comes in. */
+    upper();
+    snap(100);
+    int volume = s_volume;
+    right = tap(W / 2, H / 2, false, "settings") + tap(SET_VOL_UP_X, SET_VOL_Y, false, "settings' volume up") +
+            tap(SET_VOL_DOWN_X, SET_VOL_Y, false, "settings' volume down") + tap(SET_VOL_DOWN_X, SET_VOL_Y, false, "settings' volume down");
+    if (right != 4 || s_volume != volume - 5)
+        return fprintf(stderr, "FAIL: settings' volume buttons: volume %d\n", s_volume), 1;
+    upper();
+    if (!tap(W / 2, H / 2, true, "the glass after settings closed")) return 1;
+    upper();
+    pass(8200);
+    if (!tap(W / 2, H / 2, true, "the glass 8 s after settings opened")) return 1;
+    upper();
+    if (!tap(W / 2, SET_WIFI_Y, false, "settings' Set up Wi-Fi") || s_wifi_setups != 1)
+        return fprintf(stderr, "FAIL: Set up Wi-Fi asked %d times\n", s_wifi_setups), 1;
+    if (!tap(W / 2, H / 2, true, "the glass after Set up Wi-Fi")) return 1;
+    upper();
+    ui_show(&(session_view){.state = PR_LISTENING, .talker = "Chris"});
+    pass(100);
+    ui_show(&(session_view){.state = PR_READY});
+    pass(100);
+    if (!tap(W / 2, H / 2, true, "the glass after a Turn came in over settings")) return 1;
 
     /* Sleep and dim: dark after 30 s left alone; the waking tap does not talk; a held button or a
      * Turn keeps it lit and a Turn coming in wakes it; dimmer off USB power. */
@@ -194,11 +225,7 @@ int main(int argc, char **argv) {
     CHECK(s_brightness == 100, "still lit after 29 s alone");
     pass(2000);
     CHECK(s_brightness == 0, "dark after 31 s alone");
-    int volume = s_volume;
     CHECK(tap(W / 2, H / 2, false, "the dark glass") && s_brightness == 100, "a tap wakes it and does not talk");
-    pass(31000);
-    tap(170, 84, false, "volume down on the dark glass");
-    CHECK(s_volume == volume, "the waking tap left the volume alone");
     CHECK(s_brightness == 100 && tap(W / 2, H / 2, true, "the woken glass"), "the next tap talks");
     ui_show(&(session_view){.state = PR_TALKING, .held = true});
     pass(40000);

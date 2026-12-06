@@ -16,7 +16,7 @@ static const char *TAG = "board";
  * radio.c gives it (board_set_channel); a build that joins by name shows that one Channel. */
 static const char *const MODES[] = {"TALK"};
 
-void board_start(board_talk_cb on_talk) {
+void board_start(board_talk_cb on_talk, void (*on_wifi_setup)(void)) {
     ESP_LOGI(TAG, "radio board: a screen, but no audio or inputs yet");
     ui_start();
     ui_set_modes(MODES, sizeof MODES / sizeof *MODES, 0);
@@ -76,5 +76,3 @@ bool board_mic_read(int16_t *pcm, size_t bytes) {
 void board_speaker_set_volume(int volume) {
 }
 
-void board_mic_set_gain(int db) {
-}

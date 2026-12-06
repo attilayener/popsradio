@@ -148,9 +148,10 @@ menu "Pop's Radio"
         range 0 37
         default 37
         help
-            The ES7210's analogue gain, which it sets in 3 dB steps. At 37 a spoken Turn measured
-            rms 2213 and peak 18212 of 32767; at 30 it was too quiet. This is only where a puck
-            starts: the buttons on its screen change it, and the puck keeps what was set.
+            The ES7210's analogue gain, fixed: nothing on the puck changes it. At 37 a spoken Turn
+            close to the puck measured rms 2213 and peak 18212 of 32767. Held where Pop would hold
+            it, speech peaked near 1400 at 37 and every lower gain was quieter still, with no less
+            noise against the voice; 30 and 33 measured the same. So 37 it stays (#393).
 
     config PR_AUDIO_SELFTEST
         bool "Check the microphone and speaker at boot"

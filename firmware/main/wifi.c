@@ -25,8 +25,8 @@
 static const char *TAG = "wifi";
 
 /* The rules of #406. The access point is open while the puck has no network: from the start when
- * none is saved, after WIFI_GIVE_UP_MS off the saved one, and when the talk button is held as Wi-Fi
- * starts, to change a network that still works. While it is open and no phone is on it, the puck
+ * none is saved, after WIFI_GIVE_UP_MS off the saved one, and when asked, to change a network that still works:
+ * from the puck's settings screen, or by holding the talk button as Wi-Fi starts. While it is open and no phone is on it, the puck
  * tries the saved network again every RETRY_MS: a router that took longer than the puck to come
  * back after a power cut still gets the puck back. */
 #define WIFI_GIVE_UP_MS 30000
@@ -372,6 +372,7 @@ static void setup_set(bool on) {
     s_setup = on;
     if (on) {
         ap_set(true);
+        s_up = false; /* now, not when the disconnect's event comes: the task must not close setup first */
         esp_wifi_disconnect(); /* stop hopping channels, so the phone keeps the access point */
         scan();
     }
@@ -400,12 +401,15 @@ static void wifi_task(void *arg) {
             ESP_LOGI(TAG, "joining Wi-Fi \"%s\"", s_new_ssid);
             s_submitted = false;
         }
-        if (s_up) {
+        if (s_asked) { /* a press made while it is up already asks for nothing */
+            s_asked = false;
+            if (!s_setup) ESP_LOGI(TAG, "asked for SET UP WI-FI");
+            setup_set(true);
+            last_try = now;
+        } else if (s_up) {
             setup_set(false);
             if (s_phones == 0) ap_set(false);
-        } else if (!s_setup && (s_asked || !s_have_network || now - s_down_since >= WIFI_GIVE_UP_MS)) {
-            if (s_asked) ESP_LOGI(TAG, "the talk button was held: SET UP WI-FI");
-            s_asked = false;
+        } else if (!s_setup && (!s_have_network || now - s_down_since >= WIFI_GIVE_UP_MS)) {
             setup_set(true);
             last_try = now;
         } else if (s_setup && s_have_network && s_phones == 0 && now - last_try >= RETRY_MS) {
@@ -450,6 +454,10 @@ void wifi_start(void) {
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
     xTaskCreateWithCaps(dns_task, "dns", 3072, NULL, 4, NULL, MALLOC_CAP_SPIRAM);
     xTaskCreateWithCaps(wifi_task, "wifi", 4096, NULL, 5, NULL, MALLOC_CAP_SPIRAM);
+}
+
+void wifi_setup_now(void) {
+    s_asked = true;
 }
 
 void wifi_wait_up(void) {
