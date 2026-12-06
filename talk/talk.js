@@ -43,7 +43,7 @@ import { opusCodecs } from "./talk-opus.js";
 import { RadioService, Pairing, whereNext, showCode } from "./talk-pairing.js";
 import { idbStore } from "./talk-key.js";
 import { qrSvg } from "./talk-qr.js";
-import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn } from "./talk-sign-in.js";
+import { signInStep, screenFor, signedInLine, emptyLine, holdSignIn, takeSignIn, accountButton } from "./talk-sign-in.js";
 
 // Back from the site's sign-in (#324): Access sends the browser to /talk.html with no query,
 // so the sign-in held for the trip puts back the page's own (?base=, ?debug and the rest).
@@ -394,7 +394,7 @@ async function signIn({ account, back = false } = {}) {
       const li = document.createElement("li");
       const b = document.createElement("button");
       b.type = "button";
-      b.textContent = a.name;
+      b.textContent = accountButton(a);
       b.addEventListener("click", () => signIn({ account: a.id }));
       li.append(b);
       return li;

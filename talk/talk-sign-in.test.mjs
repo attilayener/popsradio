@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { RadioService } from "./talk-pairing.js";
-import { signInStep, screenFor, signedInLine, emptyLine, refusal, holdSignIn, takeSignIn, PENDING_MS } from "./talk-sign-in.js";
+import { signInStep, screenFor, signedInLine, emptyLine, refusal, holdSignIn, takeSignIn, PENDING_MS, accountName, accountButton } from "./talk-sign-in.js";
 import { fakeService } from "./fake-radio-service.mjs";
 
 function memoryStore() {
@@ -295,4 +295,14 @@ test("a sign-in held across the trip to the provider comes back once, with the p
   holdSignIn(storage, { search: "", name: "" }, 1000);
   assert.equal(takeSignIn(storage, 1000 + PENDING_MS + 1), null, "one left from long ago is dropped");
   assert.equal(takeSignIn({ getItem: () => "not json", removeItem: () => {} }, 0), null);
+});
+
+test("an Account with no name yet: its id, as the service gives it, is never shown as its name (#503)", () => {
+  const id = "ea7760b617c508f7612c9288bf1ac85b772346a00ed68f0eda972fc6c23a843c";
+  assert.equal(accountName({ id, name: id }), null);
+  assert.equal(accountName({ id, name: "The Barlows" }), "The Barlows");
+  assert.equal(signedInLine({ person: "me@example.com", account: { id, name: id } }), "Signed in as me@example.com");
+  assert.equal(signedInLine({ person: "me@example.com", account: { id, name: "The Barlows" } }), "Signed in as me@example.com, in The Barlows");
+  assert.equal(accountButton({ id, name: id }), "Account ea7760b6");
+  assert.equal(accountButton({ id, name: "The Barlows" }), "The Barlows");
 });
