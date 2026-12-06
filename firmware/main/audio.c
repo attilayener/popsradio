@@ -29,18 +29,17 @@ static atomic_bool s_capturing;
 static SemaphoreHandle_t s_lock;
 static pr_playout s_playout;
 
-/* ---- volume and gain, tuned on the puck and kept in NVS */
+/* ---- volume, tuned on the puck and kept in NVS */
 
-static atomic_int s_volume = CONFIG_PR_SPEAKER_VOLUME, s_mic_gain = CONFIG_PR_MIC_GAIN_DB;
+static atomic_int s_volume = CONFIG_PR_SPEAKER_VOLUME;
 
 static int clamp(int v, int lo, int hi) {
     return v < lo ? lo : v > hi ? hi : v;
 }
 
-/* The lowest the buttons go. Under these the puck is as good as silent or deaf, and nobody can
- * tell why: volume 40 was already too quiet to hear on the puck's speaker. */
+/* The lowest the buttons go. Under this the puck is as good as silent, and nobody can tell why:
+ * volume 40 was already too quiet to hear on the puck's speaker. */
 #define VOLUME_MIN 50
-#define MIC_GAIN_MIN 18
 
 static void levels_load(void) {
     static bool loaded;
@@ -51,7 +50,6 @@ static void levels_load(void) {
     int32_t v;
     /* Clamped, so a value kept before there was a floor can't leave the puck silent. */
     if (nvs_get_i32(nvs, "volume", &v) == ESP_OK) atomic_store(&s_volume, clamp((int)v, VOLUME_MIN, 100));
-    if (nvs_get_i32(nvs, "mic_gain", &v) == ESP_OK) atomic_store(&s_mic_gain, clamp((int)v, MIC_GAIN_MIN, 37));
     nvs_close(nvs);
 }
 
@@ -68,11 +66,6 @@ int audio_volume(void) {
     return atomic_load(&s_volume);
 }
 
-int audio_mic_gain(void) {
-    levels_load();
-    return atomic_load(&s_mic_gain);
-}
-
 void audio_set_volume(int volume) {
     volume = clamp(volume, VOLUME_MIN, 100);
     atomic_store(&s_volume, volume);
@@ -81,13 +74,6 @@ void audio_set_volume(int volume) {
     ESP_LOGI(TAG, "speaker volume %d", volume);
 }
 
-void audio_set_mic_gain(int db) {
-    db = clamp(db, MIC_GAIN_MIN, 37);
-    atomic_store(&s_mic_gain, db);
-    if (s_mic) board_mic_set_gain(db);
-    level_keep("mic_gain", db);
-    ESP_LOGI(TAG, "microphone gain %d dB", db);
-}
 static struct {
     const int16_t *pcm;
     size_t samples;
@@ -272,11 +258,11 @@ void audio_start(void) {
 
     s_speaker = board_speaker_open(audio_volume());
     if (!s_speaker) ESP_LOGE(TAG, "no speaker: the board has none, or it did not start");
-    s_mic = board_mic_open(audio_mic_gain());
+    s_mic = board_mic_open(CONFIG_PR_MIC_GAIN_DB);
     if (!s_mic) ESP_LOGE(TAG, "no microphone: the board has none, or it did not start");
 
     ESP_LOGI(TAG, "speaker %s at volume %d, microphone %s at %d dB", s_speaker ? "on" : "off", audio_volume(),
-             s_mic ? "on" : "off", audio_mic_gain());
+             s_mic ? "on" : "off", CONFIG_PR_MIC_GAIN_DB);
 #if CONFIG_PR_AUDIO_SELFTEST
     selftest();
 #endif

@@ -313,6 +313,9 @@ static void rec_post(unsigned who, unsigned spurt, size_t total, rec_answer *a) 
     radio_saw_date(a->date);
     if (a->status == 200) {
         ESP_LOGI(TAG, "Transcript of Turn %u: sent %u bytes, answered in %d ms", spurt, (unsigned)total, (int)(now_ms() - began));
+    } else if (a->status == 409) {
+        /* The service judges Private when the upload arrives, not when the Turn ended. Not a fault: no retry. */
+        ESP_LOGI(TAG, "Transcript of Turn %u not kept: the Channel went Private before it arrived", spurt);
     } else if (a->status == 429) {
         /* The Account's quota is used up. A refused Turn is dropped, not failed, and is never
          * sent again: the 429 carries when Transcripts resume. */
@@ -325,7 +328,7 @@ static void rec_post(unsigned who, unsigned spurt, size_t total, rec_answer *a) 
             ESP_LOGI(TAG, "Transcripts paused: Turn %u has no Transcript", spurt);
         }
     } else {
-        ESP_LOGW(TAG, "Transcript of Turn %u failed: %s %d %s (403 Not paired, 404 Channel gone, 409 Private, 410 Removed, "
+        ESP_LOGW(TAG, "Transcript of Turn %u failed: %s %d %s (403 Not paired, 404 Channel gone, 410 Removed, "
                  "413 too long, 423 Account closed, 429 Transcripts paused, 502 transcription failed)", spurt,
                  sent ? "HTTP" : "could not send, status", a->status, a->body);
     }

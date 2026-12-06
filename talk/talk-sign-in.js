@@ -28,8 +28,20 @@ export const REFUSALS = {
 
 export const refusal = (error) => REFUSALS[error] ?? `Can't sign in: ${error}`;
 
-/** Shown while signed in, in the Radio's settings: who, and in which Account. */
-export const signedInLine = ({ person, account }) => `Signed in as ${person}, in ${account.name}`;
+/**
+ * An Account's name as the page says it, or null for one with none yet: the service then
+ * gives its id as its name (the first Account), which means nothing to a person (#503).
+ */
+export const accountName = ({ id, name }) => (name && name !== id ? name : null);
+
+/** An Account on the "Which Account?" buttons: its name, or "Account" and the start of its id. */
+export const accountButton = (a) => accountName(a) ?? `Account ${a.id.slice(0, 8)}`;
+
+/** Shown while signed in, in the Radio's settings: who, and in which Account if it has a name. */
+export const signedInLine = ({ person, account }) => {
+  const name = accountName(account);
+  return name ? `Signed in as ${person}, in ${name}` : `Signed in as ${person}`;
+};
 
 /** Shown while signed in with no Channels, in place of a Pairing code. */
 export const emptyLine = ({ person }) => `Signed in as ${person}. Ask an Admin to give you Channels`;

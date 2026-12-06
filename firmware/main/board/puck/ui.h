@@ -7,8 +7,9 @@
 
 #include "session.h"
 
-/* Brings up the display and touch and shows CONNECTING. on_touch runs on the LVGL task. */
-void ui_start(void (*on_touch)(bool down));
+/* Brings up the display and touch and shows CONNECTING. on_touch runs on the LVGL task, and so
+ * does on_wifi_setup, when Set up Wi-Fi is tapped in settings. */
+void ui_start(void (*on_touch)(bool down), void (*on_wifi_setup)(void));
 
 /* A session_view_cb. Safe from any task and never waits on the display: the screen follows within
  * about 20 ms. */

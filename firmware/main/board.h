@@ -20,8 +20,9 @@ extern const char BOARD_NAME[];
  * on whichever task sees one change. main.c combines them. */
 typedef void (*board_talk_cb)(int input, bool down);
 
-/* Brings up the screen and its touch, and shows CONNECTING. Call once, first. */
-void board_start(board_talk_cb on_talk);
+/* Brings up the screen and its touch, and shows CONNECTING. Call once, first. on_wifi_setup runs
+ * when someone asks the board for SET UP WI-FI: the puck's settings screen has a button for it. */
+void board_start(board_talk_cb on_talk, void (*on_wifi_setup)(void));
 
 /* Starts the buttons. Call once, after session_start. The puck has always set up BOOT's pin last,
  * after the audio codec's: another firmware for its board found GPIO 0 taken over by other parts. */
@@ -58,8 +59,7 @@ bool board_mic_open(int gain_db);
 bool board_speaker_write(const int16_t *pcm, size_t bytes);
 bool board_mic_read(int16_t *pcm, size_t bytes);
 
-/* The speaker's volume, 0 to 100, and the microphone's gain in dB. Only after its open. */
+/* The speaker's volume, 0 to 100. Only after its open. */
 void board_speaker_set_volume(int volume);
-void board_mic_set_gain(int db);
 
 #endif

@@ -204,7 +204,7 @@ test("suspended, talk.html shows CLOSED by name and by reference; restored, it r
   t.after(() => byRef.close());
 
   // By name: the setup's name and test token, and Join.
-  await byName.open(`${page}&channel=${name}`);
+  await byName.open(`${page}&channel=${name}&by-name`);
   await byName.until(`!document.getElementById("setup").hidden && !document.getElementById("name-label").hidden`);
   await byName.evaluate(`document.getElementById("name").value = "Nana"; document.getElementById("token").value = ${JSON.stringify(TOKEN)}; document.getElementById("setup").requestSubmit(); true`);
   await byName.until(word("READY"));
@@ -216,7 +216,8 @@ test("suspended, talk.html shows CLOSED by name and by reference; restored, it r
   const claim = await admin("radios", { code: code.replace(" ", "").toLowerCase(), name: `Browser ${name}`, channels: [ref] });
   assert.equal(claim.status, 201, `claiming ${code}: HTTP ${claim.status} ${await claim.text()}`);
   await byRef.until(`!document.getElementById("setup").hidden && document.getElementById("pick").value === ${JSON.stringify(ref)}`);
-  await byRef.evaluate(`document.getElementById("token").value = ${JSON.stringify(TOKEN)}; document.getElementById("setup").requestSubmit(); true`);
+  assert.ok(await byRef.evaluate(`document.getElementById("token-label").hidden`), "no test token asked for by reference (#503)");
+  await byRef.evaluate(`document.getElementById("token").value = ""; document.getElementById("setup").requestSubmit(); true`);
   await byRef.until(word("READY"));
   assert.ok((await byRef.evaluate(`talkDebug.radio().ws.url`)).includes(`/ref/${ref}/ws?`), "joined by reference");
   log("by reference: READY,", await byRef.evaluate(`document.getElementById("where").textContent`), `(joined by /ref/${ref})`);
