@@ -93,6 +93,9 @@ export const ROUTES: Route[] = [
   { path: "/portal/api/invites/accept", methods: ["POST"], handle: portalApi },
   { path: "/portal/api/invites/open", methods: ["POST"], handle: portalApi },
   { path: "/portal/api/invites/:invite", methods: ["DELETE"], handle: portalApi },
+  // Whether an Account's people can sign in yet, and an Owner's "Try again" (#491).
+  { path: "/portal/api/sign-in", methods: ["GET"], handle: portalApi },
+  { path: "/portal/api/sign-in/retry", methods: ["POST"], handle: portalApi },
   { path: "/portal/api/quota", methods: ["GET"], handle: portalApi },
   // An Owner deletes the Account, or cancels that (#345).
   { path: "/portal/api/account/deletion", methods: ["POST", "DELETE"], handle: portalApi },
@@ -115,6 +118,8 @@ export const ROUTES: Route[] = [
     { path: `${base}/accounts`, methods: ["GET"], handle: stewardApi },
     { path: `${base}/accounts/:account/suspend`, methods: ["POST"], handle: stewardApi },
     { path: `${base}/accounts/:account/restore`, methods: ["POST"], handle: stewardApi },
+    // The Access group's sync (#490): its status, for the Portal (#491).
+    { path: `${base}/access`, methods: ["GET"], handle: stewardApi },
   ]),
 ];
 

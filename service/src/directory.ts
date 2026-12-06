@@ -79,6 +79,50 @@ import { Radios, newRef, type CodeEntry, type PairAnswer, type Waiting } from ".
 import { INVITE_MS, ERASE_MS, DELETE_MS, now } from "./clock.ts";
 import { hashOf, newToken } from "./random.ts";
 import type { Answers, Application, ApplicationAction, Note, RecordEntry, Status, Summary } from "./beta.ts";
+import { accessGroupOf, stewardEmails } from "./access-group.ts";
+
+/** A burst of changes within this long is one sync of the Access group (#490). */
+const ACCESS_DEBOUNCE_MS = 5000;
+/** After a failed sync, the first retry is this long on, doubling each time, to ACCESS_RETRY_MAX_MS. */
+const ACCESS_RETRY_MS = 60_000;
+const ACCESS_RETRY_MAX_MS = 60 * 60 * 1000;
+/** Said once per instance when the Access group's sync is off (#490). */
+let toldAccessOff = false;
+
+/** The Access group sync's status, for the Portal (#490, #491). Never the token or anyone's email. */
+export interface AccessStatus {
+  /** False with no token or ids (local dev, tests, before #489): the sync is off. */
+  on: boolean;
+  /** How many emails the group took at the last good sync. */
+  emails: number;
+  /** The last sync's outcome, or null for none yet. */
+  last: { at: string; ok: boolean; error: string | null } | null;
+  /** When the next try is, after a failure (or a pending change); null for none. */
+  retry: string | null;
+}
+
+/** Whether an Account's people can sign in yet, for its Owners and Admins (#491). */
+export interface SignInStatus {
+  /** False while the sync is off: nothing is known, so nothing is shown. */
+  on: boolean;
+  /** The last sync failed: it is tried again with backoff, or at once by an Owner. */
+  failed: boolean;
+  /** The emails the group didn't take at its last good sync, lower case, sorted. */
+  waiting: string[];
+}
+
+/** Whether `email` (lower case) is one the Access group takes: an email, not a service token (`service:<client id>`). */
+const signsInByEmail = (email: string) => email.includes("@") && !email.startsWith("service:");
+
+interface AccessRow {
+  due: number | null;
+  tries: number;
+  synced: string | null;
+  at: number | null;
+  ok: number | null;
+  error: string | null;
+  [key: string]: SqlStorageValue;
+}
 
 /** Where an Invite is: waiting to be used, or used, revoked or expired. */
 export type InviteState = "pending" | "used" | "revoked" | "expired";
@@ -200,6 +244,8 @@ export class Directory extends DurableObject<Env> {
   private waiting: Radios;
   /** When each key last asked POST /radio/sign-in (#321), for its 2 s limit. In memory: a new instance forgets it, which lets one more through. */
   private lastSignIn = new Map<string, number>();
+  /** The Access group's sync in hand (#490): one at a time. */
+  private accessSyncing: Promise<void> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -255,6 +301,22 @@ export class Directory extends DurableObject<Env> {
       this.sql.exec("ALTER TABLE steward_record ADD COLUMN minutes INTEGER");
       this.sql.exec("ALTER TABLE steward_record ADD COLUMN from_minutes INTEGER");
     }
+    // An `access synced` entry's emails added and removed (#490), as JSON. Its `application` is "".
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(steward_record)").toArray().some((c) => c.name === "emails")) {
+      this.sql.exec("ALTER TABLE steward_record ADD COLUMN emails TEXT");
+    }
+    // The Access group's sync (#490): one row. When the next sync is due (null: none
+    // pending), how many tries in a row have failed, the emails the group last took, and
+    // the last sync's outcome.
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS access_sync (
+      one INTEGER PRIMARY KEY CHECK (one = 1),
+      due INTEGER,
+      tries INTEGER NOT NULL DEFAULT 0,
+      synced TEXT,
+      at INTEGER,
+      ok INTEGER,
+      error TEXT)`);
+    this.sql.exec("INSERT OR IGNORE INTO access_sync (one) VALUES (1)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS beta_tries (sender TEXT NOT NULL, at INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS beta_notes (application TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS beta_salt (salt TEXT NOT NULL, made INTEGER NOT NULL)");
@@ -368,6 +430,7 @@ export class Directory extends DurableObject<Env> {
     // Withdrawn, its Invite (#333) is no use: it dies with the one entry.
     this.sql.exec("UPDATE invites SET revoked = ? WHERE application = ? AND used IS NULL AND revoked IS NULL", now, row.id);
     this.record(now, "applicant", "withdrawn", row.id);
+    await this.accessChanged();
     await this.schedule();
     return "done";
   }
@@ -401,20 +464,156 @@ export class Directory extends DurableObject<Env> {
     const t = now(this.env);
     this.sweep(t);
     await this.sweepAccounts(t, false);
+    await this.syncAccess(t);
     await this.schedule();
   }
 
-  /** Sets the alarm for the next erasure due: a declined or withdrawn Application's, or a deleted Account's; a minute on, if one is overdue. */
+  /**
+   * Sets the alarm for the next thing due: a declined or withdrawn Application's erasure, a
+   * deleted Account's, a sync of the Access group (#490), or, while the sync is on, the next
+   * pending Invite's expiry, which drops its email from the group. A minute on, if one is overdue.
+   */
   private async schedule(): Promise<void> {
+    const t = now(this.env);
     const app = this.sql
       .exec<{ at: number | null }>("SELECT MIN(status_at) AS at FROM applications WHERE status IN ('declined', 'withdrawn')")
       .one().at;
     const account = this.sql.exec<{ at: number | null }>("SELECT MIN(deletion_started) AS at FROM accounts WHERE deletion_started IS NOT NULL AND erased IS NULL").one().at;
-    const due = [app === null ? null : app + ERASE_MS, account === null ? null : account + DELETE_MS].filter((t): t is number => t !== null);
-    if (due.length === 0) return;
-    const next = Math.min(...due);
+    const due = [app === null ? null : app + ERASE_MS, account === null ? null : account + DELETE_MS];
+    if (accessGroupOf(this.env) !== null) {
+      const sync = this.accessRow().due;
+      // A sync due now is a moment on, not a minute: it's the debounce's.
+      due.push(sync === null ? null : Math.max(sync, t + 1));
+      due.push(this.sql.exec<{ at: number | null }>("SELECT MIN(expires) AS at FROM invites WHERE used IS NULL AND revoked IS NULL AND expires > ?", t).one().at);
+    }
+    // Each overdue one a minute on, so one stuck erasure doesn't hold back a sync due sooner.
+    const times = due.filter((d): d is number => d !== null).map((d) => (d > t ? d : t + 60_000));
+    if (times.length === 0) return;
+    await this.ctx.storage.setAlarm(Math.min(...times));
+  }
+
+  // The Access group (#490, src/access-group.ts): kept in step with the directory. After
+  // each change, accessChanged() sees whether the group's emails would change; if so, a
+  // sync is due a few seconds on (the debounce: a burst is one sync), and the alarm does
+  // it. A failed sync is tried again from the alarm with backoff, and never blocks the
+  // action that caused it. Without a group (no token or ids), the sync is off.
+
+  /** Everyone who should get past Access, in lower case, sorted: every Person in any Account, every email with a pending Invite at `t`, and the Stewards. */
+  private accessEmails(t: number): string[] {
+    const persons = this.sql.exec<{ who: string }>("SELECT DISTINCT who FROM persons").toArray().map((r) => r.who);
+    const invited = this.sql
+      .exec<{ email: string }>("SELECT DISTINCT email FROM invites WHERE used IS NULL AND revoked IS NULL AND expires > ?", t)
+      .toArray()
+      .map((r) => r.email);
+    const all = [...persons, ...invited, ...stewardEmails(this.env)].map((e) => e.toLowerCase()).filter(signsInByEmail);
+    return [...new Set(all)].sort();
+  }
+
+  private accessRow(): AccessRow {
+    return this.sql.exec<AccessRow>("SELECT * FROM access_sync WHERE one = 1").one();
+  }
+
+  /**
+   * After a change to who's in an Account or invited: if the group's emails would change,
+   * a sync is due ACCESS_DEBOUNCE_MS on, unless one is due already (pending, or a retry's
+   * backoff). Off without a group: says so once.
+   */
+  private async accessChanged(): Promise<void> {
+    if (accessGroupOf(this.env) === null) {
+      if (!toldAccessOff) console.log("Access group sync is off: no CF_ACCESS_API_TOKEN, CF_ACCOUNT_ID and ACCESS_GROUP_ID (#490)");
+      toldAccessOff = true;
+      return;
+    }
     const t = now(this.env);
-    await this.ctx.storage.setAlarm(next > t ? next : t + 60_000);
+    const row = this.accessRow();
+    if (row.synced === JSON.stringify(this.accessEmails(t))) return;
+    // A sync due sooner stays; one due later (a retry's backoff) is brought forward, so a
+    // Person added during a failure waits seconds, not an hour. Failures still back off.
+    if (row.due !== null && row.due <= t + ACCESS_DEBOUNCE_MS) return;
+    this.sql.exec("UPDATE access_sync SET due = ? WHERE one = 1", t + ACCESS_DEBOUNCE_MS);
+    await this.schedule();
+  }
+
+  /** The alarm's sync of the Access group at `t`: one at a time. */
+  private async syncAccess(t: number): Promise<void> {
+    if (this.accessSyncing) return this.accessSyncing;
+    this.accessSyncing = this.syncAccessNow(t).finally(() => (this.accessSyncing = null));
+    return this.accessSyncing;
+  }
+
+  /**
+   * Sets the group's emails to the directory's, if a sync is due by `t`, or none is pending
+   * and they changed since the last (an Invite expired). Reads the group first: if it holds
+   * just those, nothing is set; otherwise the whole list is set, and one `access synced`
+   * entry names the emails added and removed. A failure is kept as the status, logged, and
+   * tried again with backoff.
+   */
+  private async syncAccessNow(t: number): Promise<void> {
+    const group = accessGroupOf(this.env);
+    if (group === null) return;
+    // The first Account's Owners are in before anyone is worked out.
+    await this.settle();
+    const row = this.accessRow();
+    const wanted = this.accessEmails(t);
+    if (row.due !== null ? row.due > t : row.synced === JSON.stringify(wanted)) return;
+    // Cleared first: a change while the call is out makes a new sync due.
+    this.sql.exec("UPDATE access_sync SET due = NULL WHERE one = 1");
+    try {
+      const held = await group.emails();
+      const added = wanted.filter((e) => !held.includes(e));
+      const removed = held.filter((e) => !wanted.includes(e));
+      if (added.length > 0 || removed.length > 0 || held.length !== wanted.length) {
+        await group.setEmails(wanted);
+        this.sql.exec(
+          "INSERT INTO steward_record (at, by, action, application, emails) VALUES (?, 'service', 'access synced', '', ?)",
+          t, JSON.stringify({ added, removed }),
+        );
+      }
+      this.sql.exec("UPDATE access_sync SET tries = 0, synced = ?, at = ?, ok = 1, error = NULL WHERE one = 1", JSON.stringify(wanted), t);
+      // A change while the call was out (an Invite made and revoked) may have matched the
+      // old list, and set nothing: checked again against what the group now holds.
+      await this.accessChanged();
+    } catch (e) {
+      const tries = this.accessRow().tries + 1;
+      const wait = Math.min(ACCESS_RETRY_MS * 2 ** (tries - 1), ACCESS_RETRY_MAX_MS);
+      const error = e instanceof Error ? e.message : String(e);
+      console.error(`Access group sync failed (try ${tries}); trying again in ${wait / 1000} s: ${error}`);
+      // A change while the call was out keeps its sooner time.
+      this.sql.exec("UPDATE access_sync SET tries = ?, due = MIN(COALESCE(due, ?), ?), at = ?, ok = 0, error = ? WHERE one = 1", tries, t + wait, t + wait, t, error);
+    }
+  }
+
+  /** The Access group sync's status (#490), for the Portal (#491): counts and times only. */
+  async accessStatus(): Promise<AccessStatus> {
+    const row = this.accessRow();
+    const iso = (at: number | null) => (at === null ? null : new Date(at).toISOString());
+    return {
+      on: accessGroupOf(this.env) !== null,
+      emails: row.synced === null ? 0 : (JSON.parse(row.synced) as string[]).length,
+      last: row.at === null ? null : { at: iso(row.at)!, ok: row.ok === 1, error: row.error },
+      retry: iso(row.due),
+    };
+  }
+
+  /**
+   * Whether `emails` (an Account's Persons and pending Invites) can sign in yet (#491): those
+   * the group didn't take at its last good sync are `waiting`, in lower case, sorted;
+   * `failed` if the last sync failed. Never Cloudflare's words: those are for Stewards.
+   * A service token isn't an email, so never waits.
+   */
+  async signInOf(emails: string[]): Promise<SignInStatus> {
+    if (accessGroupOf(this.env) === null) return { on: false, failed: false, waiting: [] };
+    const row = this.accessRow();
+    const synced = new Set<string>(row.synced === null ? [] : JSON.parse(row.synced));
+    const waiting = [...new Set(emails.map((e) => e.toLowerCase()))].filter((e) => signsInByEmail(e) && !synced.has(e)).sort();
+    return { on: true, failed: row.ok === 0, waiting };
+  }
+
+  /** An Owner's "Try again" (#491): after a failed sync, the next try is now, not the backoff's. */
+  async retryAccess(): Promise<void> {
+    if (accessGroupOf(this.env) === null || this.accessRow().ok !== 0) return;
+    this.sql.exec("UPDATE access_sync SET due = ? WHERE one = 1", now(this.env));
+    await this.schedule();
   }
 
   /**
@@ -491,6 +690,7 @@ export class Directory extends DurableObject<Env> {
     this.sql.exec("DELETE FROM invites WHERE account = ?", id);
     this.sql.exec("UPDATE accounts SET erased = ? WHERE id = ?", now, id);
     this.sql.exec("INSERT INTO steward_record (at, by, action, application, account) VALUES (?, 'service', 'erased', '', ?)", now, id);
+    await this.accessChanged();
   }
 
   /**
@@ -544,6 +744,7 @@ export class Directory extends DurableObject<Env> {
     if (other.length > 0) return "pending";
     this.sql.exec("UPDATE invites SET hash = ?, by = ?, made = ?, expires = ? WHERE id = ?", hash, by, now, now + INVITE_MS, inv.id);
     this.record(now, by, "resent", id);
+    await this.accessChanged();
     return { application: a, invite: this.invite(inv.id, now)! };
   }
 
@@ -562,6 +763,7 @@ export class Directory extends DurableObject<Env> {
     this.sql.exec("UPDATE invites SET revoked = ? WHERE id = ?", now, inv.id);
     this.sql.exec("UPDATE applications SET status = 'approved', status_at = ? WHERE id = ?", now, id);
     this.record(now, by, "revoked", id);
+    await this.accessChanged();
     return this.application(id)!;
   }
 
@@ -573,12 +775,13 @@ export class Directory extends DurableObject<Env> {
 
   /** The Steward record, newest first: `limit` entries. */
   async stewardRecord(limit: number): Promise<RecordEntry[]> {
-    type Row = { at: number; by: string; action: string; application: string; account: string | null; minutes: number | null; from_minutes: number | null };
+    type Row = { at: number; by: string; action: string; application: string; account: string | null; minutes: number | null; from_minutes: number | null; emails: string | null };
     return this.sql
       .exec<Row>("SELECT * FROM steward_record ORDER BY rowid DESC LIMIT ?", limit)
       .toArray()
       .map((r): RecordEntry => {
         const at = new Date(r.at).toISOString();
+        if (r.action === "access synced") return { at, by: "service", action: "access synced", ...(JSON.parse(r.emails!) as { added: string[]; removed: string[] }) };
         if (r.action === "set quota") return { at, by: r.by, action: "set quota", account: r.account!, minutes: r.minutes!, from: r.from_minutes! };
         if (r.action === "suspended" || r.action === "restored") return { at, by: r.by, action: r.action, account: r.account! };
         // An Account erased (#345) names no Application; an erased Application names no Account.
@@ -769,12 +972,14 @@ export class Directory extends DurableObject<Env> {
     if (this.sql.exec("UPDATE persons SET role = ? WHERE who = ? AND account = ?", role, who, account).rowsWritten === 0) {
       this.sql.exec("INSERT INTO persons (who, account, role) VALUES (?, ?, ?)", who, account, role);
     }
+    await this.accessChanged();
   }
 
   /** Forgets that `who` is in `account`, once the register has them gone (#337), and that any Radio there is theirs (#320). */
   async forget(who: string, account: string): Promise<void> {
     this.sql.exec("DELETE FROM persons WHERE who = ? AND account = ?", who.toLowerCase(), account);
     this.sql.exec("UPDATE radio_keys SET person = NULL WHERE person = ? AND account = ?", who.toLowerCase(), account);
+    await this.accessChanged();
   }
 
   /**
@@ -791,6 +996,7 @@ export class Directory extends DurableObject<Env> {
       "INSERT INTO invites (id, hash, account, application, email, role, channels, by, made, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       i.id, i.hash, i.account, i.application ?? null, email, i.role, JSON.stringify(i.channels), i.by, now, now + INVITE_MS,
     );
+    await this.accessChanged();
     return this.invite(i.id, now)!;
   }
 
@@ -818,6 +1024,7 @@ export class Directory extends DurableObject<Env> {
     if (found.state !== "pending") return found.state;
     if (!may.includes(found.role)) return "not yours";
     this.sql.exec("UPDATE invites SET revoked = ? WHERE id = ?", now, id);
+    await this.accessChanged();
     return found;
   }
 
@@ -832,12 +1039,14 @@ export class Directory extends DurableObject<Env> {
     if (!found) return "unknown";
     if (found.state !== "pending") return found.state;
     this.sql.exec("UPDATE invites SET used = ?, used_by = ? WHERE id = ?", now, who.toLowerCase(), found.id);
+    await this.accessChanged();
     return found;
   }
 
   /** Hands back an Invite that useInvite() used up, when the register then refused the Person. */
   async releaseInvite(hash: string): Promise<void> {
     this.sql.exec("UPDATE invites SET used = NULL, used_by = NULL WHERE hash = ?", hash);
+    await this.accessChanged();
   }
 
   /**
@@ -858,12 +1067,14 @@ export class Directory extends DurableObject<Env> {
       this.sql.exec("UPDATE applications SET status = 'joined', status_at = ?, answers = ? WHERE id = ?", now, JSON.stringify(kept), application.id);
       this.sql.exec("INSERT INTO steward_record (at, by, action, application, account) VALUES (?, 'applicant', 'joined', ?, ?)", now, application.id, account);
     });
+    await this.accessChanged();
   }
 
   /** Revokes the Account's pending Invites for `email`, once they're in it by another way; the ones it revoked. */
   async revokeInvitesFor(account: string, email: string, now: number): Promise<Invite[]> {
     const open = (await this.invitesOf(account, now)).filter((i) => i.email === email.toLowerCase());
     for (const i of open) this.sql.exec("UPDATE invites SET revoked = ? WHERE id = ?", now, i.id);
+    await this.accessChanged();
     return open;
   }
 
@@ -903,6 +1114,7 @@ export class Directory extends DurableObject<Env> {
         this.seat(who, id);
       }
     }
+    await this.accessChanged();
     return id;
   }
 

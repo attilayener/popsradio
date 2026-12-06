@@ -53,6 +53,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { DELETE_MS } from "./clock.ts";
+import { EMAILS_A_DAY } from "./outbox.ts";
 import { DAY_MS, dayOf, DEFAULT_MINUTES, nextMidnight, type Quota } from "./quota.ts";
 import { Radios, type KeptPush, type PushToken, type CodeEntry, type MemberEntry, type PairAnswer, type PairedRadio, type RadioAction, type RadioEdit, type RadioEntry, type RadioStore, type Refused, type Waiting } from "./radios.ts";
 
@@ -375,6 +376,8 @@ export class Account extends DurableObject<Env> {
       to_object TEXT NOT NULL,
       region TEXT NOT NULL,
       switched INTEGER NOT NULL DEFAULT 0)`);
+    // When each of the Account's emails was sent, for the outbox's limit (#496): the last day's only.
+    this.sql.exec("CREATE TABLE IF NOT EXISTS emails (at INTEGER NOT NULL)");
     // The Account's Radios (#206), in the same storage so their Channels are these.
     this.radios = new Radios(this.sql, (admin, action, c) => this.record(admin, action, c));
   }
@@ -593,6 +596,21 @@ export class Account extends DurableObject<Env> {
   /** One entry about an Invite (#338): `email` is who it is for, `role` the role it gives. */
   noteInvite(by: string, action: InviteAction, email: string, role: Role): void {
     this.record(by, action, { name: email.toLowerCase(), role });
+  }
+
+  /**
+   * Whether the Account may send another email at `now` (#496): it has sent fewer than
+   * EMAILS_A_DAY in the 24 hours before. So the Portal can't be used to flood anyone, or
+   * to spend all of the service's. Only emails that went count (`emailSent`).
+   */
+  mayEmail(now: number): boolean {
+    this.sql.exec("DELETE FROM emails WHERE at <= ?", now - DAY_MS);
+    return this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM emails").one().n < EMAILS_A_DAY;
+  }
+
+  /** Counts an email the Account sent at `now`, for mayEmail(). */
+  emailSent(now: number): void {
+    this.sql.exec("INSERT INTO emails (at) VALUES (?)", now);
   }
 
   /** `who`'s role in the Account, or null if they aren't in it. The directory only indexes this (#337). */

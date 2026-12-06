@@ -21,7 +21,7 @@ The shared test token isn't in the repo. Ask Chris for it.
 | `src/closed.ts` | A closed Account's answers (#447, RFC 0008): the 423 `Account closed`, its `Retry-After: 60`, and the `closed` close reason. See [Deleting an Account](#deleting-an-account-345) |
 | `src/by-reference.ts` | Joining by reference, `/ref/<ref>/ws` (RFC 0004), looked up in the Radio's own Account, with `replay=1` to hear the kept Turn from its start (#314) |
 | `src/admin.ts` | The admin API for an Account: its Channels (list, create, rename, reorder, archive and delete), its record of changes, its Persons' roles, adding Persons and Invites (#338), its Radios, each route with its role rule, and the Accounts a Person is in. Deployed only behind Cloudflare Access, under `/portal/api` |
-| `src/outbox.ts` | The outbox seam (#338): send an email. TEMPORARY(#329): sends nothing until email sending is set up. See [Bringing people in](#bringing-people-in-338) |
+| `src/outbox.ts` | The outbox (#338, #496): send an email, through Mailjet, or nothing when it isn't set up. See [Email](#email-496) |
 | `src/beta.ts` | The beta (#331): applying from the site's beta page, and the Steward routes of the Portal's Beta area. See [The beta](#the-beta-331-spec-327) |
 | `src/turnstile.ts` | The check that a beta Application came from a person: Cloudflare Turnstile's siteverify. TEMPORARY(#329): Cloudflare's test keys |
 | `src/clock.ts` | The time, for what lasts a while (an Invite's 7 days), with a stand-in for tests |
@@ -141,8 +141,10 @@ It exits 0 if every check passed, 1 if any failed or it was stopped early, and 2
 ## Deploy
 
 ```
-npm run deploy                            # to pops-api.chrisbarlow.nz
-npx wrangler secret put TEST_TOKEN        # once, or to change the token
+npm run deploy                              # to pops-api.chrisbarlow.nz
+npx wrangler secret put TEST_TOKEN          # once, or to change the token
+npx wrangler secret put MAILJET_API_KEY     # Mailjet's key pair, for the outbox's emails (#496)
+npx wrangler secret put MAILJET_SECRET_KEY
 ```
 
 The smoke checks can't run against the deployed service. They make their own Channels through `/admin/channels` first, and that is off there.
@@ -191,6 +193,8 @@ Each Person has a role in each Account they're in, kept in the Account's own reg
 | `DELETE /people/<who>`: removing someone else (#339): an Admin, a plain Person only | yes | yes | 403 |
 | `GET /me`, `DELETE /me/radios/<ref>` (#339): your own view and your own Radios | yes | yes | yes |
 | `PUT`/`DELETE /radios/<ref>/person`, `PUT /people/<who>/channels` (#340) | yes | yes | 403 |
+| `GET /sign-in` (#491): whether its people can sign in yet | yes | yes | 403 |
+| `POST /sign-in/retry` (#491): after a failed sync, try now | yes | 403 | 403 |
 | `POST`/`DELETE /account/deletion` (#345): deleting the Account, and cancelling that | yes | 403 | 403 |
 
 - **`GET /portal/api/accounts`** answers `{"who", "list": [{"account", "name", "role"}, …]}`: every Account the Person is in, oldest first, with their role in each. `name` is null until naming an Account arrives with its Invite. It acts in no Account, so a Person in none gets an empty list.
@@ -207,7 +211,7 @@ An Owner or Admin brings a Person into the Account, either directly by email or 
 
 | Request (under `/portal/api`) | Does |
 |---|---|
-| `POST /people` `{"who", "role", "channels"}` | Adds the Person: 201 `{"who", "role", "channels"}`, and one `added` entry. Next time they sign in, the Account is in their `/accounts`. A pending Invite of theirs to the Account is revoked, with its `invite revoked` entry. 409 if they're in the Account already; 400 for a bad email or role, or a Channel ref that isn't the Account's |
+| `POST /people` `{"who", "role", "channels"}` | Adds the Person: 201 `{"who", "role", "channels", "emailed"}`, and one `added` entry. They're sent a "You've been added" email through the outbox; `emailed` says whether it went, and one that didn't changes nothing else. Next time they sign in, the Account is in their `/accounts`. A pending Invite of theirs to the Account is revoked, with its `invite revoked` entry. 409 if they're in the Account already; 400 for a bad email or role, or a Channel ref that isn't the Account's |
 | `GET /people` | `{"list": [{"who", "role", "channels"}, …]}` |
 | `POST /invites` `{"email", "role", "channels"}` | Makes an Invite and emails it through the outbox: 201 Invite, with its `link` and `emailed` (true if the outbox sent it). One `invite made` entry, and one `invite sent` entry if it was emailed. 409 if they're in the Account, or already have a pending Invite to it |
 | `GET /invites` | `{"list": [Invite, …]}`: the pending ones, oldest first |
@@ -216,11 +220,29 @@ An Owner or Admin brings a Person into the Account, either directly by email or 
 
 - **An Invite** is `{"id", "email", "role", "channels", "by", "made", "expires"}`. It works once, within 7 days, and only for the Person signed in with its email. Its link is `/portal/?invite=<token>`, where the token is 32 random bytes. The link appears only in the answer that makes the Invite and in its email: the directory keeps just the token's SHA-256, so the list never shows a link. A Channel archived or deleted before the Invite is used is left out.
 - **The Invite store is in the directory** (`invites`), not in the Account's register. A link is opened with no Account in hand, and an Invite to start a new Account (#333) has no Account yet: its `account` is null, and it names the Application it came from (see The beta). A Steward's actions on one go in the Steward record. Each Invite's entries in the record of changes are its Account's.
-- **The outbox** (`src/outbox.ts`) is one interface: send an email, which reports whether it went. An outbox that fails outright counts as not sent. Tests give the Worker a recording stand-in as `OUTBOX`. TEMPORARY(#329): until email sending is set up, the real outbox sends nothing. It logs who the email was to, but never the link. `emailed` is then false, and the Portal shows the link to copy.
+- **The outbox** (`src/outbox.ts`, #496) is one interface: send an email, which reports whether it went. Every email the service sends goes through it. See [Email](#email-496).
 - **Both stores stay in step,** as for roles. Adding a Person writes the register first (the truth, with its entry), then the directory's index. Accepting an Invite first uses it up in the directory (once only, so two accepts at once can't both get in), then adds the Person in the register, then indexes them. If the register refuses after that, the Invite is handed back unused.
 - Tests give the Worker a stand-in clock, `CLOCK`, so an Invite can expire in a test while Access tokens keep the real time (`src/clock.ts`).
 
 `test/people.test.mjs` covers adding by email, Invites (made, emailed, refused, accepted, expired, used and revoked), and accepting into a second Account, through the Worker with signed Access tokens and the recording outbox.
+
+### Email (#496)
+
+The service sends three emails, all through the one outbox (`src/outbox.ts`), each as plain text plus simple HTML made from the same paragraphs, in the site's words, with no images, no styles from elsewhere and no tracking:
+
+| Email | Subject | Sent by |
+|---|---|---|
+| An Invite to an Account (#338) | You're invited to Pop's Radio | `POST /invites`: who sent it, the role, the link, and that it works once within 7 days |
+| "You've been added" | You've been added to Pop's Radio | `POST /people`: who added them, to which Account (by its name, or "their Account" for the first, which has none), the role, the Portal's address, and that they sign in with a one-time PIN sent to that email |
+| An Invite to start a new Account (#333) | You're invited to the Pop's Radio beta | A Steward's `…/invite` and `…/invite/resend` |
+
+There is no beta confirmation or withdraw-link email yet.
+
+- **Mailjet.** The outbox posts each email, one message a request, to [Mailjet's Send API v3.1](https://dev.mailjet.com/email/guides/send-api-v31/) (`POST https://api.mailjet.com/v3.1/send`, HTTP Basic with the `MAILJET_API_KEY` and `MAILJET_SECRET_KEY` secrets), from the `EMAIL_FROM` var in `wrangler.jsonc`, `popsradio@chrisbarlow.nz`, named "Pop's Radio". It turns Mailjet's open and click tracking off on each message (`TrackOpens` and `TrackClicks` `disabled`). The address must be a validated sender in Mailjet (Account settings → Sender domains & addresses), with Mailjet's SPF and DKIM records on chrisbarlow.nz. Moving domain (#437) changes only that var and Mailjet's sender. Set the keys with `npx wrangler secret put MAILJET_API_KEY` and `npx wrangler secret put MAILJET_SECRET_KEY`; never commit or print them.
+- **Off when not set up.** Without both keys and the var, as under `wrangler dev` and in CI, the outbox sends nothing and says so: `emailed` is false, and the Portal shows the link to copy. To send real email from `wrangler dev`, put both keys in `.dev.vars` (the smoke checks then fail, as they expect `emailed` false).
+- **Not sent is never a failure of the action.** Only a 2xx answer whose message has `Status` `"success"` is an email that went. Any other status (a 429 included), a 2xx whose message has `"error"`, or no answer at all, is one that didn't: `emailed` is false, an Invite has no `invite sent` entry, and the Invite or the Person is made just the same. The log says the status, Mailjet's error codes and the recipient's domain only, never their whole address, the email's words (an Invite's link is a secret) or a key.
+- **Mailjet's free plan** sends **200 emails a day** and **6,000 a month** for the whole service. So **an Account sends at most 20 emails in any 24 hours** (`EMAILS_A_DAY` in `src/outbox.ts`), a tenth of the day's: the Portal can't be used to flood anyone, or to spend all of the service's. Its register counts the ones that went (`emails`, `mayEmail`, `emailSent`): a failed send costs nothing. Past that, Invites and adds still work, with `emailed` false and the link to copy. A Steward's beta Invites aren't counted against any Account, and nothing caps the service as a whole: eleven Accounts at their limit would pass Mailjet's 200, and Mailjet would then refuse the rest of the day's (not sent, as above).
+- **Tests** give the Worker a stand-in for Mailjet's API as `MAILJET`, a fetch that records each request (`test/accounts-world.mjs`: `outbox.requests`, and `outbox.sent` as `{from, to, subject, text, html}`), with stand-in keys and sender. `test/emails.test.mjs` covers each email's words in text and HTML, the request Mailjet gets, failing sends, and the limit.
 
 ### Removing a Person, and My Channels (#339)
 
@@ -310,6 +332,31 @@ An Owner deletes the Account (spec #327, "Deleting an Account"). For **30 days**
 
 `test/delete-account.test.mjs` runs these through the Worker with Radios paired for real, real Channel objects and a stand-in clock: the typed confirmation, the roles, cancelling, keeping a suspension apart, the alarm and the lazy erasure, and what the Steward sees.
 
+### Getting past Access: the Access group (#490)
+
+Bringing a Person in from the Portal is enough for them to sign in: no Cloudflare step by hand. Both Access apps, **Pop's Radio Portal** and **Pop's Radio sign-in**, include the Access group **Pop's Radio people** (#489), and the service keeps that group in step with the directory (`src/access-group.ts`, and the sync in `src/directory.ts`).
+
+- **Who is in the group:** every Person in any Account, any role; every email with a pending Invite, including an Invite to start a new Account from the beta; and the Stewards (`STEWARDS`). A Person in two Accounts stays in while they're in either. Service tokens (`service:<client id>`) aren't emails and are left out: they have their own Access policy.
+- **The service owns the group outright. Never edit the group by hand.** Each sync rebuilds its whole include list from the directory, one `{"email": {"email": …}}` rule per email, so an email or any other rule added in the dashboard is gone at the next sync, which comes with the next change of who's in (there is no sync on a timer). Only the group's name, exclude and require rules are kept. To let someone in, add them or invite them in the Portal. A group holds at most 1,000 rules (Cloudflare's account limits).
+- **When it syncs:** after each change that adds or drops an email: adding a Person, making, accepting, resending or revoking an Invite, an Invite expiring, removing a Person, leaving, an Account erased, and the first Account's Owners or the Stewards changing (checked when the directory starts after a deploy). The directory works out the emails, and if they differ from the last sync's, a sync is due **5 seconds on**, so a burst of changes is one sync. Its Durable Object alarm does it, and also wakes when the next pending Invite expires. A sync reads the group (`GET /accounts/{CF_ACCOUNT_ID}/access/groups/{ACCESS_GROUP_ID}`) and, only if it differs, sets it (`PUT`, same path).
+- **Failures** never block the Portal action that caused them. A failed sync is logged, in Cloudflare's own words, and tried again from the alarm after 1 minute, then 2, 4 and so on, up to an hour between tries. A new change during the wait brings the next try forward to 5 seconds on, so a Person added then doesn't wait an hour. A change made while a sync's call is out is synced straight after it.
+- **The record:** each sync that changes the group writes one `access synced` entry by `service` in the Steward record, `{"added": […], "removed": […]}`: emails, and in `removed`, any rule added by hand that wasn't an email, as `rule:<its JSON>`. Never the token. These entries stay in the Steward record like the rest of it; they aren't erased with an Application (#332) or an Account (#345).
+- **The status,** for the Portal (#491): `GET /portal/api/beta/access` (Stewards only, as the rest of the Beta area) answers `{"on", "emails", "last", "retry"}`. `on` is false while the sync is off; `emails` is how many the group took at the last good sync; `last` is `{"at", "ok", "error"}`, or null before the first sync; `retry` is when the next try is due (after a failure, or a change waiting out its 5 seconds), or null. Counts and times only, never anyone's email.
+- **For an Account's Owners and Admins** (#491): `GET /portal/api/sign-in` answers `{"on", "failed", "waiting"}`. `waiting` is the Account's Persons and pending Invites, by email, lower case, whom the group didn't take at its last good sync: they can't get past Access yet. `failed` is the last sync's outcome, without Cloudflare's words, which are for Stewards. While the sync is off, `on` is false and nobody waits. `POST /portal/api/sign-in/retry`, an Owner's "Try again", makes the next try now after a failed sync (otherwise it changes nothing), and answers the same. The Portal's People tab shows "Can sign in" or "Setting up sign-in…" on each Person and Invite, and looks again every 10 seconds while someone waits.
+- **Off without its settings.** The sync needs the secret `CF_ACCESS_API_TOKEN` and the vars `CF_ACCOUNT_ID` and `ACCESS_GROUP_ID`. Without all three, as under `wrangler dev`, in the smoke checks and before #489, the sync is off: the directory says so once in the log, sets no alarm for it, and changes nothing. Tests give the Worker a stand-in group as `ACCESS_GROUP`, as they do the outbox.
+- **Seats:** removing an email from the group doesn't free its Access seat. A seat is freed when it expires, after two months unused, as #319 set it.
+
+**The token.** `CF_ACCESS_API_TOKEN` is an API token scoped to this Cloudflare account only, with one permission: **Access: Organizations, Identity Providers, and Groups — Edit**. It needs nothing on Access apps or policies. Cloudflare can't scope it to one group, so it can edit every Access group in the account: **Pop's Radio people must be the only group the two apps rely on.** A leaked token alone lets someone add an email to the group and get past Access, but no further: the service still answers them 403 `Not in an Account`, because getting past Access is not being in an Account. The token is never logged, recorded or answered.
+
+**When the token is renewed** (or leaked):
+
+1. In the Cloudflare dashboard, **My Profile → API Tokens**, roll the token, or make a new one with the same account and the one permission above (and delete the old one).
+2. In `service/`, `npx wrangler secret put CF_ACCESS_API_TOKEN` and paste the new token. Setting a secret takes effect at once; no deploy is needed.
+3. Check the sync: a Steward opens the Portal's Beta area, or `GET /portal/api/beta/access`, and sees `last.ok` true after the next change. If it failed meanwhile (a 403 `Authentication error` while the old token was gone), the alarm's retry picks up the new token on its own.
+4. If it leaked: look over the group in the dashboard for emails the directory doesn't have (the next sync removes them anyway), and the Access logs for sign-ins by them.
+
+`test/access-sync.test.mjs` covers each action above against a stand-in group, a person in two Accounts, a hand edit put back, a burst as one call, a failed call retried with backoff, and Cloudflare's API with `fetch` stood in, checking that the token is in no log, entry or status.
+
 ## The beta (#331, spec #327)
 
 Anyone applies to the beta from the site's beta page, `beta.html`, and Stewards review the Applications in the Portal's Beta area, `/portal/beta/`. `src/beta.ts` has the routes and their shapes. Applications live in the directory, outside every Account (ADR 0002). Each Application made, and every Steward action, writes one entry in the **Steward record**, which names Applications by id only and is separate from every Account's record of changes.
@@ -324,7 +371,7 @@ Anyone applies to the beta from the site's beta page, `beta.html`, and Stewards 
 
 **Erased after 90 days.** A declined or withdrawn Application is erased, with its notes, 90 days after it became so (`ERASE_DAYS` in `src/clock.ts`), with one `erased` entry by `service` that names it by id only. Two things do it, both in the directory: every Applications call sweeps first, so none is ever read, listed or withdrawn after its time; and a Durable Object alarm, set for when the next one is due whenever one is declined or withdrawn, sweeps with nobody asking, then sets itself for the next. The tests run both against a stand-in clock (`CLOCK`) and alarm.
 
-**Inviting (#333).** From an approved Application, a Steward makes an **Invite to start a new Account** (`POST …/<id>/invite`): one use, 7 days, role Owner, and no Account yet (its `account` is null; it names its Application). It lives in the directory's Invite store with #338's, and is emailed to the applicant through the outbox; the answer, 201, has its `link` and `emailed`, so the Beta area shows the link to copy when the outbox couldn't send it (until #329, always). The Application is then `invited`. **Resend** (`POST …/<id>/invite/resend`) gives the same Invite a new link that lasts 7 days from then and emails it again; the old link stops working, because the directory keeps only the token's SHA-256 and can't send the same link twice. An expired Invite may be resent. **Revoke** (`DELETE …/<id>/invite`) kills the link, pending or expired, and approves the Application again, so it can be invited afresh or declined. Each writes one entry (`invited`, `resent`, `revoked`); a refused one (not approved, not invited, used, or the email already has a pending Invite to start an Account) writes and sends nothing. An invited Application can't be declined (409): revoke its Invite first, so a link out never dies without the Steward saying so. The applicant withdrawing revokes it, inside the one `withdrawn` entry. `GET …/<id>` shows the Invite (never its link) as `invite`.
+**Inviting (#333).** From an approved Application, a Steward makes an **Invite to start a new Account** (`POST …/<id>/invite`): one use, 7 days, role Owner, and no Account yet (its `account` is null; it names its Application). It lives in the directory's Invite store with #338's, and is emailed to the applicant through the outbox; the answer, 201, has its `link` and `emailed`, so the Beta area shows the link to copy when the outbox couldn't send it (see Email). The Application is then `invited`. **Resend** (`POST …/<id>/invite/resend`) gives the same Invite a new link that lasts 7 days from then and emails it again; the old link stops working, because the directory keeps only the token's SHA-256 and can't send the same link twice. An expired Invite may be resent. **Revoke** (`DELETE …/<id>/invite`) kills the link, pending or expired, and approves the Application again, so it can be invited afresh or declined. Each writes one entry (`invited`, `resent`, `revoked`); a refused one (not approved, not invited, used, or the email already has a pending Invite to start an Account) writes and sends nothing. An invited Application can't be declined (409): revoke its Invite first, so a link out never dies without the Steward saying so. The applicant withdrawing revokes it, inside the one `withdrawn` entry. `GET …/<id>` shows the Invite (never its link) as `invite`.
 
 **Opening the link.** `/portal/?invite=<token>` asks `POST /portal/api/invites/open {"token"}` what it is: `{"newAccount", "email", "role", "expires"}`, refused as accepting is (404, 403 for someone else's, 410 spent, saying which), changing nothing. For an Invite to start a new Account the Portal says "You're invited" and what comes next, and the answer also has `region`: the one to suggest, from where the request came from (`request.cf`), or null.
 

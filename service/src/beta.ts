@@ -61,8 +61,15 @@
 //                                     place of "application"; a `suspended` or `restored` entry
 //                                     has "account" (#343). A `joined` entry (#336), by
 //                                     `applicant`, has "account" too: the Account they started
+//                                     An `access synced` entry (#490), by `service`, has "added" and
+//                                     "removed" (emails) in place of "application"
 //   PUT  /beta/accounts/<id>/quota    {"minutes"}: sets an Account's daily quota of transcribed
 //                                     minutes (#342; see src/quota.ts)
+//   GET  /beta/access                 {"on", "emails", "last", "retry"}: the Access group's sync
+//                                     (#490, src/access-group.ts). "on" is false with no token or
+//                                     ids; "emails" how many the group took at the last good sync;
+//                                     "last" {"at", "ok", "error"} or null for none yet; "retry"
+//                                     when the next try is, after a failure, or null
 //
 // The Accounts view (#343, ADR 0002): every Account's usage counts, and nothing else of it.
 //
@@ -96,7 +103,7 @@
 // "expires", "state"}: one use, 7 days, to start a new Account as its Owner; "state" is
 // pending, used or expired. Its link, /portal/?invite=<token>, is in the answer that makes
 // or resends it and in its email, and nowhere else: the directory keeps only the token's
-// SHA-256. "emailed" is false when the outbox couldn't send it (until #329, always), and
+// SHA-256. "emailed" is false when the outbox didn't send it (src/outbox.ts), and
 // the Beta area shows the link to copy. Opening and accepting the link are admin.ts's.
 //
 // A Summary is {"id", "made", "status", "changed", "name", "email", "country", "city",
@@ -117,7 +124,7 @@ import type { Usage } from "./account.ts";
 import { INVITE_DAYS, now } from "./clock.ts";
 import { hashOf, newId, newToken } from "./random.ts";
 import { humanCheckOf, siteKey } from "./turnstile.ts";
-import { outboxOf, type Email } from "./outbox.ts";
+import { letter, outboxOf, type Email } from "./outbox.ts";
 import type { Invite } from "./directory.ts";
 
 export const STATUSES = ["new", "approved", "declined", "invited", "joined", "withdrawn"] as const;
@@ -172,7 +179,8 @@ export type RecordEntry =
   | { at: string; by: string; action: ApplicationAction; application: string; account?: string }
   | { at: string; by: string; action: "set quota"; account: string; minutes: number; from: number }
   | { at: string; by: string; action: "suspended" | "restored"; account: string }
-  | { at: string; by: "service"; action: "erased"; account: string };
+  | { at: string; by: "service"; action: "erased"; account: string }
+  | { at: string; by: "service"; action: "access synced"; added: string[]; removed: string[] };
 
 /** A Steward's private note on an Application: who wrote it, when, and what. */
 export interface Note {
@@ -357,6 +365,8 @@ export const STEWARD_ROUTES: readonly StewardRoute[] = [
   { method: "GET", path: /^\/accounts$/, run: listAccounts },
   { method: "POST", path: /^\/accounts\/([^/]+)\/suspend$/, run: (c, m) => suspend(c, m, true) },
   { method: "POST", path: /^\/accounts\/([^/]+)\/restore$/, run: (c, m) => suspend(c, m, false) },
+  // The Access group's sync (#490), for the Portal to show (#491).
+  { method: "GET", path: /^\/access$/, run: async (c) => json(await directory(c.env).accessStatus()) },
 ];
 
 const NO_APPLICATION = () => json({ error: "No such Application" }, 404);
@@ -512,30 +522,22 @@ const shown = ({ id, email, role, by, made, expires, state }: Invite) => ({ id, 
 
 /** The applicant's email: what the Invite is, what comes next, and its link. */
 function inviteEmail(name: string, email: string, link: string): Email {
-  return {
-    to: email,
-    subject: "You're invited to the Pop's Radio beta",
-    text: [
-      `Hello ${name},`,
-      "",
-      "Thanks for applying to the Pop's Radio beta. You're invited to start your own Account, as its Owner:",
-      "you'll add its Channels and Radios, and bring your people in.",
-      "",
-      `Open this link and sign in as ${email}. It works once, within ${INVITE_DAYS} days:`,
-      link,
-      "",
-      "If you'd rather not, ignore this email: nothing happens.",
-    ].join("\n"),
-  };
+  return letter(email, "You're invited to the Pop's Radio beta", [
+    `Hello ${name},`,
+    "Thanks for applying to the Pop's Radio beta. You're invited to start your own Account, as its Owner: you'll add its Channels and Radios, and bring your people in.",
+    `Open this link and sign in as ${email}. It works once, within ${INVITE_DAYS} days:`,
+    { link },
+    "If you'd rather not, ignore this email: nothing happens.",
+  ]);
 }
 
 /**
  * Emails the Invite's link to the applicant through the outbox, and answers with it, so
- * the Beta area can show it to copy. An outbox that fails outright is one that didn't send.
+ * the Beta area can show it to copy when it didn't go.
  */
 async function emailInvite(c: StewardCtx, a: Application, i: Invite, token: string, status: number): Promise<Response> {
   const link = new URL(`/portal/?invite=${token}`, c.url.origin).href;
-  const emailed = await outboxOf(c.env).send(inviteEmail(a.name, i.email, link)).catch(() => false);
+  const emailed = await outboxOf(c.env).send(inviteEmail(a.name, i.email, link));
   return json({ ...shown(i), link, emailed }, status);
 }
 
