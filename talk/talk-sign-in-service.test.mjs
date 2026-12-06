@@ -84,7 +84,9 @@ test("signed in: the Person's Channels, following them, then signed out with a n
   assert.equal(got.state, "list");
   assert.deepEqual(got.list.map((c) => c.ref), [kitchen, hall]);
   assert.equal(got.radio, name);
-  assert.deepEqual(screenFor(got, signedIn), { screen: "setup", line: `Signed in as ${PAT}, in ${step.account.name}` });
+  // The first Account has no name, so the service gives its id, which the line leaves out (#503).
+  assert.equal(step.account.name, step.account.id);
+  assert.deepEqual(screenFor(got, signedIn), { screen: "setup", line: `Signed in as ${PAT}` });
 
   // Signing out: the key goes, a new one is made, and that one is no one's.
   const old = (await service.key()).pub;
